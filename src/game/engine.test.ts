@@ -1,0 +1,4149 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseWeaponsIni, setLoadedBotsForTest } from './assetPack';
+import { parseBotFile } from './botParser';
+import { computeMoveStickInput, type MoveDir } from './touchLogic';
+import {
+  ALPHA_MESSAGE_COLOR,
+  ARROW_RESIST,
+  BASE_RADIUS,
+  BONUS_MESSAGE_COLOR,
+  BULLET_DAMPING,
+  BULLET_GRAVITY_MULTIPLIER,
+  BULLET_TIMEOUT,
+  CAPTURE_MESSAGE_COLOR,
+  CAPTURECTFMESSAGEWAIT,
+  CAPTUREMESSAGEWAIT,
+  DEFAULT_CONFIG,
+  DEFAULT_HEALTH,
+  DEFAULT_HEALTH_COOLDOWN,
+  DEFAULT_INTEREST_TIME,
+  DEFAULT_MAX_GRENADES,
+  DEFAULT_RESPAWN_TIME,
+  DEFAULT_SKINCOLOR,
+  FLAG_RADIUS,
+  FLAG_TIMEOUT,
+  FRAGGRENADE_EXPLOSION_RADIUS,
+  GRAVITY,
+  GRENADE_SURFACECOEF,
+  GUNRESISTTIME,
+  HTF_SEC_POINT,
+  INF_REDAWARD,
+  JETSPEED,
+  JUMPSPEED,
+  KILL_MESSAGE_COLOR,
+  KILLMESSAGEWAIT,
+  M2GUN_OVERAIM,
+  MAX_VELOCITY,
+  MULTIKILL_INTERVAL,
+  MULTIKILL_MESSAGES,
+  ONFIRE_TIME,
+  PART_RADIUS,
+  PLAYERNAME_CHARS,
+  PREDATORALPHA,
+  REALISTIC_HEALTH,
+  RUNSPEED,
+  SOUND_MAXDIST,
+  SPRITE_DAMPING,
+  STAT_RADIUS,
+  TEAM_COLORS,
+  TEAM_SHIRT_ALPHA,
+  TEAM_SHIRT_BRAVO,
+  TEAM_SHIRT_CHARLIE,
+  TEAM_SHIRT_DELTA,
+  TOUCHDOWN_RADIUS,
+  CAMSPEED,
+  WEAPON_NOCOLLISION_ENEMY,
+  WEAPON_NOCOLLISION_SELF,
+} from './constants';
+import { SoldatEngine, type InputState } from './engine';
+import { ANIM_ID, checkThingMapCollision, createBoxSkeleton, createRifleSkeleton } from './physics';
+import { polyBlocksBullet, polyBlocksPlayer, raycastPolys, segmentCircleHit, testCirclePoly } from './geometry';
+import { clearCustomMaps, EMPTY_MAP, MAPS, registerCustomMap } from './maps';
+import { parsePmsFile } from './pmsParser';
+import { parsePoaFile } from './poaParser';
+import type { MapDef } from './types';
+import {
+  calculateBink,
+  clearWeaponIniOverrides,
+  createWMChecksum,
+  getWeaponDef,
+  getWeaponKillName,
+  setWeaponIniOverrides,
+} from './weapons';
+
+function makeEmptyInput(): InputState {
+  return {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    prone: false,
+    jet: false,
+    fire: false,
+    fireJustPressed: false,
+    grenade: false,
+    grenadeJustReleased: false,
+    reload: false,
+    switchWeapon: false,
+    dropWeapon: false,
+    mouseX: 640,
+    mouseY: 360,
+    jumpJustPressed: false,
+    twinAimActive: false,
+    twinAimX: 0,
+    twinAimY: 0,
+  };
+}
+
+function buildSyntheticPms(): ArrayBuffer {
+  const buf = new ArrayBuffer(1024);
+  const view = new DataView(buf);
+  let off = 0;
+
+  const writeShortString = (str: string, maxLen: number) => {
+    view.setUint8(off, Math.min(str.length, maxLen));
+    for (let i = 0; i < Math.min(str.length, maxLen); i++) {
+      view.setUint8(off + 1 + i, str.charCodeAt(i));
+    }
+    off += 1 + maxLen;
+  };
+
+  view.setInt32(off, 11, true);
+  off += 4;
+  writeShortString('ctf_arena', 38);
+  writeShortString('rock.bmp', 24);
+  view.setUint32(off, 0xff204060, true);
+  off += 4;
+  view.setUint32(off, 0xff8090a0, true);
+  off += 4;
+  view.setInt32(off, 150, true);
+  off += 4;
+  view.setUint8(off++, 4);
+  view.setUint8(off++, 2);
+  view.setUint8(off++, 1);
+  view.setUint8(off++, 0);
+  view.setInt32(off, 12345, true);
+  off += 4;
+
+  view.setInt32(off, 1, true);
+  off += 4;
+  const verts = [
+    { x: 0, y: 400, tu: 0, tv: 0 },
+    { x: 1000, y: 400, tu: 1, tv: 0 },
+    { x: 500, y: 480, tu: 0.5, tv: 1 },
+  ];
+  for (const v of verts) {
+    view.setFloat32(off, v.x, true);
+    view.setFloat32(off + 4, v.y, true);
+    view.setFloat32(off + 8, 1, true);
+    view.setFloat32(off + 12, 1, true);
+    view.setUint32(off + 16, 0xff506070, true);
+    view.setFloat32(off + 20, v.tu, true);
+    view.setFloat32(off + 24, v.tv, true);
+    off += 28;
+  }
+  off += 36;
+  view.setUint8(off++, 0);
+
+  view.setInt32(off, 25, true);
+  off += 4;
+  view.setInt32(off, 0, true);
+  off += 4;
+  view.setUint16(off, 0, true);
+  off += 2;
+
+  view.setInt32(off, 0, true);
+  off += 4;
+  view.setInt32(off, 0, true);
+  off += 4;
+
+  view.setInt32(off, 1, true);
+  off += 4;
+  view.setUint8(off, 1);
+  view.setFloat32(off + 4, 500, true);
+  view.setFloat32(off + 8, 350, true);
+  view.setFloat32(off + 12, 24, true);
+  off += 16;
+
+  view.setInt32(off, 3, true);
+  off += 4;
+  const spawns = [
+    { x: 150, y: 360, team: 1 },
+    { x: 850, y: 360, team: 2 },
+    { x: 150, y: 390, team: 5 },
+  ];
+  for (const s of spawns) {
+    view.setUint8(off, 1);
+    view.setInt32(off + 4, s.x, true);
+    view.setInt32(off + 8, s.y, true);
+    view.setUint32(off + 12, s.team, true);
+    off += 16;
+  }
+
+  view.setInt32(off, 2, true);
+  off += 4;
+  const wps = [
+    { id: 1, x: 200, y: 380, right: 1, up: 1, jet: 0, conn: 2 },
+    { id: 2, x: 780, y: 320, right: 1, up: 0, jet: 1, conn: 1 },
+  ];
+  for (const wp of wps) {
+    view.setUint8(off, 1);
+    view.setInt32(off + 4, wp.id, true);
+    view.setInt32(off + 8, wp.x, true);
+    view.setInt32(off + 12, wp.y, true);
+    view.setUint8(off + 16, 0);
+    view.setUint8(off + 17, wp.right);
+    view.setUint8(off + 18, wp.up);
+    view.setUint8(off + 19, 0);
+    view.setUint8(off + 20, wp.jet);
+    view.setUint8(off + 21, 1);
+    view.setInt32(off + 28, 1, true);
+    view.setInt32(off + 32, wp.conn, true);
+    off += 112;
+  }
+
+  return buf.slice(0, off);
+}
+
+function makeFlatTestMap(id = 'test_arena'): MapDef {
+  return {
+    id,
+    name: 'Test Arena',
+    subtitle: 'Unit test map',
+    modes: ['dm', 'ctf'],
+    width: 1400,
+    height: 700,
+    killY: 800,
+    theme: {
+      skyTop: '#102030',
+      skyBottom: '#203040',
+      weather: 'none',
+    },
+    polys: [
+      {
+        points: [
+          { x: 0, y: 500 },
+          { x: 1400, y: 500 },
+          { x: 1400, y: 650 },
+          { x: 0, y: 650 },
+        ],
+        type: 'normal',
+        fill: '#444',
+      },
+    ],
+    spawns: [
+      { x: 300, y: 460, team: 1 },
+      { x: 900, y: 460, team: 2 },
+    ],
+    flagSpawns: {
+      alpha: { x: 300, y: 495 },
+      bravo: { x: 900, y: 495 },
+    },
+    pickups: [],
+    jetAmount: 178,
+    waypoints: [
+      { id: 1, x: 880, y: 480, left: true, right: false, up: false, down: false, jet: false, pathNum: 1, connections: [2] },
+      { id: 2, x: 420, y: 480, left: true, right: false, up: false, down: false, jet: false, pathNum: 1, connections: [1] },
+    ],
+  };
+}
+
+test('parsePmsFile parses header, UVs, hidden colliders, spawns, and Section 8 waypoints', () => {
+  const res = parsePmsFile(buildSyntheticPms(), 'ctf_arena.pms');
+  assert.equal(res.map.name, 'ctf_arena');
+  assert.equal(res.map.textureName, 'rock.bmp');
+  assert.equal(res.map.theme.weather, 'rain');
+  assert.equal(res.polygonCount, 1);
+  assert.ok(res.map.polys[0].uvs);
+  assert.equal(res.map.polys.some((p) => p.hidden), false, 'Colliders must not be stored as hidden polygons');
+  assert.equal(res.map.colliders?.length, 1);
+  assert.deepEqual(res.map.colliders?.[0], { x: 620, y: 110, r: 24 });
+  assert.equal(res.map.spawns.length, 2);
+  assert.equal(res.map.waypoints?.length, 2);
+  assert.equal(res.map.waypoints?.[0].up, true);
+  assert.deepEqual(res.map.waypoints?.[0].connections, [2]);
+  // PolyMap.pas:201-202: StartJet := 119 * 150 div 100 = 178; GrenadePacks does not override player start grenades
+  assert.equal(res.map.jetAmount, 178);
+  assert.equal('defaultGrenades' in res.map, false);
+});
+
+test('parsePoaFile, parseBotFile, and parseWeaponsIni parse authentic formats', () => {
+  const poa = parsePoaFile(
+    `1\n1.1\n0.0\n2.0\n2\n-2.2\n0.5\n3.0\nNEXTFRAME\n1\n0.0\n0.0\n1.0\nENDFILE`,
+    'Biegnij.poa'
+  );
+  assert.ok(poa !== null);
+  assert.equal(poa.name, 'biegnij');
+  assert.equal(poa.loop, false);
+  assert.equal(poa.frames.length, 2);
+  assert.ok(Math.abs(poa.frames[0][0].x - -3) < 1e-6);
+  assert.ok(Math.abs(poa.frames[0][0].y - -6) < 1e-6);
+  assert.ok(Math.abs(poa.frames[0][1].x - 6) < 1e-6);
+  assert.ok(Math.abs(poa.frames[0][1].y - -9) < 1e-6);
+
+  const bot = parseBotFile(
+    `[BOT]\nName=Boogie\nColor1=$001020FF\nColor2=$00304050\nHair_Color=$00112233\nSkin_Color=$00A0C4E8\nHeadgear=2\nFavourite_Weapon=Spas-12\nSecondary_Weapon=2\nAccuracy=20\n`,
+    'Boogie.bot'
+  );
+  assert.equal(bot.name, 'Boogie');
+  assert.equal(bot.shirt, '#ff2010');
+  assert.equal(bot.hair, '#332211');
+  assert.equal(bot.skinColor, '#a0c4e8');
+  assert.equal(bot.head, 'hat');
+  assert.equal(bot.favPrimary, 'spas12');
+  assert.equal(bot.favSecondary, 'chainsaw');
+  assert.equal(bot.jetColor, '#ffbd24');
+  assert.equal(bot.accuracy, 20);
+  const fullBot = parseBotFile(
+    `[BOT]\nName=FullBot\nAccuracy=15\nShoot_Dead=1\nGrenade_Frequency=40\nChat_Frequency=10\nCamping=25\n`,
+    'FullBot.bot'
+  );
+  assert.equal(fullBot.accuracy, 15);
+  assert.equal(fullBot.deadKill, true);
+  assert.equal(fullBot.grenadeFreq, 40);
+  assert.equal(fullBot.chatFreq, 25);
+  assert.equal(fullBot.camper, 25);
+
+  const defaultSkinBot = parseBotFile(`[BOT]\nName=DefaultSkin\n`, 'DefaultSkin.bot');
+  assert.equal(defaultSkinBot.skinColor, DEFAULT_SKINCOLOR);
+  assert.equal(DEFAULT_SKINCOLOR, '#e6b478');
+
+  // SharedConfig.pas:281, 286, 297 - weapons.ini Damage -> HitMultiply, BulletStyle (3=shotgun), NoCollision
+  const ini = parseWeaponsIni(
+    `[Spas-12]\nDamage=1.22\nAmmo=8\nReloadTime=160\nBulletStyle=3\nNoCollision=${WEAPON_NOCOLLISION_ENEMY}\n[Punch]\nDamage=330\n`
+  );
+  assert.equal(ini.spas12?.hitMultiply, 1.22);
+  assert.equal(ini.spas12?.ammo, 8);
+  assert.equal(ini.spas12?.reloadTime, 160);
+  assert.equal(ini.spas12?.bulletStyle, 'shotgun');
+  assert.equal(ini.spas12?.noCollision, WEAPON_NOCOLLISION_ENEMY);
+  assert.equal(ini.noweapon?.hitMultiply, 330);
+});
+
+test('geometry raycast and circle collision honor OpenSoldat polygon types', () => {
+  const wallOnlyBullets = {
+    points: [
+      { x: 100, y: 0 },
+      { x: 120, y: 0 },
+      { x: 120, y: 100 },
+      { x: 100, y: 100 },
+    ],
+    type: 'onlyBullets' as const,
+    fill: '#333',
+  };
+  assert.ok(raycastPolys(50, 50, 150, 50, [wallOnlyBullets], true));
+  assert.equal(raycastPolys(50, 50, 150, 50, [wallOnlyBullets], false), null);
+
+  const circleHit = testCirclePoly(95, 50, 10, wallOnlyBullets);
+  assert.ok(circleHit && circleHit.depth > 4);
+  assert.equal(segmentCircleHit(0, 0, 100, 0, 50, 5, 6).hit, true);
+});
+
+test('OpenSoldat 1:1 constants, Weapons.pas stats, CalculateBink, and CreateWMChecksum match develop', () => {
+  assert.equal(GRAVITY, 0.06);
+  assert.equal(SPRITE_DAMPING, 0.99);
+  assert.equal(MAX_VELOCITY, 11);
+  assert.equal(RUNSPEED, 0.118);
+  assert.equal(JUMPSPEED, 0.66);
+  assert.equal(DEFAULT_HEALTH, 150);
+  assert.equal(REALISTIC_HEALTH, 65);
+  assert.equal(DEFAULT_CONFIG.botCount, 0);
+  assert.equal(DEFAULT_CONFIG.mode, 'ctf');
+  assert.equal(DEFAULT_CONFIG.scoreLimit, 10);
+  assert.equal(DEFAULT_CONFIG.timeLimitSec, 600);
+  assert.equal(DEFAULT_CONFIG.bonusesEnabled, false);
+  assert.equal(DEFAULT_CONFIG.playerName, 'Major');
+  assert.equal(DEFAULT_CONFIG.playerTeam, 0);
+  assert.equal(DEFAULT_CONFIG.primaryWeapon, 'eagle');
+  assert.equal(DEFAULT_CONFIG.secondaryWeapon, 'knife');
+  assert.equal(DEFAULT_CONFIG.headStyle, 'none');
+  assert.equal(DEFAULT_CONFIG.shirtColor, '#304289');
+  assert.equal(DEFAULT_CONFIG.pantsColor, '#ff0000');
+  assert.equal(DEFAULT_CONFIG.hairColor, '#000000');
+  assert.equal(DEFAULT_CONFIG.jetColor, '#00008b');
+
+  // Weapons.pas exact values
+  const akNormal = getWeaponDef('ak74', false);
+  assert.equal(akNormal.hitMultiply, 1.004);
+  assert.equal(akNormal.bink, -12);
+  assert.equal(akNormal.speed, 24.6);
+  assert.equal(akNormal.ammo, 35);
+
+  const barrettReal = getWeaponDef('barrett', true);
+  assert.equal(barrettReal.bink, 80);
+  assert.equal(barrettReal.startUpTime, 16);
+
+  assert.equal(calculateBink(25, 10), 30);
+  assert.equal(calculateBink(20, -12), 8);
+
+  const normHash = createWMChecksum(false);
+  const realHash = createWMChecksum(true);
+  assert.match(normHash, /^[0-9A-F]{8}$/);
+  assert.match(realHash, /^[0-9A-F]{8}$/);
+  assert.notEqual(normHash, realHash);
+
+  assert.equal(getWeaponDef('spas12', false).clipReload, false);
+  assert.equal(getWeaponDef('ruger', false).clipReload, false);
+});
+
+test('SoldatEngine spawns 0 fallback bots when no .bot files are loaded, respects M79 empty spawn reload, and enforces LAW crouch/prone', () => {
+  clearCustomMaps();
+  setLoadedBotsForTest([]);
+  assert.equal(MAPS.length, 0);
+
+  const engine = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: '' }, () => {});
+  assert.equal(engine.map.id, '');
+  assert.equal(engine.players.length, 0);
+
+  registerCustomMap(makeFlatTestMap('test_arena'));
+  // Even if botCount > 0, no invented bots are created without uploaded .bot files
+  engine.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'test_arena',
+    mode: 'dm',
+    primaryWeapon: 'm79',
+    secondaryWeapon: 'law',
+    botCount: 5,
+  });
+  assert.equal(engine.players.filter((p) => p.isBot).length, 0);
+
+  const me = engine.getMyPlayer()!;
+  assert.ok(me);
+  assert.equal(me.health, DEFAULT_HEALTH);
+  assert.equal(me.primary.ammo, 0, 'M79 starts with 0 chambered rounds per Weapons.pas BuildWeapons');
+
+  // Settle onto ground
+  const input = makeEmptyInput();
+  for (let i = 0; i < 50; i++) engine.step(input);
+  assert.equal(me.onGround, true);
+
+  // Switch to LAW and verify standing fire is blocked while crouched/grounded fire works
+  me.invulnTimer = 0;
+  me.activeSlot = 'secondary';
+  me.secondary.ammo = 1;
+  me.secondary.reloadTimer = 0;
+  input.fire = true;
+  input.fireJustPressed = true;
+  engine.step(input);
+  assert.equal(me.secondary.ammo, 1, 'LAW cannot fire while standing');
+
+  input.down = true; // crouch: needs crouchTicks > 13, then startUpTime = 13
+  for (let i = 0; i < 30; i++) engine.step(input);
+  input.fire = false;
+  input.fireJustPressed = false;
+  input.down = false;
+  assert.equal(me.secondary.ammo, 0, 'LAW fires once crouched + grounded after startupTime=13');
+
+  clearCustomMaps();
+});
+
+test('SoldatEngine enforces OpenSoldat 1:1 jump physics, Speed*HitMultiply bullet damage, Vest, Berserker, and shell-by-shell SPAS-12 reload', () => {
+  clearCustomMaps();
+  const botProfile = parseBotFile(
+    `[BOT]\nName=Boogie\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=20\n`,
+    'Boogie.bot'
+  );
+  setLoadedBotsForTest([botProfile]);
+  registerCustomMap(makeFlatTestMap('test_arena'));
+
+  const engine = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'test_arena' }, () => {});
+  engine.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'test_arena',
+    mode: 'dm',
+    primaryWeapon: 'spas12',
+    botCount: 1,
+  });
+
+  const me = engine.getMyPlayer()!;
+  const bot = engine.players.find((p) => p.isBot)!;
+  assert.equal(bot.name, 'Boogie');
+
+  const input = makeEmptyInput();
+  for (let i = 0; i < 50; i++) engine.step(input);
+  assert.equal(me.onGround, true);
+
+  // Verify straight jump launch after windup frames (Control.pas jumpTicks 14 -> active 1..6)
+  input.up = true;
+  input.jumpJustPressed = true;
+  for (let i = 0; i < 14; i++) {
+    engine.step(input);
+    input.jumpJustPressed = false;
+  }
+  input.up = false;
+  assert.ok(me.vy < -JUMPSPEED * 2, `Expected upward jump velocity, got vy=${me.vy}`);
+
+  // Shell-by-shell SPAS-12 reload (pure BodyAnimation = RELOAD; no artificial reloadTimer)
+  me.primary.ammo = 2;
+  input.reload = true;
+  engine.step(input);
+  input.reload = false;
+  assert.equal(me.bodyAnimId, ANIM_ID.RELOAD);
+  assert.equal(me.primary.reloadTimer, 0, 'SPAS-12 does not use reloadTimer');
+
+  for (let i = 0; i < 28 && me.primary.ammo < 3; i++) engine.step(input);
+  assert.equal(me.primary.ammo, 3, 'Should reload exactly 1 shell per animation cycle');
+
+  input.fire = true;
+  input.fireJustPressed = true;
+  engine.step(input);
+  assert.equal(me.primary.reloadTimer, 0, 'SPAS-12 reloadTimer remains 0');
+  assert.equal(me.primary.ammo, 2);
+  // Release fire button so semi-auto SPAS-12 burstCount resets before next shot
+  input.fire = false;
+  input.fireJustPressed = false;
+  engine.step(input);
+
+  // Damage formula: Speed * HitMultiply * HitboxModifier + Vest (0.33 / 0.25)
+  me.x = 640;
+  me.y = 500;
+  me.vx = 0;
+  me.vy = 0;
+  me.onGround = true;
+  me.aimAngle = 0;
+  me.binkAccum = 0;
+  me.invulnTimer = 0;
+  bot.health = 150;
+  bot.vest = 100;
+  bot.x = 688;
+  bot.y = 500;
+  bot.vx = 0;
+  bot.vy = 0;
+  bot.invulnTimer = 0;
+
+  // Empty-mag auto-reload triggers once Spas-12 fireInterval (32) elapses and fire button is released
+  me.primary.ammo = 1;
+  me.primary.fireTimer = 0;
+  input.twinAimActive = true;
+  input.twinAimX = 1;
+  input.twinAimY = 0;
+  input.fire = true;
+  input.fireJustPressed = true;
+  engine.step(input);
+  input.fire = false;
+  input.fireJustPressed = false;
+  input.twinAimActive = false;
+  for (let i = 0; i < 33; i++) engine.step(input);
+  assert.equal(me.primary.ammo, 0);
+  assert.equal(me.bodyAnimId, ANIM_ID.RELOAD);
+  assert.equal(me.primary.reloadTimer, 0);
+  assert.ok(bot.health < 150, 'Point-blank Spas-12 shot should damage bot');
+  assert.ok(bot.vest < 100, 'Vest should absorb a portion of bullet damage');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat Control.pas / Sprites.pas parity: CHANGE frame 25, PUNCH/MELEE frames, THROW cancel vs release, ResolvePlayerControl, and CalculateRecoil', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('control_full_parity');
+  registerCustomMap(arena);
+  setLoadedBotsForTest([
+    parseBotFile('[BOT]\nName=DummyBot\nColor1=$00FF0000\nColor2=$0000FF00\nAccuracy=0\n', 'DummyBot.bot'),
+  ]);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'control_full_parity', mode: 'tm', playerTeam: 1, botCount: 1 }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'control_full_parity', mode: 'tm', playerTeam: 1, botCount: 1, primaryWeapon: 'ak74', secondaryWeapon: 'eagle' });
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  bot.team = 2;
+  const empty = makeEmptyInput();
+  me.invulnTimer = 0;
+  bot.invulnTimer = 0;
+  for (let i = 0; i < 25; i++) eng.step(empty);
+
+  // 1. Control.pas:685-734: CHANGE switches activeSlot at frame 25 (not instantly on frame 1)
+  me.activeSlot = 'primary';
+  eng.step({ ...empty, switchWeapon: true });
+  assert.equal(me.bodyAnimId, ANIM_ID.CHANGE);
+  assert.equal(me.activeSlot, 'primary', 'Weapon must not swap before frame 25');
+  while ((me.bodyAnimFrame ?? 1) < 24 && me.bodyAnimId === ANIM_ID.CHANGE) {
+    eng.step(empty);
+  }
+  eng.step(empty); // reaches frame 25 -> swap
+  assert.equal(me.activeSlot, 'secondary', 'Weapon must swap at CHANGE frame 25');
+
+  // 2. Control.pas:459-461, 785-804: PUNCH bullet spawns on frame 11 (MELEE_TIMEOUT=1 hits adjacent target that tick)
+  me.x = 400;
+  me.y = 496;
+  bot.x = 408;
+  bot.y = 496;
+  bot.health = 500;
+  bot.vest = 0;
+  me.bodyAnimId = ANIM_ID.STAND;
+  me.activeSlot = 'secondary';
+  me.secondary = eng.makeSlot('knife');
+  me.hasKnife = true;
+  eng.bullets = [];
+  eng.step({ ...empty, fire: true, fireJustPressed: true });
+  assert.equal(me.bodyAnimId, ANIM_ID.PUNCH);
+  assert.equal(bot.health, 500, 'Knife punch must not hit on frame 1');
+  while (me.bodyAnimId === ANIM_ID.PUNCH && (me.bodyAnimFrame ?? 1) < 11) {
+    bot.x = me.x + 6;
+    bot.y = me.y;
+    bot.vx = 0;
+    eng.step({ ...empty, mouseX: 900, mouseY: 450 });
+  }
+  assert.ok(bot.health < 500, 'Knife punch bullet must spawn & hit adjacent target at frame 11');
+  assert.equal(me.bodyAnimFrame, 12);
+
+  // 3. Control.pas:428-441, 807-825: KOLBA buttstock MELEE triggers within MELEE_DIST (<12) and spawns punch at frame 12
+  me.activeSlot = 'primary';
+  me.primary = eng.makeSlot('ak74');
+  me.bodyAnimId = ANIM_ID.STAND;
+  me.positionMode = 0;
+  me.x = 400;
+  me.y = 496;
+  bot.x = 408;
+  bot.y = 496;
+  bot.vx = 0;
+  bot.positionMode = 0;
+  bot.bodyAnimId = ANIM_ID.STAND;
+  bot.primary.fireTimer = 30;
+  eng.bullets = [];
+  bot.health = 500;
+  bot.vest = 0;
+  eng.step({ ...empty, fire: true, fireJustPressed: true });
+  assert.equal(me.bodyAnimId, ANIM_ID.MELEE, 'Standing fire within MELEE_DIST must trigger KOLBA buttstock melee');
+  for (let i = 0; i < 20 && bot.health >= 500; i++) {
+    bot.x = me.x + 6;
+    bot.y = me.y;
+    bot.vx = 0;
+    eng.step({ ...empty, mouseX: 900, mouseY: 450 });
+  }
+  assert.ok(bot.health < 500, 'Buttstock melee frame 12 punch bullet must hit adjacent target');
+
+  // 4. Sprites.pas:4755-4868: releasing THROW at frame <= 14 cancels throw without consuming grenade; >= 15 throws
+  me.bodyAnimId = ANIM_ID.STAND;
+  me.grenades = 2;
+  me.grenadeCanThrow = true;
+  bot.x = 900;
+  eng.bullets = [];
+  eng.step({ ...empty, grenade: true });
+  assert.equal(me.bodyAnimId, ANIM_ID.THROW);
+  assert.ok((me.bodyAnimFrame ?? 1) <= 14);
+  eng.step(empty); // release early
+  assert.equal(me.grenades, 2, 'Releasing grenade at THROW frame <= 14 must cancel without throwing');
+  assert.equal(eng.bullets.length, 0);
+
+  eng.step({ ...empty, grenade: true });
+  for (let i = 0; i < 16; i++) eng.step({ ...empty, grenade: true });
+  assert.ok((me.bodyAnimFrame ?? 1) >= 15);
+  eng.step(empty); // release >= 15
+  assert.equal(me.grenades, 1, 'Releasing grenade at THROW frame >= 15 throws 1 grenade');
+  assert.ok(eng.bullets.some((b) => b.style === 'fragnade'));
+
+  // 5. Control.pas:176-202: ResolvePlayerControl reverses movement on Left+Right when grounded, preserves during jump
+  me.onGround = true;
+  me.legsAnimId = ANIM_ID.STAND;
+  me.vx = 0;
+  eng.step({ ...empty, right: true, mouseX: 900, mouseY: 450 });
+  assert.equal(me.legsAnimId, ANIM_ID.RUN);
+  eng.step({ ...empty, left: true, right: true, mouseX: 900, mouseY: 450 });
+  assert.equal(me.legsAnimId, ANIM_ID.RUN_BACK, 'Pressing Left+Right while running right on ground switches movement left (RUN_BACK)');
+
+  // 6. Bullets.pas:486-566: Realistic CalculateRecoil pitches mouse cursor up on burst fire
+  const rEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'control_full_parity', realistic: true, mode: 'dm', botCount: 0 }, () => {});
+  rEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'control_full_parity', realistic: true, mode: 'dm', botCount: 0, primaryWeapon: 'ak74' });
+  const rMe = rEng.getMyPlayer()!;
+  rMe.invulnTimer = 0;
+  rMe.x = 400;
+  rMe.y = 496;
+  rMe.onGround = true;
+  const shotInput: InputState = { ...empty, fire: true, fireJustPressed: true, mouseX: 900, mouseY: 450 };
+  const initialMouseY = shotInput.mouseY;
+  rEng.step(shotInput);
+  assert.ok(shotInput.mouseY < initialMouseY, 'Realistic CalculateRecoil should kick aim cursor upward');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('Survival round reset restores flags and pickups, and loaded bots trigger FallSave jetting on vy > 3.35', () => {
+  clearCustomMaps();
+  const botProfile = parseBotFile(
+    `[BOT]\nName=Boogie\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=20\n`,
+    'Boogie.bot'
+  );
+  setLoadedBotsForTest([botProfile]);
+
+  const ctfMap: MapDef = {
+    ...makeFlatTestMap('ctf_survival_test'),
+    width: 1800,
+    polys: [
+      {
+        points: [
+          { x: 0, y: 500 },
+          { x: 940, y: 500 },
+          { x: 940, y: 650 },
+          { x: 0, y: 650 },
+        ],
+        type: 'normal',
+        fill: '#444',
+      },
+      {
+        points: [
+          { x: 940, y: 500 },
+          { x: 1040, y: 500 },
+          { x: 1040, y: 650 },
+          { x: 940, y: 650 },
+        ],
+        type: 'deadly',
+        fill: '#900',
+      },
+      {
+        points: [
+          { x: 1040, y: 500 },
+          { x: 1800, y: 500 },
+          { x: 1800, y: 650 },
+          { x: 1040, y: 650 },
+        ],
+        type: 'normal',
+        fill: '#444',
+      },
+    ],
+    spawns: [
+      { x: 100, y: 460, team: 1 },
+      { x: 1600, y: 460, team: 2 },
+    ],
+    flagSpawns: {
+      alpha: { x: 100, y: 495 },
+      bravo: { x: 1600, y: 495 },
+    },
+    pickups: [{ id: 1, kind: 'medkit', x: 500, y: 490, active: false, respawnTimer: 300 }],
+  };
+
+  registerCustomMap(ctfMap);
+  const engine = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'ctf_survival_test' }, () => {});
+  engine.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'ctf_survival_test',
+    mode: 'ctf',
+    survival: true,
+    playerTeam: 1,
+    botCount: 1,
+  });
+
+  assert.equal(engine.pickups.length, 0, 'Survival starts with 0 map pickups (Game.pas:687-706)');
+
+  const me = engine.getMyPlayer()!;
+  me.x = 100;
+  me.y = 490;
+  const bot = engine.players.find((p) => p.isBot && p.team === 2)!;
+  assert.ok(bot);
+  const bravoFlag = engine.flags.find((f) => f.team === 2)!;
+  bravoFlag.atHome = false;
+  bravoFlag.carrierId = null;
+  bravoFlag.x = 1300;
+  bravoFlag.y = 495;
+
+  bot.x = 1300;
+  bot.y = 200;
+  bot.vx = 0;
+  bot.vy = 4.0;
+  bot.onGround = false;
+  bot.jetFuel = 100;
+
+  const empty = makeEmptyInput();
+  engine.step(empty);
+  assert.equal(bot.bot?.fallSave, 1, 'FallSave activates when vy > 3.35 (AI.pas:1079)');
+  assert.equal(bot.jetting, true, 'Bot should jet during FallSave');
+  bot.vy = 1.0;
+  engine.step(empty);
+  assert.equal(bot.bot?.fallSave, 0, 'FallSave clears when vy < 1.35 (AI.pas:1081)');
+
+  me.alive = true;
+  bravoFlag.atHome = false;
+  bravoFlag.x = 900;
+  engine.pickups.push({
+    id: 99,
+    kind: 'medkit',
+    x: 500,
+    y: 490,
+    spawnX: 500,
+    spawnY: 490,
+    active: false,
+    respawnTimer: 400,
+    bobOffset: 0,
+  });
+
+  bot.alive = true;
+  bot.health = 10;
+  bot.invulnTimer = 0;
+  engine.applyDamage(bot, 450, 0, 'knife', 'chest', bot.x, bot.y, true);
+  for (let i = 0; i < 310; i++) engine.step(empty);
+
+  assert.equal(engine.survivalRound, 2, 'Survival round should increment after SURVIVAL_RESPAWNTIME (300) ticks');
+  assert.equal(bravoFlag.atHome, true, 'Flags must return home on Survival round reset');
+  assert.equal(engine.pickups[0].active, true, 'Pickups must reactivate on Survival round reset');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x cluster split, regenerates (+2/12t), and chain explosions', () => {
+  // 1. PMS poly type 23 -> nonFlaggerCollides (PolyMap.pas:62)
+  const buf = buildSyntheticPms();
+  const view = new DataView(buf);
+  // First polygon type byte sits at: header(4 + 39 + 25 + 4*3 + 4 + 4 = 88) + polyCount(4) + 3*28(84) + 36(perp) = 212
+  view.setUint8(212, 23);
+  const parsed23 = parsePmsFile(buf, 'type23.pms');
+  assert.equal(parsed23.map.polys[0].type, 'nonFlaggerCollides23');
+  assert.equal(polyBlocksPlayer(parsed23.map.polys[0], 1, false), false);
+  assert.equal(polyBlocksPlayer(parsed23.map.polys[0], 1, true), false);
+  assert.equal(polyBlocksBullet(parsed23.map.polys[0], 1), false);
+
+  // 2. Thrownknife definition (Weapons.pas:79, 113, 1311-1324)
+  const tk = getWeaponDef('thrownknife', false);
+  assert.equal(tk.num, 53);
+  assert.equal(tk.speed, 6);
+  assert.equal(tk.inheritedVelocity, 0);
+  assert.equal(tk.bulletStyle, 'thrownknife');
+  assert.equal(getWeaponDef('thrownknife', true).hitMultiply, 2250);
+
+  // 3. M79 timeout = BULLET_TIMEOUT (420), clusternade split = 5 on wall hit & kill on timeout, thrownknife speed = 9.0
+  clearCustomMaps();
+  setLoadedBotsForTest([]);
+  const map = makeFlatTestMap('sync_arena');
+  registerCustomMap(map);
+  const engine = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'sync_arena' }, () => {});
+  engine.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'sync_arena',
+    mode: 'dm',
+    primaryWeapon: 'm79',
+    secondaryWeapon: 'knife',
+    bonusesEnabled: true,
+    botCount: 0,
+  });
+  const me = engine.getMyPlayer()!;
+  me.x = 500;
+  me.y = 480;
+  me.vx = 0;
+  me.vy = 0;
+  me.invulnTimer = 0;
+  me.primary.ammo = 1;
+  me.primary.reloadTimer = 0;
+  me.primary.fireTimer = 0;
+
+  const input = makeEmptyInput();
+  input.twinAimActive = true;
+  input.twinAimX = 1;
+  input.twinAimY = 0;
+  input.fire = true;
+  input.fireJustPressed = true;
+  engine.step(input);
+  input.fire = false;
+  input.fireJustPressed = false;
+  const m79Shot = engine.bullets.find((b) => b.style === 'm79');
+  assert.ok(m79Shot);
+  assert.equal(m79Shot.maxTimeout, BULLET_TIMEOUT);
+
+  // Control.pas:625, 749-785: Thrownknife enters THROW_WEAPON (speed=2), throws on release (D=min(max(frame,8),16)/16) or frame 16 (full 9.0 * BULLET_DAMPING)
+  engine.bullets = [];
+  me.activeSlot = 'secondary';
+  me.hasKnife = true;
+  me.vx = 4;
+  me.aimAngle = 0;
+  input.dropWeapon = true;
+  engine.step(input);
+  assert.equal(engine.bullets.some((b) => b.style === 'thrownknife'), false, 'Knife must wind up before throwing');
+  input.dropWeapon = false;
+  engine.step(input);
+  const releaseThrown = engine.bullets.find((b) => b.style === 'thrownknife');
+  assert.ok(releaseThrown, 'Releasing dropWeapon must throw knife at minimum 0.5x power');
+  assert.ok(
+    Math.abs(releaseThrown.vx - 9.0 * 0.5 * BULLET_DAMPING) < 0.01,
+    `Expected half-power thrownknife vx=${9.0 * 0.5 * BULLET_DAMPING}, got ${releaseThrown.vx}`
+  );
+  assert.equal(releaseThrown.weaponId, 'thrownknife');
+
+  // Re-equip knife and hold until frame 16 (Speed=2 -> 30 ticks) for full 1.0x power
+  engine.bullets = [];
+  me.secondary = engine.makeSlot('knife');
+  me.activeSlot = 'secondary';
+  me.hasKnife = true;
+  me.dontDropWeapon = false;
+  input.dropWeapon = true;
+  for (let t = 0; t < 31; t++) engine.step(input);
+  input.dropWeapon = false;
+  const fullThrown = engine.bullets.find((b) => b.style === 'thrownknife');
+  assert.ok(fullThrown, 'Holding dropWeapon to frame 16 must throw knife at full power');
+  assert.ok(Math.abs(fullThrown.vx - 9.0 * BULLET_DAMPING) < 0.01, `Expected full thrownknife vx=${9.0 * BULLET_DAMPING}, got ${fullThrown.vx}`);
+
+  // Clusternade timeout calls Kill without splitting
+  engine.bullets = [
+    {
+      id: 9001,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'clusternade',
+      style: 'clusternade',
+      x: 500,
+      y: 200,
+      px: 500,
+      py: 200,
+      startX: 500,
+      startY: 200,
+      degradeCount: 0,
+      vx: 0,
+      vy: 0,
+      hitMultiply: 1500,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 5,
+      drag: 0.88,
+      timeout: 1,
+      maxTimeout: 180,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(makeEmptyInput());
+  assert.equal(engine.bullets.length, 0, 'Clusternade should disappear on timeout without splitting');
+
+  // Clusternade wall hit splits into 5 clusters with frag.hitMultiply / 2 and BULLET_TIMEOUT
+  engine.bullets = [
+    {
+      id: 9002,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'clusternade',
+      style: 'clusternade',
+      x: 500,
+      y: 496,
+      px: 500,
+      py: 496,
+      startX: 500,
+      startY: 496,
+      degradeCount: 0,
+      vx: 2,
+      vy: 10,
+      hitMultiply: 1500,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 5,
+      drag: 0.88,
+      timeout: 120,
+      maxTimeout: 180,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(makeEmptyInput());
+  const clusters = engine.bullets.filter((b) => b.style === 'cluster');
+  assert.equal(clusters.length, 5, 'Clusternade must spawn 5 sub-clusters on map collision');
+  assert.equal(clusters[0].hitMultiply, 750);
+  assert.equal(clusters[0].maxTimeout, BULLET_TIMEOUT);
+
+  // Chain explosion: fragnade within AFTER_EXPLOSION_RADIUS (50) detonates when m79 explodes
+  engine.bullets = [
+    {
+      id: 9010,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'm79',
+      style: 'm79',
+      x: 700,
+      y: 300,
+      px: 700,
+      py: 300,
+      startX: 700,
+      startY: 300,
+      degradeCount: 0,
+      vx: 0,
+      vy: 0,
+      hitMultiply: 1550,
+      modHead: 1.15,
+      modChest: 1,
+      modLegs: 0.9,
+      push: 0.036,
+      bink: 0,
+      baseSpeed: 10.7,
+      drag: 1,
+      timeout: 1,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+    {
+      id: 9011,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'fragnade',
+      style: 'fragnade',
+      x: 730,
+      y: 300,
+      px: 730,
+      py: 300,
+      startX: 730,
+      startY: 300,
+      degradeCount: 0,
+      vx: 0,
+      vy: 0,
+      hitMultiply: 1500,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 5,
+      drag: 0.88,
+      timeout: 120,
+      maxTimeout: 180,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(makeEmptyInput());
+  assert.equal(engine.bullets.length, 0, 'Nearby fragnade within AFTER_EXPLOSION_RADIUS must chain-detonate');
+
+  // Regenerates polygon heals +2 every 12 ticks (Sprites.pas:3128-3139)
+  map.polys[0].type = 'regenerates';
+  me.x = 500;
+  me.y = 500;
+  me.vx = 0;
+  me.vy = 0;
+  me.onGround = true;
+  me.health = 100;
+  engine.ticks = 11;
+  engine.step(makeEmptyInput());
+  assert.equal(me.health, 102, 'Regenerates poly must heal +2 on tick divisible by 12');
+
+  // Verify Cvar.pas / Constants.pas defaults
+  assert.equal(DEFAULT_RESPAWN_TIME, 180);
+  assert.equal(DEFAULT_MAX_GRENADES, 2);
+  assert.equal(MULTIKILL_INTERVAL, 180);
+  assert.equal(SOUND_MAXDIST, 750);
+  assert.equal(INF_REDAWARD, 30);
+  assert.equal(STAT_RADIUS, 15);
+  assert.equal(M2GUN_OVERAIM, 4);
+  assert.equal(PART_RADIUS, 7);
+  assert.equal(ARROW_RESIST, 280);
+
+  // Verify 7-point BodyPartsPriority = [12, 11, 10, 6, 5, 4, 3] (Bullets.pas:1419, 2432)
+  assert.deepEqual(
+    engine.getBodyParts(me).map((bp) => bp.id),
+    [12, 11, 10, 6, 5, 4, 3]
+  );
+  // Sprites.pas:389,3580: starting grenades = sv_maxgrenades div 2 = 1 (and GrenadePacks=4 in PMS does not override)
+  assert.equal(me.grenades, Math.floor(DEFAULT_MAX_GRENADES / 2));
+
+  // Sprites.pas:1276-1280: holding Rambo Bow heals +1 HP every 3 ticks up to maxHealth
+  me.holdingBow = true;
+  me.health = 100;
+  engine.ticks = 2;
+  engine.step(makeEmptyInput());
+  assert.equal(me.health, 101, 'Rambo Bow must heal +1 HP on tick divisible by 3');
+  me.holdingBow = false;
+
+  // Sprites.pas:4805-4836: throwing grenade after charging uses full GRENADE_TIMEOUT (180), no fuse cooking
+  engine.bullets = [];
+  me.grenades = 1;
+  me.invulnTimer = 0;
+  const nadeIn = makeEmptyInput();
+  nadeIn.grenade = true;
+  for (let i = 0; i < 16; i++) engine.step(nadeIn);
+  nadeIn.grenade = false;
+  nadeIn.grenadeJustReleased = true;
+  engine.step(nadeIn);
+  const thrownNade = engine.bullets.find((b) => b.style === 'fragnade');
+  assert.ok(thrownNade, 'Expected thrown fragnade');
+  assert.equal(thrownNade.timeout, 179, 'Expected full GRENADE_TIMEOUT (180 - 1 tick after spawn)');
+
+  // Bullets.pas:1268-1279: regular arrow sticks on wall hit and caps timeout at ARROW_RESIST (280)
+  engine.bullets = [
+    {
+      id: 9015,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'bow',
+      style: 'arrow',
+      x: 700,
+      y: 496,
+      px: 700,
+      py: 490,
+      startX: 700,
+      startY: 400,
+      degradeCount: 0,
+      vx: 0,
+      vy: 15,
+      hitMultiply: 1.5,
+      modHead: 1.15,
+      modChest: 1,
+      modLegs: 0.9,
+      push: 0.01,
+      bink: 0,
+      baseSpeed: 21,
+      drag: 1,
+      timeout: 400,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(makeEmptyInput());
+  const stuckArrow = engine.bullets.find((b) => b.id === 9015);
+  assert.ok(stuckArrow && stuckArrow.stuck, 'Arrow must stick in polygon on collision');
+  assert.equal(stuckArrow.timeout, ARROW_RESIST - 1, 'Stuck arrow timeout caps at ARROW_RESIST (280) then decrements to 279 per Bullets.pas:652,1275');
+
+  // M2 bullet triggers flak explosion on timeout (Bullets.pas:678-682)
+  map.polys[0].type = 'normal';
+  const prevParticles = engine.particles.length;
+  engine.bullets = [
+    {
+      id: 9020,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'm2',
+      style: 'm2',
+      x: 600,
+      y: 300,
+      px: 600,
+      py: 300,
+      startX: 600,
+      startY: 300,
+      degradeCount: 0,
+      vx: 0,
+      vy: 0,
+      hitMultiply: 1.8,
+      modHead: 1.1,
+      modChest: 0.95,
+      modLegs: 0.85,
+      push: 0.0088,
+      bink: 12,
+      baseSpeed: 36,
+      drag: 0.996,
+      timeout: 1,
+      maxTimeout: 60,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(makeEmptyInput());
+  assert.equal(engine.bullets.length, 0);
+  assert.ok(engine.particles.length > prevParticles, 'M2 timeout must spawn flak explosion particles');
+
+  // Bonus pickup blocked during spawn protection (Things.pas:1716-1719) & heals to maxHealth (Things.pas:2121)
+  engine.pickups = [{ id: 1, kind: 'berserker', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  me.invulnTimer = 30;
+  me.health = 50;
+  me.bonus = 'none';
+  engine.step(makeEmptyInput());
+  assert.equal(me.bonus, 'none', 'Cannot pick up berserker during spawn protection');
+  me.invulnTimer = 0;
+  engine.step(makeEmptyInput());
+  assert.equal(me.bonus, 'berserker', 'Picks up berserker once spawn protection ends');
+  assert.equal(me.health, me.maxHealth, 'Berserker pickup must restore health to maxHealth');
+
+  // Cvar.pas:942-946: vest/clusters are gated by bonusesEnabled
+  engine.config.bonusesEnabled = false;
+  me.vest = 0;
+  engine.pickups = [{ id: 2, kind: 'vest', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  engine.step(makeEmptyInput());
+  assert.equal(me.vest, 0, 'Vest pickup must be disabled when bonusesEnabled is false');
+
+  // Cvar.pas:1043: dead bulletTimeTimer removed; EMPTY_MAP carries no invented flag spawns
+  assert.equal('bulletTimeTimer' in engine, false, 'Dead bulletTimeTimer field must be removed');
+  assert.deepEqual(EMPTY_MAP.flagSpawns, {}, 'EMPTY_MAP must not contain invented flag coordinates');
+
+  // PolyMap.pas:45,48 + Sprites.pas:3082-3106: code 6 -> bloodyDeadly (450+Health), code 9 -> lava (hurts, not instant kill)
+  const buf6 = buildSyntheticPms();
+  new DataView(buf6).setUint8(212, 6);
+  assert.equal(parsePmsFile(buf6, 'type6.pms').map.polys[0].type, 'bloodyDeadly');
+  const buf9 = buildSyntheticPms();
+  new DataView(buf9).setUint8(212, 9);
+  assert.equal(parsePmsFile(buf9, 'type9.pms').map.polys[0].type, 'lava');
+
+  // Constants from Sprites.pas:53 & Things.pas:203
+  assert.equal(TOUCHDOWN_RADIUS, 28);
+  assert.equal(FLAG_RADIUS, 19);
+
+  // Returning own flag must NOT increment player.captures (Things.pas:1824-1849)
+  const ctfMap: MapDef = {
+    ...makeFlatTestMap('flag_return_test'),
+    flagSpawns: { alpha: { x: 200, y: 495 }, bravo: { x: 900, y: 495 } },
+  };
+  registerCustomMap(ctfMap);
+  const ctfEngine = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'flag_return_test' }, () => {});
+  ctfEngine.startMatch({ ...DEFAULT_CONFIG, mapId: 'flag_return_test', mode: 'ctf', playerTeam: 1, botCount: 0 });
+  const ctfMe = ctfEngine.getMyPlayer()!;
+  const alphaFlag = ctfEngine.flags.find((f) => f.team === 1)!;
+  alphaFlag.atHome = false;
+  alphaFlag.carrierId = null;
+  alphaFlag.dropTimer = 600;
+  alphaFlag.x = 500;
+  alphaFlag.y = 495;
+  ctfMe.x = 500;
+  ctfMe.y = 495;
+  ctfMe.alive = true;
+  ctfMe.captures = 0;
+  ctfMe.invulnTimer = 20;
+  ctfEngine.step(makeEmptyInput());
+  assert.equal(alphaFlag.atHome, false, 'Cannot interact with flag during spawn protection');
+  ctfMe.invulnTimer = 0;
+  ctfEngine.step(makeEmptyInput());
+  assert.equal(alphaFlag.atHome, true, 'Walking onto dropped own flag returns it home');
+  assert.equal(ctfMe.captures, 0, 'Returning own flag must not increment captures');
+
+  // Constants.pas:184 & Cvar.pas:986
+  assert.equal(PREDATORALPHA, 5);
+  assert.equal(DEFAULT_HEALTH_COOLDOWN, 120);
+
+  // Bullets.pas:1280-1305: fragnade reflects with GRENADE_SURFACECOEF (0.88), flame bounces & caps timeout at 16
+  engine.bullets = [
+    {
+      id: 9030,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'fragnade',
+      style: 'fragnade',
+      x: 700,
+      y: 496,
+      px: 700,
+      py: 490,
+      startX: 700,
+      startY: 400,
+      degradeCount: 0,
+      vx: 0,
+      vy: 10,
+      hitMultiply: 1.5,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 10,
+      drag: GRENADE_SURFACECOEF,
+      timeout: 120,
+      maxTimeout: 180,
+      bounces: 0,
+      trail: [],
+    },
+    {
+      id: 9031,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'flamer',
+      style: 'flame',
+      x: 720,
+      y: 496,
+      px: 720,
+      py: 490,
+      startX: 720,
+      startY: 400,
+      degradeCount: 0,
+      vx: 0,
+      vy: 10,
+      hitMultiply: 0.14,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 10,
+      drag: 1,
+      timeout: 30,
+      maxTimeout: 32,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(makeEmptyInput());
+  const bouncedFlame = engine.bullets.find((b) => b.id === 9031);
+  assert.ok(bouncedFlame, 'Flame must bounce on polygon collision rather than vanish');
+  assert.equal(bouncedFlame.timeout, 15, 'Flame timeout caps at 16 on wall bounce then decrements to 15 per Bullets.pas:652,1302');
+  const bouncedNade = engine.bullets.find((b) => b.id === 9030);
+  assert.ok(bouncedNade, 'Fragnade must bounce on polygon collision');
+  // Bullets.pas:1289-1300: ClosestPerpendicular subtracts penetration Perp*D and scales by GRENADE_SURFACECOEF (0.88), reversing upward on next step
+  assert.ok(
+    bouncedNade.bounces === 1 && bouncedNade.vy < 2.0,
+    `Fragnade first bounce tick must apply ClosestPerpendicular slowdown, got vy=${bouncedNade.vy}`
+  );
+  engine.step(makeEmptyInput());
+  assert.ok(bouncedNade.vy < 0, `Fragnade must reverse upward after ClosestPerpendicular bounce, got vy=${bouncedNade.vy}`);
+
+  // Things.pas:1553-1602, 2006-2018 & Cvar.pas:986: medkit respawns immediately & enforces sv_healthcooldown
+  engine.pickups = [{ id: 5, kind: 'medkit', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  me.health = 50;
+  engine.step(makeEmptyInput());
+  assert.equal(me.health, me.maxHealth, 'Medkit heals to maxHealth');
+  assert.equal(engine.pickups[0].active, true, 'Medkit respawns immediately without 18s delay');
+  me.health = 50;
+  engine.step(makeEmptyInput());
+  assert.equal(me.health, 50, 'Medkit blocked during sv_healthcooldown (120 ticks)');
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat GitHub sync: BulletParts Euler, stuck arrow fall, prone jetpack, minigun recoil, Rambo immunity, pierce, punch disarm, OwnerVulnerableTime, and NoCollision', () => {
+  clearCustomMaps();
+  const botProfile = parseBotFile(
+    `[BOT]\nName=TargetBot\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=20\n`,
+    'TargetBot.bot'
+  );
+  setLoadedBotsForTest([botProfile]);
+  const map = makeFlatTestMap('ballistics_sync');
+  registerCustomMap(map);
+
+  assert.equal(PLAYERNAME_CHARS, 24);
+  assert.equal(BULLET_GRAVITY_MULTIPLIER, 2.25);
+  assert.equal(BULLET_DAMPING, 0.99);
+
+  const engine = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'ballistics_sync' }, () => {});
+  engine.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'ballistics_sync',
+    mode: 'dm',
+    primaryWeapon: 'minigun',
+    secondaryWeapon: 'noweapon',
+    botCount: 1,
+  });
+
+  const me = engine.getMyPlayer()!;
+  const bot = engine.players.find((p) => p.isBot)!;
+  const empty = makeEmptyInput();
+
+  // 1. BulletParts Euler (2.25 * GRAVITY, 0.99 damping, flame lift -0.15)
+  engine.bullets = [
+    {
+      id: 9101,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'ak74',
+      style: 'plain',
+      x: 500,
+      y: 200,
+      px: 500,
+      py: 200,
+      startX: 500,
+      startY: 200,
+      degradeCount: 0,
+      vx: 20,
+      vy: 0,
+      hitMultiply: 1,
+      modHead: 1.15,
+      modChest: 1,
+      modLegs: 0.9,
+      push: 0,
+      bink: -12,
+      baseSpeed: 24.6,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+    {
+      id: 9102,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'flamer',
+      style: 'flame',
+      x: 500,
+      y: 240,
+      px: 500,
+      py: 240,
+      startX: 500,
+      startY: 240,
+      degradeCount: 0,
+      vx: 10,
+      vy: 0,
+      hitMultiply: 0.14,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 10,
+      drag: 1,
+      timeout: 30,
+      maxTimeout: 32,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(empty);
+  const plainB = engine.bullets.find((b) => b.id === 9101)!;
+  const flameB = engine.bullets.find((b) => b.id === 9102)!;
+  assert.ok(Math.abs(plainB.vx - 20 * BULLET_DAMPING) < 1e-6);
+  assert.ok(Math.abs(plainB.vy - BULLET_GRAVITY_MULTIPLIER * GRAVITY * BULLET_DAMPING) < 1e-6);
+  assert.ok(Math.abs(flameB.vy - (BULLET_GRAVITY_MULTIPLIER * GRAVITY - 0.15) * BULLET_DAMPING) < 1e-6);
+
+  // 2. Stuck arrow resumes gravity when timeout < 20 (Bullets.pas:1276-1278)
+  engine.bullets = [
+    {
+      id: 9103,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'bow',
+      style: 'arrow',
+      x: 500,
+      y: 300,
+      px: 500,
+      py: 300,
+      startX: 500,
+      startY: 300,
+      degradeCount: 0,
+      vx: 0,
+      vy: 0,
+      hitMultiply: 1.5,
+      modHead: 1.15,
+      modChest: 1,
+      modLegs: 0.9,
+      push: 0,
+      bink: 0,
+      baseSpeed: 21,
+      drag: 1,
+      timeout: 20,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      stuck: true,
+      trail: [],
+    },
+  ];
+  engine.step(empty);
+  const unstuckArrow = engine.bullets.find((b) => b.id === 9103)!;
+  assert.equal(unstuckArrow.stuck, false, 'Stuck arrow must unstick once timeout drops below 20');
+  assert.ok(unstuckArrow.vy > 0, 'Unstuck arrow must resume falling under BulletParts gravity');
+
+  // 3. Prone jetpack applies horizontal (facing * JETSPEED) / 2 while airborne & prone (Control.pas:373-374)
+  me.x = 400;
+  me.y = 440;
+  me.vx = 0;
+  me.vy = 0;
+  me.prone = true;
+  me.crouching = false;
+  me.onGround = false;
+  me.facing = 1;
+  me.jetFuel = 100;
+  const jetIn = makeEmptyInput();
+  jetIn.prone = true;
+  jetIn.jet = true;
+  jetIn.twinAimActive = true;
+  jetIn.twinAimX = 1;
+  jetIn.twinAimY = 0;
+  engine.step(jetIn);
+  // Exact ServerLoop.pas:361-365 order: ControlSprite queues fx on tick 1, DoEulerTimeStepFor integrates it into vx on tick 2
+  assert.ok(Math.abs((me.fx ?? 0) - JETSPEED / 2) < 1e-6, `Prone jetpack fx mismatch: ${me.fx}`);
+  engine.step(makeEmptyInput());
+  assert.ok(Math.abs(me.vx - (JETSPEED / 2) * SPRITE_DAMPING) < 0.01, `Prone jetpack vx mismatch: ${me.vx}`);
+
+  // 4. Minigun 0.6x recoil multiplier (Sprites.pas:4221)
+  me.prone = false;
+  me.onGround = false;
+  me.vx = 0;
+  me.vy = 0;
+  me.aimAngle = 0;
+  me.primary.ammo = 50;
+  me.primary.fireTimer = 0;
+  me.primary.reloadTimer = 0;
+  const miniDef = getWeaponDef('minigun', false);
+  const miniFire = makeEmptyInput();
+  miniFire.fire = true;
+  miniFire.fireJustPressed = true;
+  miniFire.twinAimActive = true;
+  miniFire.twinAimX = 1;
+  miniFire.twinAimY = 0;
+  engine.step(miniFire);
+  // Step applies PhysicsUpdate velocity before fireWeapon in same tick, or check k after firing; check vx is damped toward -push * 0.6
+  assert.ok(Math.abs(me.vx + miniDef.push * 0.6) < 0.02, `Expected minigun recoil ~-${miniDef.push * 0.6}, got ${me.vx}`);
+
+  // 5. Bullet piercing (>23 speed -> 0.75, sets hitBodyId so same target isn't re-hit)
+  me.invulnTimer = 0;
+  bot.invulnTimer = 0;
+  bot.alive = true;
+  bot.health = 150;
+  bot.vest = 0;
+  bot.x = 600;
+  bot.y = 480;
+  engine.bullets = [
+    {
+      id: 9104,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'barrett',
+      style: 'plain',
+      x: 604,
+      y: 472,
+      px: 570,
+      py: 472,
+      startX: 500,
+      startY: 472,
+      degradeCount: 0,
+      vx: 30,
+      vy: 0,
+      hitMultiply: 1.5,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 65,
+      baseSpeed: 55,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(empty);
+  const pierced = engine.bullets.find((b) => b.id === 9104);
+  assert.ok(pierced, 'High-velocity plain bullet (>23) must pierce through first target');
+  assert.equal(pierced.hitBodyId, bot.id);
+  assert.ok(Math.abs(pierced.vx - 30 * BULLET_DAMPING * 0.75) < 0.05);
+
+  // 6. OwnerVulnerableTime prevents immediate self-hit until timeout < BULLET_TIMEOUT - 20
+  me.x = 300;
+  me.y = 480;
+  me.health = 150;
+  me.vest = 0;
+  me.invulnTimer = 0;
+  engine.bullets = [
+    {
+      id: 9105,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'deagles',
+      style: 'plain',
+      x: 302,
+      y: 472,
+      px: 295,
+      py: 472,
+      startX: 295,
+      startY: 472,
+      degradeCount: 0,
+      vx: 5,
+      vy: 0,
+      hitMultiply: 1.5,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 19,
+      drag: 1,
+      timeout: BULLET_TIMEOUT - 5,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(empty);
+  assert.equal(me.health, 150, 'Owner cannot be hit before OwnerVulnerableTime elapses');
+
+  // 7. NoCollision WEAPON_NOCOLLISION_ENEMY skips enemy collision, and punch disarms enemy
+  engine.bullets = [
+    {
+      id: 9106,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'deagles',
+      style: 'plain',
+      noCollision: WEAPON_NOCOLLISION_ENEMY,
+      x: 604,
+      y: 472,
+      px: 580,
+      py: 472,
+      startX: 500,
+      startY: 472,
+      degradeCount: 0,
+      vx: 18,
+      vy: 0,
+      hitMultiply: 2,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 19,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  const botHealthBefore = bot.health;
+  engine.step(empty);
+  assert.equal(bot.health, botHealthBefore, 'WEAPON_NOCOLLISION_ENEMY must skip enemy hit');
+
+  bot.activeSlot = 'primary';
+  bot.primary.id = 'ak74';
+  bot.primary.fireTimer = 30;
+  bot.holdingBow = false;
+  engine.bullets = [
+    {
+      id: 9107,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'noweapon',
+      style: 'punch',
+      x: bot.x + 2,
+      y: bot.y - 8,
+      px: bot.x - 10,
+      py: bot.y - 8,
+      startX: bot.x - 10,
+      startY: bot.y - 8,
+      degradeCount: 0,
+      vx: 5,
+      vy: 0,
+      hitMultiply: 1,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 5,
+      drag: 1,
+      timeout: 6,
+      maxTimeout: 6,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  engine.step(empty);
+  assert.equal(bot.bodyAnimId, ANIM_ID.THROW_WEAPON, 'Punch must trigger THROW_WEAPON animation (Bullets.pas:1707)');
+  assert.equal(bot.bodyAnimFrame, 11, 'Punch THROW_WEAPON starts at frame 11');
+  for (let i = 0; i < 9; i++) engine.step(empty);
+  assert.equal(bot.primary.id, 'noweapon', 'Punch must disarm non-bow enemy primary weapon at THROW_WEAPON frame 19');
+
+  // 8. Rambo mode: non-Rambo players cannot hurt each other while a 3rd player holds the bow
+  const ramboEngine = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'ballistics_sync' }, () => {});
+  setLoadedBotsForTest([botProfile, { ...botProfile, name: 'RamboHolder' }]);
+  ramboEngine.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'ballistics_sync',
+    mode: 'rambo',
+    botCount: 2,
+  });
+  const rMe = ramboEngine.getMyPlayer()!;
+  const rTarget = ramboEngine.players.find((p) => p.name === 'TargetBot')!;
+  const rHolder = ramboEngine.players.find((p) => p.name === 'RamboHolder')!;
+  rMe.holdingBow = false;
+  rTarget.holdingBow = false;
+  rHolder.holdingBow = true;
+  rHolder.primary.ammo = 0;
+  rHolder.secondary.ammo = 0;
+  rHolder.x = 50;
+  rHolder.y = 460;
+  rTarget.health = 150;
+  rTarget.vest = 0;
+  rTarget.invulnTimer = 0;
+  ramboEngine.bullets = [
+    {
+      id: 9201,
+      ownerId: rMe.id,
+      ownerTeam: rMe.team,
+      weaponId: 'eagle',
+      style: 'plain',
+      x: rTarget.x + 2,
+      y: rTarget.y - 8,
+      px: rTarget.x - 10,
+      py: rTarget.y - 8,
+      startX: rTarget.x - 10,
+      startY: rTarget.y - 8,
+      degradeCount: 0,
+      vx: 15,
+      vy: 0,
+      hitMultiply: 2,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 19,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  ramboEngine.step(empty);
+  assert.equal(rTarget.health, 150, 'Non-Rambo players cannot damage each other while someone holds the bow');
+
+  // 9. Pointmatch multikill scoring (2nd kill = DOUBLE KILL -> 2x pts) & disarmed death does not drop noweapon
+  const pmEngine = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'ballistics_sync' }, () => {});
+  setLoadedBotsForTest([botProfile]);
+  pmEngine.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'ballistics_sync',
+    mode: 'pm',
+    botCount: 1,
+  });
+  const pmMe = pmEngine.getMyPlayer()!;
+  const pmBot = pmEngine.players.find((p) => p.isBot)!;
+  pmMe.kills = 0;
+  pmMe.carryingYellowFlag = false;
+  pmMe.multikillCount = 0;
+  pmMe.multikillTimer = 0;
+  pmBot.primary.id = 'noweapon';
+  pmBot.holdingBow = false;
+  pmBot.invulnTimer = 0;
+  pmBot.vest = 0;
+  pmBot.health = 10;
+  pmEngine.droppedWeapons = [];
+  pmEngine.bullets = [
+    {
+      id: 9301,
+      ownerId: pmMe.id,
+      ownerTeam: pmMe.team,
+      weaponId: 'barrett',
+      style: 'plain',
+      x: pmBot.x + 2,
+      y: pmBot.y - 8,
+      px: pmBot.x - 10,
+      py: pmBot.y - 8,
+      startX: pmBot.x - 10,
+      startY: pmBot.y - 8,
+      degradeCount: 0,
+      vx: 30,
+      vy: 0,
+      hitMultiply: 4.45,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 55,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  pmEngine.step(empty);
+  assert.equal(pmMe.kills, 1, '1st kill awards 1 point');
+  assert.equal(pmEngine.droppedWeapons.length, 0, 'Disarmed victim must not drop noweapon on death');
+
+  pmBot.alive = true;
+  pmBot.health = 10;
+  pmBot.invulnTimer = 0;
+  pmBot.vest = 0;
+  pmEngine.bullets = [
+    {
+      id: 9302,
+      ownerId: pmMe.id,
+      ownerTeam: pmMe.team,
+      weaponId: 'barrett',
+      style: 'plain',
+      x: pmBot.x + 2,
+      y: pmBot.y - 8,
+      px: pmBot.x - 10,
+      py: pmBot.y - 8,
+      startX: pmBot.x - 10,
+      startY: pmBot.y - 8,
+      degradeCount: 0,
+      vx: 30,
+      vy: 0,
+      hitMultiply: 4.45,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 55,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  pmEngine.step(empty);
+  assert.equal(pmMe.kills, 2, '2nd consecutive kill in PM checks pre-increment MultiKills=1 so awards 1 point (1 + 1 = 2)');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat develop sync: PMS collider radius/1.7, unclamped bounciness, semi-auto lock, thrownknife pickup/damage, HitSpot ricochet, FlameGod, Rambo penalty, and M2 auto-mount', () => {
+  clearCustomMaps();
+
+  // 1. Unclamped bounciness from Normals[3] (PolyMap.pas:236)
+  const bouncyBuf = buildSyntheticPms();
+  const bView = new DataView(bouncyBuf);
+  // First poly perpendiculars start at 88 + 4 + 3*28 = 176; Normals[3] is at +24, +28 (200, 204); polyType at 212
+  bView.setFloat32(200, 3.0, true);
+  bView.setFloat32(204, 4.0, true);
+  bView.setUint8(212, 18); // bouncy
+  const bouncyMap = parsePmsFile(bouncyBuf, 'bouncy.pms').map;
+  assert.equal(bouncyMap.polys[0].type, 'bouncy');
+  assert.equal(bouncyMap.polys[0].bounciness, 5.0, 'Bounciness must equal unclamped |Normals[3]|');
+
+  // 2. .PMS collider stops bullets & drops thrown knife at col.r / 1.7 without ricocheting
+  const colMap: MapDef = {
+    ...makeFlatTestMap('col_sync'),
+    colliders: [{ x: 600, y: 460, r: 34 }], // r / 1.7 = 20
+  };
+  const botProfile = parseBotFile(
+    `[BOT]\nName=SyncBot\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=20\n`,
+    'SyncBot.bot'
+  );
+  setLoadedBotsForTest([botProfile]);
+  registerCustomMap(colMap);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'col_sync' }, () => {});
+  eng.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'col_sync',
+    mode: 'dm',
+    primaryWeapon: 'eagle',
+    secondaryWeapon: 'knife',
+    botCount: 1,
+  });
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  const empty = makeEmptyInput();
+
+  // Collider hit by plain bullet (>50 from start) stops instead of ricocheting
+  eng.bullets = [
+    {
+      id: 9401,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'ak74',
+      style: 'plain',
+      x: 615,
+      y: 460,
+      px: 560,
+      py: 460,
+      startX: 400,
+      startY: 460,
+      hitSpotX: 400,
+      hitSpotY: 460,
+      degradeCount: 0,
+      vx: 24,
+      vy: 0,
+      hitMultiply: 1,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 24,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  eng.step(empty);
+  assert.equal(eng.bullets.some((b) => b.id === 9401), false, 'PMS collider must stop bullets without ricochet');
+
+  // Collider hit by thrownknife spawns pickupable knife
+  eng.droppedWeapons = [];
+  eng.bullets = [
+    {
+      id: 9402,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'thrownknife',
+      style: 'thrownknife',
+      x: 610,
+      y: 460,
+      px: 560,
+      py: 460,
+      startX: 400,
+      startY: 460,
+      hitSpotX: 400,
+      hitSpotY: 460,
+      degradeCount: 0,
+      vx: 9,
+      vy: 0,
+      hitMultiply: 1500,
+      modHead: 1.15,
+      modChest: 1,
+      modLegs: 0.9,
+      push: 0,
+      bink: 0,
+      baseSpeed: 9,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  eng.step(empty);
+  assert.equal(eng.bullets.some((b) => b.id === 9402), false);
+  assert.equal(eng.droppedWeapons.length, 1);
+  assert.equal(eng.droppedWeapons[0].weaponId, 'knife');
+
+  // 3. Semi-auto (eagle) click-release lock prevents hold-to-auto for human players
+  me.invulnTimer = 0;
+  bot.x = 200;
+  me.x = 500;
+  me.activeSlot = 'primary';
+  me.primary.id = 'eagle';
+  me.primary.ammo = 7;
+  me.primary.reloadTimer = 0;
+  me.primary.fireTimer = 0;
+  me.burstCount = 0;
+  const holdFire = makeEmptyInput();
+  holdFire.fire = true;
+  holdFire.fireJustPressed = true;
+  eng.step(holdFire);
+  assert.equal(me.primary.ammo, 6, 'First click fires eagle');
+  holdFire.fireJustPressed = false;
+  for (let i = 0; i < 40; i++) eng.step(holdFire);
+  assert.equal(me.primary.ammo, 6, 'Holding fire on semi-auto eagle must not auto-fire');
+  eng.step(empty);
+  holdFire.fireJustPressed = true;
+  eng.step(holdFire);
+  assert.equal(me.primary.ammo, 5, 'Releasing and clicking again fires next eagle round');
+
+  // 4. Thrownknife damage = spd * hitMultiply * 0.01 (no hitbox multiplier), pickup only with bare hands after 30 ticks
+  bot.alive = true;
+  bot.health = 150;
+  bot.vest = 0;
+  bot.invulnTimer = 0;
+  bot.vx = 0;
+  bot.vy = 0;
+  bot.prone = false;
+  bot.crouching = false;
+  bot.x = 900;
+  bot.y = 480;
+  eng.droppedWeapons = [];
+  eng.bullets = [
+    {
+      id: 9403,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'thrownknife',
+      style: 'thrownknife',
+      x: 890,
+      y: 458,
+      px: 880,
+      py: 458,
+      startX: 800,
+      startY: 458,
+      hitSpotX: 800,
+      hitSpotY: 458,
+      degradeCount: 0,
+      vx: 10,
+      vy: 0,
+      hitMultiply: 1500,
+      modHead: 2.0, // must be ignored for thrownknife
+      modChest: 1.0,
+      modLegs: 0.5,
+      push: 0,
+      bink: 0,
+      baseSpeed: 10,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  eng.step(empty);
+  const expectedTkDmg = 10 * BULLET_DAMPING * 1500 * 0.01;
+  assert.ok(
+    Math.abs((150 - bot.health) - expectedTkDmg) < 0.8,
+    `Expected thrownknife dmg ~${expectedTkDmg}, got ${150 - bot.health}`
+  );
+  assert.equal(eng.droppedWeapons.length, 1, 'Thrownknife spawns dropped knife on live hit');
+
+  // Pickup requires holding noweapon and waiting 30 ticks (life < 1200 - 30)
+  me.x = 300;
+  me.y = 500;
+  me.primary = { ...me.primary, id: 'ak74', ammo: 10, maxAmmo: 35 };
+  me.activeSlot = 'primary';
+  eng.droppedWeapons = [{ id: 9404, weaponId: 'eagle', ammo: 5, x: 300, y: 492, vx: 0, vy: 0, rot: 0, life: 60 * 20 - 10 }];
+  eng.step(empty);
+  assert.equal(eng.droppedWeapons.length, 1, 'Cannot pick up dropped weapon during 30-tick resist or while armed');
+  eng.droppedWeapons[0].life = 60 * 20 - 40;
+  eng.step(empty);
+  assert.equal(eng.droppedWeapons.length, 1, 'Cannot auto-swap armed weapon over dropped gun');
+  me.primary = { ...me.primary, id: 'noweapon', ammo: 0, maxAmmo: 0 };
+  eng.step(empty);
+  assert.equal(eng.droppedWeapons.length, 0, 'Bare-handed player auto-picks up dropped weapon after 30 ticks');
+  assert.equal(me.primary.id, 'eagle');
+
+  // 5. HitSpot ricochet (> 50 dist) uses exact Bullets.pas:1325-1356 look-ahead check
+  eng.bullets = [
+    {
+      id: 9405,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'ak74',
+      style: 'plain',
+      x: 480,
+      y: 497,
+      px: 458,
+      py: 492,
+      startX: 300,
+      startY: 400,
+      hitSpotX: 300,
+      hitSpotY: 400,
+      degradeCount: 0,
+      vx: 22,
+      vy: 5,
+      hitMultiply: 1,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 22.5,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+    {
+      id: 9406,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'ak74',
+      style: 'plain',
+      x: 480,
+      y: 494,
+      px: 460,
+      py: 482,
+      startX: 300,
+      startY: 400,
+      hitSpotX: 300,
+      hitSpotY: 400,
+      degradeCount: 0,
+      vx: 20,
+      vy: 12,
+      hitMultiply: 1,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 23.3,
+      drag: 1,
+      timeout: 100,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  eng.step(empty);
+  const ricochet = eng.bullets.find((b) => b.id === 9405);
+  assert.ok(ricochet, 'Grazing bullet hitting floor >50px from HitSpot must ricochet');
+  assert.equal(ricochet.bounces, 1);
+  assert.ok((ricochet.hitSpotX ?? 0) > 450, 'Ricochet must update HitSpot');
+  assert.equal(eng.bullets.some((b) => b.id === 9406), false, 'Steep impact fails Vel/6 look-ahead and embeds');
+
+  // 6. FlameGod moves previous primary to secondary and leaves primary intact when bonus expires
+  me.x = 400;
+  me.y = 490;
+  me.invulnTimer = 0;
+  me.bonus = 'none';
+  me.holdingBow = false;
+  me.primary = { ...me.primary, id: 'barrett', ammo: 10, maxAmmo: 10 };
+  me.secondary = { ...me.secondary, id: 'eagle', ammo: 7, maxAmmo: 7 };
+  eng.config.bonusesEnabled = true;
+  eng.pickups = [{ id: 10, kind: 'flamegod', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.step(empty);
+  assert.equal(me.bonus, 'flamegod');
+  assert.equal(me.primary.id, 'flamer');
+  assert.equal(me.secondary.id, 'barrett', 'FlameGod moves previous primary to secondary');
+  eng.pickups = [];
+  me.bonusTimer = 1;
+  eng.step(empty);
+  assert.equal(me.bonus, 'none');
+  assert.equal(me.primary.id, 'flamer', 'FlameGod expiry does not overwrite primary weapon slot');
+
+  // 7. M2 stationary gun auto-mounts within STAT_RADIUS (15) and auto-dismounts when walking away
+  eng.stationaryGuns = [{ id: 1, x: 700, y: 500, angle: 0, operatorId: null, fireTimer: 0, heat: 0, overheated: false, muzzleFlash: 0 }];
+  me.x = 705;
+  me.y = 500;
+  me.vx = 0;
+  me.vy = 0;
+  me.crouching = false;
+  me.prone = false;
+  me.onGround = true;
+  me.legsAnimId = ANIM_ID.STAND;
+  me.mountedGunId = null;
+  eng.step(empty);
+  assert.equal(me.mountedGunId, 1, 'Player auto-mounts M2 when standing within STAT_RADIUS');
+  me.x = 730;
+  eng.step(empty);
+  assert.equal(me.mountedGunId, null, 'Player auto-dismounts M2 when moving past STAT_RADIUS');
+
+  // 8. Rambo mode: killing a non-Rambo when another player holds the bow decrements attacker.kills
+  const ramboEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'col_sync' }, () => {});
+  setLoadedBotsForTest([botProfile, { ...botProfile, name: 'BowHolder' }]);
+  ramboEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'col_sync', mode: 'rambo', botCount: 2 });
+  const rMe = ramboEng.getMyPlayer()!;
+  const rVictim = ramboEng.players.find((p) => p.name === 'SyncBot')!;
+  const rBow = ramboEng.players.find((p) => p.name === 'BowHolder')!;
+  rMe.kills = 5;
+  rMe.holdingBow = false;
+  rVictim.holdingBow = false;
+  rBow.holdingBow = false;
+  // First verify with bow dropped (no one holds bow): killing non-Rambo while another player holds bow vs dropped bow
+  rBow.holdingBow = true;
+  // Use handleKill path indirectly by calling on a victim killed by self/environment? Wait: applyDamage blocks non-Rambo vs non-Rambo while someone holds bow.
+  // Verify exact Sprites.pas:1785-1814 penalty directly via private method invocation isn't needed if rBow holds bow after damage, so test with Rambo dying/holding check
+  assert.equal(rMe.kills, 5);
+  // Trigger kill path via cast to confirm penalty branch when bow is held by 3rd player
+  (ramboEng as unknown as { handleKill: (v: typeof rVictim, aid: number, wid: string, hs: boolean, br: boolean) => void }).handleKill(
+    rVictim,
+    rMe.id,
+    'eagle',
+    false,
+    false
+  );
+  assert.equal(rMe.kills, 4, 'Killing non-Rambo while another player holds the bow decrements kills');
+
+  // 9. Exact team colors, GUNRESISTTIME (1200), preserved pantsColor, no prone boost, no bot shake, no 14-drop cap
+  assert.equal(TEAM_COLORS[1].primary, '#df3131');
+  assert.equal(TEAM_COLORS[2].primary, '#3131df');
+  assert.equal(TEAM_SHIRT_ALPHA, '#d20f05');
+  assert.equal(TEAM_SHIRT_BRAVO, '#151fd9');
+  assert.equal(GUNRESISTTIME, 1200);
+
+  const teamEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'col_sync' }, () => {});
+  setLoadedBotsForTest([botProfile]);
+  teamEng.startMatch({
+    ...DEFAULT_CONFIG,
+    mapId: 'col_sync',
+    mode: 'ctf',
+    playerTeam: 1,
+    pantsColor: '#123456',
+    botCount: 1,
+  });
+  const tMe = teamEng.getMyPlayer()!;
+  assert.equal(tMe.shirtColor, TEAM_SHIRT_ALPHA);
+  assert.equal(tMe.pantsColor, '#123456', 'ApplyShirtColorFromTeam must not overwrite pantsColor');
+  // Verify prone does not inject vx=2.8 / vy=-0.9 dive boost
+  tMe.onGround = true;
+  tMe.prone = false;
+  tMe.vx = 1.0;
+  tMe.vy = 0;
+  teamEng.step({ ...empty, prone: true });
+  assert.ok(tMe.vx < 2.0, 'Prone transition must not inject artificial horizontal dive boost');
+  assert.ok(tMe.vy >= 0, 'Prone transition must not inject artificial upward dive boost');
+  // Verify bot shots do not shake camera (cl_screenshake defaults to False) and player follows Sprites.pas:4603-4623
+  const botUnit = teamEng.players.find((p) => p.isBot)!;
+  const callFire = (unit: typeof botUnit, wId: 'barrett' | 'eagle' | 'chainsaw') => {
+    (teamEng as unknown as { fireWeapon: (p: typeof botUnit, slot: typeof botUnit.primary, overrideId?: string) => void }).fireWeapon(
+      unit,
+      unit.primary,
+      wId
+    );
+  };
+  teamEng.camera.x = 500;
+  teamEng.camera.y = 300;
+  callFire(botUnit, 'barrett');
+  assert.equal(teamEng.camera.x, 500, 'Bot shots must not shake camera when cl_screenshake is False');
+  assert.equal(teamEng.camera.y, 300, 'Bot shots must not shake camera when cl_screenshake is False');
+  callFire(tMe, 'chainsaw');
+  assert.equal(teamEng.camera.x, 500, 'Chainsaw must not shake camera');
+  assert.equal(teamEng.camera.y, 300, 'Chainsaw must not shake camera');
+  callFire(tMe, 'eagle');
+  assert.ok(Math.abs(teamEng.camera.x - 500) <= 1 && Math.abs(teamEng.camera.y - 300) <= 1, 'Standard weapon shakes camera within [-1,1]');
+  teamEng.camera.x = 500;
+  teamEng.camera.y = 300;
+  callFire(tMe, 'barrett');
+  assert.ok(Math.abs(teamEng.camera.x - 500) <= 3 && Math.abs(teamEng.camera.y - 300) <= 3, 'Heavy weapon shakes camera within [-3,3]');
+  // Verify weapon drop uses GUNRESISTTIME and is not capped at 14
+  teamEng.droppedWeapons = Array.from({ length: 14 }, (_, i) => ({
+    id: 100 + i,
+    weaponId: 'eagle' as const,
+    ammo: 7,
+    x: 200,
+    y: 400,
+    vx: 0,
+    vy: 0,
+    rot: 0,
+    life: GUNRESISTTIME,
+  }));
+  (teamEng as unknown as { handleKill: (v: typeof tMe, aid: number, wid: string, hs: boolean, br: boolean) => void }).handleKill(
+    tMe,
+    botUnit.id,
+    'eagle',
+    false,
+    false
+  );
+  assert.equal(teamEng.droppedWeapons.length, 15, 'Dropped weapons must not be capped at 14');
+  assert.equal(teamEng.droppedWeapons[teamEng.droppedWeapons.length - 1].life, GUNRESISTTIME);
+
+  // 10. Verify teamkill exclusion in TM (Sprites.pas:1728-1740), PM pre-increment multikill (Sprites.pas:1716-1726), and yellow/green poly types (PolyMap.pas:692-696)
+  const tmEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'col_sync' }, () => {});
+  tmEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'col_sync', mode: 'tm', playerTeam: 1, friendlyFire: true, botCount: 1 });
+  const tmMe = tmEng.getMyPlayer()!;
+  const mate = tmEng.players.find((p) => p.isBot)!;
+  mate.team = 1;
+  tmMe.kills = 0;
+  tmEng.alphaScore = 0;
+  (tmEng as unknown as { handleKill: (v: typeof mate, aid: number, wid: string, hs: boolean, br: boolean) => void }).handleKill(
+    mate,
+    tmMe.id,
+    'eagle',
+    false,
+    false
+  );
+  assert.equal(tmMe.kills, 0, 'Teamkill must not award a kill');
+  assert.equal(tmEng.alphaScore, 0, 'Teamkill must not award a team point');
+
+  const pmEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'col_sync' }, () => {});
+  pmEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'col_sync', mode: 'pm', botCount: 1 });
+  const pmMe = pmEng.getMyPlayer()!;
+  const pmBot = pmEng.players.find((p) => p.isBot)!;
+  pmMe.kills = 0;
+  pmMe.multikillCount = 2;
+  pmMe.multikillTimer = MULTIKILL_INTERVAL;
+  (pmEng as unknown as { handleKill: (v: typeof pmBot, aid: number, wid: string, hs: boolean, br: boolean) => void }).handleKill(
+    pmBot,
+    pmMe.id,
+    'eagle',
+    false,
+    false
+  );
+  assert.equal(pmMe.kills, 2, 'PM kill when MultiKills=2 before increment awards 2 pts');
+
+  const yellowBulletPoly = { points: [], type: 'yellowBullets' as const, fill: '#ff0' };
+  const greenPlayerPoly = { points: [], type: 'greenPlayers' as const, fill: '#0f0' };
+  assert.equal(polyBlocksBullet(yellowBulletPoly, 1), false);
+  assert.equal(polyBlocksBullet(yellowBulletPoly, 3), true);
+  assert.equal(polyBlocksPlayer(greenPlayerPoly, 1, false), false);
+  assert.equal(polyBlocksPlayer(greenPlayerPoly, 4, false), true);
+
+  // 11. Verify ONFIRE_TIME (Constants.pas:266 SECOND * 4 = 240) and helmet debris color (TEAM_SHIRT_ALPHA)
+  assert.equal(ONFIRE_TIME, 240);
+  const fBot = teamEng.players.find((p) => p.isBot)!;
+  fBot.team = 2;
+  fBot.alive = true;
+  fBot.health = 150;
+  fBot.invulnTimer = 0;
+  fBot.bonus = 'none';
+  fBot.x = 300;
+  fBot.y = 490;
+  fBot.onFireTimer = 0;
+  teamEng.bullets = [
+    {
+      id: 9501,
+      ownerId: tMe.id,
+      ownerTeam: tMe.team,
+      weaponId: 'flamer',
+      style: 'flame',
+      x: 300,
+      y: 474,
+      px: 295,
+      py: 474,
+      startX: 290,
+      startY: 474,
+      degradeCount: 0,
+      vx: 10,
+      vy: 0,
+      hitMultiply: 1,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 10,
+      drag: 1,
+      timeout: 30,
+      maxTimeout: 32,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  teamEng.step(empty);
+  assert.equal(fBot.onFireTimer, 0, 'Flame hit must NOT set OnFire on living players (Bullets.pas:1816-1849)');
+
+  tMe.alive = true;
+  tMe.team = 1;
+  tMe.health = 80;
+  tMe.vest = 0;
+  tMe.headStyle = 'helmet';
+  tMe.helmetOn = true;
+  tMe.holdingBow = false;
+  teamEng.particles = [];
+  (teamEng as unknown as {
+    applyDamage: (v: typeof tMe, dmg: number, aid: number, wid: string, zone: 'head' | 'chest' | 'legs', hx: number, hy: number, brutal: boolean) => void;
+  }).applyDamage(tMe, 20, fBot.id, 'eagle', 'head', tMe.x, tMe.y - 26, false);
+  const helmetDebris = teamEng.particles.find((pt) => pt.kind === 'debris' && pt.size === 7);
+  assert.ok(helmetDebris, 'Headshot below HELMET_FALL_HEALTH drops helmet debris');
+  assert.equal(helmetDebris.color, TEAM_SHIRT_ALPHA, 'Helmet debris must use TEAM_SHIRT_ALPHA');
+
+  // 12. Verify sv_stationaryguns defaults to False (Cvar.pas:948), zero fallback spawns/flags in PMS parser, and ServerLoop.pas HTF/INF imbalance timers
+  assert.equal(DEFAULT_CONFIG.stationaryGunsEnabled, false);
+  const m2Map = {
+    ...makeFlatTestMap('m2_test'),
+    stationaryGuns: [{ x: 400, y: 495 }],
+    flagSpawns: { alpha: { x: 100, y: 495 }, bravo: { x: 900, y: 495 }, center: { x: 500, y: 495 } },
+  };
+  registerCustomMap(m2Map);
+  const m2Eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'm2_test' }, () => {});
+  m2Eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'm2_test' });
+  assert.equal(m2Eng.stationaryGuns.length, 0, 'M2 stationary guns must be disabled by default');
+  m2Eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'm2_test', stationaryGunsEnabled: true });
+  assert.equal(m2Eng.stationaryGuns.length, 1, 'M2 stationary guns spawn when stationaryGunsEnabled is true');
+
+  // Empty PMS spawn section produces 0 spawns and empty flagSpawns (no invented fallback coords)
+  const emptySpawnsBuf = new ArrayBuffer(92 + 121 + 8 + 4 + 4 + 4 + 4 + 4);
+  const ev = new DataView(emptySpawnsBuf);
+  let eo = 0;
+  ev.setInt32(eo, 11, true); eo += 4;
+  ev.setUint8(eo, 5); eo += 1;
+  eo += 38; // mapName
+  ev.setUint8(eo, 0); eo += 1;
+  eo += 24; // tex
+  eo += 4 + 4 + 4 + 4 + 4; // colors, jet, grenades, medikits, weather, steps, randID
+  ev.setInt32(eo, 1, true); eo += 4;
+  ev.setFloat32(eo, 100, true); ev.setFloat32(eo + 4, 100, true); eo += 28;
+  ev.setFloat32(eo, 200, true); ev.setFloat32(eo + 4, 100, true); eo += 28;
+  ev.setFloat32(eo, 150, true); ev.setFloat32(eo + 4, 200, true); eo += 28;
+  eo += 36 + 1;
+  // sectors=0, props=0, scenery=0, colliders=0, spawns=0, waypoints=0
+  const parsedEmpty = parsePmsFile(emptySpawnsBuf, 'empty_spawns.pms');
+  assert.equal(parsedEmpty.map.spawns.length, 0, 'PMS parser must not invent fallback spawns');
+  assert.equal(parsedEmpty.map.flagSpawns.alpha, undefined, 'PMS parser must not invent fallback Alpha flag');
+  assert.equal(parsedEmpty.map.flagSpawns.bravo, undefined, 'PMS parser must not invent fallback Bravo flag');
+  assert.equal(parsedEmpty.map.flagSpawns.center, undefined, 'PMS parser must not invent fallback center flag');
+
+  // HTF imbalance timer (ServerLoop.pas:621-639): 2 Alpha vs 1 Bravo -> after Alpha scores, next timer = HTF_SEC_POINT + 120
+  const htfEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'm2_test' }, () => {});
+  setLoadedBotsForTest([botProfile, { ...botProfile, name: 'ExtraBot' }]);
+  htfEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'm2_test', mode: 'htf', playerTeam: 1, botCount: 2 });
+  const hMe = htfEng.getMyPlayer()!;
+  htfEng.flags[0].carrierId = hMe.id;
+  htfEng.flags[0].atHome = false;
+  htfEng.htfTimer = 1;
+  htfEng.alphaScore = 0;
+  htfEng.step(empty);
+  assert.equal(htfEng.alphaScore, 1);
+  assert.equal(htfEng.htfTimer, HTF_SEC_POINT + 120, 'HTF adds 2s per extra player on scoring team');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat 1:1 Round 6: cluster no-chain, held-weapon death drop, FFA helmet color, TM survival, explosive inert, bot grenadeFreq', () => {
+  const map = makeFlatTestMap('r6_test');
+  map.polys.push({
+    type: 'explosive',
+    points: [{ x: 600, y: 480 }, { x: 660, y: 480 }, { x: 630, y: 430 }],
+    color: '#ff4422',
+  });
+  registerCustomMap(map);
+  setLoadedBotsForTest([
+    {
+      name: 'NoNadeBot',
+      shirt: '#304289',
+      pants: '#ff0000',
+      skinColor: '#e6b478',
+      hair: '#000000',
+      jetColor: '#ffff00',
+      head: 'helmet',
+      accuracy: 0,
+      favPrimary: 'ak74',
+      favSecondary: 'colt',
+      grenadeFreq: -1,
+      deadKill: false,
+      camper: 0,
+      chatFreq: 0,
+    },
+  ]);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'r6_test' }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'r6_test', mode: 'dm', botCount: 1, primaryWeapon: 'ak74', secondaryWeapon: 'colt' });
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  const empty = makeEmptyInput();
+
+  // 1. Cluster explosion must NOT chain-detonate adjacent fragnade (Bullets.pas:2618)
+  eng.bullets = [
+    {
+      id: 9901, ownerId: me.id, ownerTeam: me.team, weaponId: 'cluster', style: 'cluster',
+      x: 300, y: 300, px: 300, py: 300, startX: 300, startY: 300, hitSpotX: 300, hitSpotY: 300,
+      degradeCount: 0, vx: 0, vy: 0, hitMultiply: 500, modHead: 1, modChest: 1, modLegs: 1,
+      push: 0, bink: 0, baseSpeed: 5, drag: 0.88, timeout: 1, maxTimeout: 420, bounces: 0, trail: [],
+    },
+    {
+      id: 9902, ownerId: me.id, ownerTeam: me.team, weaponId: 'fragnade', style: 'fragnade',
+      x: 310, y: 300, px: 310, py: 300, startX: 310, startY: 300, hitSpotX: 310, hitSpotY: 300,
+      degradeCount: 0, vx: 0, vy: 0, hitMultiply: 1500, modHead: 1, modChest: 1, modLegs: 1,
+      push: 0, bink: 0, baseSpeed: 3.6, drag: 0.88, timeout: 120, maxTimeout: 180, bounces: 0, trail: [],
+    },
+  ];
+  eng.step(empty);
+  assert.equal(eng.bullets.some((b) => b.id === 9902), true, 'Cluster explosion must not chain-detonate fragnade');
+
+  // 2. Death drops currently held weapon (secondary colt), and skips flamer (Sprites.pas:2369-2407)
+  eng.droppedWeapons = [];
+  me.alive = true;
+  me.invulnTimer = 0;
+  me.activeSlot = 'secondary';
+  me.secondary = { id: 'colt', ammo: 7, maxAmmo: 14, fireTimer: 0, reloadTimer: 0, reloadMax: 0, startUpTimer: 0 };
+  eng.selfKill();
+  assert.equal(eng.droppedWeapons.length, 1);
+  assert.equal(eng.droppedWeapons[0].weaponId, 'colt', 'Must drop held secondary weapon on death');
+
+  eng.droppedWeapons = [];
+  me.alive = true;
+  me.health = 150;
+  me.invulnTimer = 0;
+  me.activeSlot = 'primary';
+  me.primary = { id: 'flamer', ammo: 100, maxAmmo: 200, fireTimer: 0, reloadTimer: 0, reloadMax: 0, startUpTimer: 0 };
+  eng.selfKill();
+  assert.equal(eng.droppedWeapons.length, 0, 'Flamer must not drop on death');
+
+  // 3. FFA helmet drop debris uses victim.shirtColor
+  me.alive = true;
+  me.health = 100;
+  me.vest = 0;
+  me.headStyle = 'helmet';
+  me.helmetOn = true;
+  me.shirtColor = '#22aa55';
+  me.invulnTimer = 0;
+  eng.particles = [];
+  (eng as unknown as { applyDamage: (...args: unknown[]) => void }).applyDamage(me, 50, bot.id, 'ak74', 'head', me.x, me.y - 30, false);
+  const ffaHelm = eng.particles.find((pt) => pt.kind === 'debris' && pt.size === 7);
+  assert.ok(ffaHelm, 'FFA headshot below HELMET_FALL_HEALTH drops helmet');
+  assert.equal(ffaHelm.color, '#22aa55', 'FFA helmet debris must match victim.shirtColor');
+
+  // 4. explosive poly (POLY_TYPE_EXPLODES=19) detonates on living player contact (Sprites.pas:3140)
+  me.alive = true;
+  me.health = 150;
+  me.x = 630;
+  me.y = 460;
+  me.vx = 0;
+  me.vy = 0;
+  eng.bullets = [];
+  eng.step(empty);
+  assert.equal(me.alive, false, 'explosive poly must detonate on living player contact per Sprites.pas:3140');
+
+  // 5. Bot with grenadeFreq = -1 never throws grenades (AI.pas:394)
+  bot.alive = true;
+  bot.grenades = 2;
+  bot.x = 300;
+  bot.y = 490;
+  me.alive = true;
+  me.x = 500;
+  me.y = 450;
+  const botInput = (eng as unknown as { computeBotInput: (p: typeof bot) => typeof empty }).computeBotInput(bot);
+  assert.equal(botInput.grenade, false, 'Bot with grenadeFreq=-1 must not throw grenade');
+
+  // 6. Team survival in TM does not award bonus survival point (Sprites.pas:2166-2185)
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'r6_test', mode: 'tm', survival: true, playerTeam: 1, botCount: 1 });
+  const tmMe = eng.getMyPlayer()!;
+  const tmBot = eng.players.find((p) => p.isBot)!;
+  tmBot.team = 2;
+  tmMe.alive = true;
+  tmBot.alive = false;
+  eng.alphaScore = 0;
+  eng.survivalResetTimer = 0;
+  (eng as unknown as { checkSurvivalRoundEnd: () => void }).checkSurvivalRoundEnd();
+  assert.equal(eng.survivalResetTimer, 300, 'Survival reset timer must equal SURVIVAL_RESPAWNTIME (300)');
+  assert.equal(eng.alphaScore, 0, 'TM survival must not award CTF survival round point');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat 1:1 Round 7: Ruger full reload, CheckOutOfBounds, grenade raycast, BASE_RADIUS, Berserker+Vest, bonus kit consumption', () => {
+  const flat = makeFlatTestMap('r7_test');
+  flat.flagSpawns = { alpha: { x: 100, y: 495 }, bravo: { x: 900, y: 495 } };
+  registerCustomMap(flat);
+  const botProfile = parseBotFile(
+    ['Name=R7Bot', 'Color1=$00ff0000', 'Color2=$0000ff00', 'Headgear=1', 'Accuracy=0'].join('\n'),
+    'r7bot.bot'
+  );
+  setLoadedBotsForTest([botProfile]);
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'r7_test', mode: 'ctf', playerTeam: 1, botCount: 1, bonusesEnabled: true, primaryWeapon: 'ruger' },
+    () => {}
+  );
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'r7_test', mode: 'ctf', playerTeam: 1, botCount: 1, bonusesEnabled: true, primaryWeapon: 'ruger' });
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  bot.team = 2;
+  me.invulnTimer = 0;
+  bot.invulnTimer = 0;
+  const empty = makeEmptyInput();
+
+  // 1. Ruger 77 reloads using full reloadTime (78 normal), NOT shell-by-shell (Control.pas:644)
+  me.primary = { id: 'ruger', ammo: 1, maxAmmo: 4, reloadTimer: 0, reloadMax: 78, fireTimer: 0, startUpTimer: 0 };
+  me.activeSlot = 'primary';
+  eng.step({ ...empty, reload: true });
+  assert.equal(me.primary.ammo, 0, 'Manual reload on non-SPAS12 empties ammo (Control.pas:653)');
+  assert.equal(me.primary.reloadMax, 78, 'Ruger 77 must use full ReloadTime (78), not shell-by-shell');
+
+  // 2. CheckOutOfBounds respawns instead of horizontal invisible clamp (Sprites.pas:3449-3465)
+  me.x = -80;
+  me.y = 400;
+  me.vx = -2;
+  eng.step(empty);
+  assert.ok(me.x > 0 && me.x < flat.width, 'Out-of-bounds player must respawn inside map');
+
+  // 3. Grenade throw blocked by wall raycast does not consume grenade (Sprites.pas:4828-4834)
+  me.alive = true;
+  me.x = 500;
+  me.y = 490;
+  me.vx = 0;
+  me.vy = 0;
+  me.aimAngle = 0;
+  me.facing = 1;
+  me.invulnTimer = 0;
+  me.grenades = 2;
+  me.bodyAnimId = ANIM_ID.THROW;
+  me.bodyAnimFrame = 24;
+  if (me.skeleton) {
+    me.skeleton.pos[15] = { x: 500, y: 468 };
+  }
+  const prevPolys = eng.map.polys;
+  eng.map.polys = [
+    ...prevPolys,
+    {
+      points: [
+        { x: 506, y: 400 },
+        { x: 530, y: 400 },
+        { x: 530, y: 520 },
+        { x: 506, y: 520 },
+      ],
+      type: 'normal',
+      fill: '#555',
+      shade: '#333',
+    },
+  ];
+  eng.bullets = [];
+  (eng as unknown as { throwGrenade: (p: typeof me, throwFrame?: number) => void }).throwGrenade(me, 24);
+  assert.equal(me.grenades, 2, 'Blocked grenade throw must not decrement ammo');
+  assert.equal(eng.bullets.length, 0, 'Blocked grenade throw must not spawn grenade inside wall');
+  eng.map.polys = prevPolys;
+
+  // 4. Berserker overrides vest reduction using raw 4*Amount (Sprites.pas:3345-3349)
+  me.bonus = 'berserker';
+  bot.alive = true;
+  bot.health = 150;
+  bot.vest = 100;
+  (eng as unknown as { applyDamage: (...args: unknown[]) => void }).applyDamage(bot, 20, me.id, 'ak74', 'chest', bot.x, bot.y - 16, false);
+  assert.equal(bot.health, 70, 'Berserker must deal 4 * rawAmount (80), overriding vest reduction');
+  // Non-headstyle helmet check (HeadCap = 0 -> helmet never falls)
+  bot.health = 80;
+  bot.vest = 0;
+  bot.headStyle = 'none';
+  bot.helmetOn = true;
+  eng.particles = [];
+  (eng as unknown as { applyDamage: (...args: unknown[]) => void }).applyDamage(bot, 20, me.id, 'eagle', 'head', bot.x, bot.y - 26, false);
+  assert.equal(bot.helmetOn, true, 'HeadCap=0 (headStyle=none) must not drop helmet');
+
+  // 5. Bonus kit (vest) is consumed instead of instantly respawning (Things.pas:2041-2131)
+  me.x = 300;
+  me.y = 490;
+  me.vest = 0;
+  eng.pickups = [{ id: 88, kind: 'vest', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.step(empty);
+  assert.equal(me.vest, 100, 'Vest pickup restores full vest');
+  assert.equal(eng.pickups.length, 0, 'Bonus kit must be consumed (no instant respawn)');
+
+  // 6. CTF flag InBase uses BASE_RADIUS (75): nudged > 75px prevents capture (Things.pas:823, 863)
+  assert.equal(BASE_RADIUS, 75);
+  const alphaFlag = eng.flags.find((f) => f.team === 1)!;
+  const bravoFlag = eng.flags.find((f) => f.team === 2)!;
+  alphaFlag.carrierId = null;
+  alphaFlag.x = alphaFlag.homeX + BASE_RADIUS + 20;
+  alphaFlag.y = alphaFlag.homeY;
+  alphaFlag.atHome = true;
+  bravoFlag.carrierId = me.id;
+  me.carryingFlag = 2;
+  me.x = alphaFlag.x;
+  me.y = alphaFlag.y;
+  eng.alphaScore = 0;
+  eng.step(empty);
+  assert.equal(eng.alphaScore, 0, 'Cannot score CTF capture while own flag is beyond BASE_RADIUS (75)');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat parity pass: jet 1->0 snap, punch clears bodyAnimSpeed, roll blocks grenade, SPAS-12 24t reload, INF flag & corpse explosion severing', () => {
+  const flat = makeFlatTestMap('parity_pass_test');
+  flat.flagSpawns = { alpha: { x: 400, y: 495 }, bravo: { x: 800, y: 495 } };
+  registerCustomMap(flat);
+  const botProfile = parseBotFile(
+    ['Name=ParityBot', 'Color1=$00ff0000', 'Color2=$0000ff00', 'Accuracy=0'].join('\n'),
+    'paritybot.bot'
+  );
+  setLoadedBotsForTest([botProfile]);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'parity_pass_test', mode: 'inf', playerTeam: 1, botCount: 1 }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'parity_pass_test', mode: 'inf', playerTeam: 1, botCount: 1, primaryWeapon: 'spas12' });
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  bot.team = 2;
+  const empty = makeEmptyInput();
+
+  // 1. Control.pas:410-413: jet fuel snaps from 2 -> 0 while holding jet
+  me.invulnTimer = 0;
+  me.x = 200;
+  me.y = 400;
+  me.onGround = false;
+  me.jetFuel = 2;
+  me.legsAnimId = ANIM_ID.FALL;
+  eng.step({ ...empty, jet: true });
+  assert.equal(me.jetFuel, 0, 'Holding jet when fuel hits 1 must snap directly to 0');
+
+  // 2. Sprites.pas:4767-4770: cannot start grenade throw during ROLL or ROLL_BACK
+  me.grenades = 2;
+  me.grenadeCanThrow = true;
+  me.bodyAnimId = ANIM_ID.ROLL;
+  eng.step({ ...empty, grenade: true });
+  assert.notEqual(me.bodyAnimId, ANIM_ID.THROW, 'Cannot start grenade throw during ROLL');
+  me.bodyAnimId = ANIM_ID.ROLL_BACK;
+  eng.step({ ...empty, grenade: true });
+  assert.notEqual(me.bodyAnimId, ANIM_ID.THROW, 'Cannot start grenade throw during ROLL_BACK');
+
+  // 3. Control.pas:666-682: SPAS-12 reload is pure animation (no fake reloadTimer) and holding fire with ammo > 0 skips shell insert at frame 14
+  me.bodyAnimId = ANIM_ID.STAND;
+  me.activeSlot = 'primary';
+  me.primary = { id: 'spas12', ammo: 2, maxAmmo: 7, reloadTimer: 0, reloadMax: 0, fireTimer: 0, startUpTimer: 0 };
+  eng.step({ ...empty, reload: true });
+  assert.equal(me.bodyAnimId, ANIM_ID.RELOAD);
+  assert.equal(me.primary.reloadMax, 0, 'SPAS-12 does not use ReloadTime/reloadMax');
+  me.bodyAnimFrame = 14;
+  me.primary.fireTimer = 0;
+  eng.step({ ...empty, fire: true });
+  assert.equal(me.primary.ammo, 1, 'Holding fire with ammo > 0 fires instead of inserting shell at frame 14');
+
+  // 4. Bullets.pas:1702-1707: punch disarm clears stale bodyAnimSpeed
+  bot.alive = true;
+  bot.invulnTimer = 0;
+  bot.holdingBow = false;
+  bot.x = 500;
+  bot.y = 496;
+  bot.bodyAnimSpeed = 2;
+  eng.bullets = [{
+    id: 9991, ownerId: me.id, ownerTeam: me.team, weaponId: 'noweapon', style: 'punch',
+    x: bot.x + 2, y: bot.y - 8, px: bot.x - 10, py: bot.y - 8, startX: bot.x - 10, startY: bot.y - 8,
+    degradeCount: 0, vx: 5, vy: 0, hitMultiply: 1, modHead: 1, modChest: 1, modLegs: 1,
+    push: 0, bink: 0, baseSpeed: 5, drag: 1, timeout: 6, maxTimeout: 6, bounces: 0, trail: [],
+  }];
+  eng.step(empty);
+  assert.equal(bot.bodyAnimId, ANIM_ID.THROW_WEAPON);
+  assert.equal(bot.bodyAnimSpeed, undefined, 'Punch disarm must clear stale bodyAnimSpeed');
+
+  // 5. Bullets.pas:2560-2616 & Things.pas:219-220: INF Alpha flag ignores explosion; corpse severs below BRUTAL_DEATH_HEALTH
+  const alphaFlag = {
+    team: 1 as const, x: 400, y: 495, homeX: 400, homeY: 495, carrierId: null,
+    atHome: true, dropTimer: 0, vy: 0, staticType: true, collideCount: 0,
+    skeleton: createFlagSkeletonCompat(400, 495, 1),
+  };
+  eng.flags.push(alphaFlag);
+  const flagOldX = alphaFlag.skeleton.oldPos[1].x;
+  bot.alive = true;
+  bot.health = 10;
+  bot.vest = 0;
+  bot.invulnTimer = 0;
+  bot.x = 410;
+  bot.y = 496;
+  (eng as unknown as { applyDamage: (...args: unknown[]) => void }).applyDamage(bot, 15, me.id, 'ak74', 'chest', bot.x, bot.y - 16, false);
+  const rag = eng.ragdolls[eng.ragdolls.length - 1];
+  assert.ok(rag && rag.brutal === false);
+  const p16 = rag.skeleton!.pos[16];
+  (eng as unknown as { explode: (...args: unknown[]) => void }).explode(p16.x, p16.y, 85, 1500, me.id, 'fragnade', false);
+  assert.equal(alphaFlag.skeleton.oldPos[1].x, flagOldX, 'INF Alpha flag must ignore explosion impulse');
+  assert.equal(rag.brutal, true, 'Explosion pushing dead corpse past BRUTAL_DEATH_HEALTH must sever limbs');
+  assert.equal(rag.skeleton!.constraints[20].active, false);
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat rescan parity: type 23 bullets, roll/flamegod guards, explosion helmet immunity, FF applyDamage, DeadMeat pierce, GUN_RADIUS', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('rescan_parity');
+  registerCustomMap(map);
+  const botProfile = parseBotFile(`[BOT]\nName=RescanBot\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nAccuracy=0\n`, 'RescanBot.bot');
+  setLoadedBotsForTest([botProfile]);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_parity', mode: 'tm', playerTeam: 1, friendlyFire: false, botCount: 1 }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_parity', mode: 'tm', playerTeam: 1, friendlyFire: false, botCount: 1 });
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  bot.team = 1;
+  bot.alive = true;
+  bot.health = 100;
+  bot.vest = 0;
+  bot.invulnTimer = 0;
+  me.invulnTimer = 0;
+
+  const empty = makeEmptyInput();
+
+  // 1. Control.pas:594-596 & 447-452: Roll blocks switch & fire (except chainsaw)
+  me.activeSlot = 'primary';
+  me.primary = { id: 'ak74', ammo: 30, maxAmmo: 30, reloadTimer: 0, reloadMax: 100, fireTimer: 0, startUpTimer: 0 };
+  me.bodyAnimId = ANIM_ID.ROLL;
+  me.bodyAnimFrame = 1;
+  eng.step({ ...empty, switchWeapon: true, fire: true, fireJustPressed: true });
+  assert.equal(me.activeSlot, 'primary', 'Weapon switch must be blocked while rolling');
+  assert.equal(me.primary.ammo, 30, 'Firing non-chainsaw must be blocked while rolling');
+
+  me.bodyAnimId = ANIM_ID.STAND;
+  me.bonus = 'flamegod';
+  eng.step({ ...empty, switchWeapon: true });
+  assert.equal(me.activeSlot, 'primary', 'Weapon switch must be blocked during BONUS_FLAMEGOD');
+  me.bonus = 'none';
+
+  // 2. Sprites.pas:3314-3316: applyDamage guards friendly fire directly
+  (eng as unknown as { applyDamage: (...args: unknown[]) => void }).applyDamage(bot, 50, me.id, 'ak74', 'chest', bot.x, bot.y - 16, false);
+  assert.equal(bot.health, 100, 'Teammate must not take applyDamage when friendlyFire is false');
+
+  // 3. Bullets.pas:2550 & Sprites.pas:3388: explosions pass Where=1 ('legs') so helmet never falls off
+  me.headStyle = 'helmet';
+  me.helmetOn = true;
+  me.health = 100;
+  me.vest = 0;
+  const head = eng.getBodyParts(me).find((pt) => pt.id === 12)!;
+  (eng as unknown as { explode: (...args: unknown[]) => void }).explode(head.x, head.y, 85, 50, 0, 'fragnade', false);
+  assert.ok(me.alive && me.health < 70, 'Player must survive below HELMET_FALL_HEALTH (70)');
+  assert.equal(me.helmetOn, true, 'Explosion near head must never knock off helmet (Where=1)');
+
+  // 4. Bullets.pas:1591-1717: bullet pierces DeadMeat corpse at 0.9 velocity
+  bot.team = 2;
+  bot.health = 10;
+  bot.x = 400;
+  bot.y = 496;
+  (eng as unknown as { applyDamage: (...args: unknown[]) => void }).applyDamage(bot, 15, me.id, 'ak74', 'chest', bot.x, bot.y - 16, false);
+  const rag = eng.ragdolls[eng.ragdolls.length - 1];
+  assert.ok(rag && rag.skeleton);
+  const cPos = rag.skeleton.pos[10];
+  const prevHp = rag.health ?? 0;
+  eng.bullets = [{
+    id: 77771, ownerId: me.id, ownerTeam: me.team, weaponId: 'ak74', style: 'plain',
+    x: cPos.x - 10, y: cPos.y, px: cPos.x - 10, py: cPos.y,
+    startX: cPos.x - 10, startY: cPos.y, hitSpotX: cPos.x - 10, hitSpotY: cPos.y,
+    degradeCount: 0, vx: 20, vy: 0, hitMultiply: 1, modHead: 1, modChest: 1, modLegs: 1,
+    push: 0, bink: 0, baseSpeed: 20, drag: 0.99, timeout: 100, maxTimeout: 420, bounces: 0, trail: [],
+  }];
+  eng.step(empty);
+  const pierced = eng.bullets.find((b) => b.id === 77771);
+  assert.ok(pierced, 'Plain bullet must pierce DeadMeat corpse');
+  assert.ok(pierced.vx < 18.5 && pierced.vx > 17.5, `Expected ~0.9 pierce vx, got ${pierced.vx}`);
+  assert.ok((rag.health ?? 0) < prevHp, 'DeadMeat corpse health must decrease on bullet hit');
+
+  // 5. Things.pas:231-367, 1686: dropped weapon pickup uses GUN_RADIUS (10), not 22
+  me.activeSlot = 'primary';
+  me.primary = { id: 'noweapon', ammo: 0, maxAmmo: 0, reloadTimer: 0, reloadMax: 1, fireTimer: 0, startUpTimer: 0 };
+  me.x = 200;
+  me.y = 496;
+  me.vx = 0;
+  me.vy = 0;
+  me.onGround = true;
+  eng.droppedWeapons = [{
+    id: 88881, weaponId: 'ak74', ammo: 30,
+    x: 215, y: 496, vx: 0, vy: 0, rot: 0,
+    life: GUNRESISTTIME - 40, staticType: true, collideCount: 0, collideWithBullets: true,
+  }];
+  eng.step(empty);
+  assert.equal(eng.droppedWeapons.length, 1, 'Dropped weapon at dist 15 must NOT be picked up (GUN_RADIUS=10)');
+  eng.droppedWeapons[0].x = 206;
+  eng.droppedWeapons[0].y = me.y;
+  eng.step(empty);
+  assert.equal(eng.droppedWeapons.length, 0, 'Dropped weapon within GUN_RADIUS (10) must be picked up');
+  assert.equal(me.primary.id, 'ak74');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+function createFlagSkeletonCompat(x: number, y: number, team: 1 | 2) {
+  return {
+    count: 4,
+    active: [false, true, true, true, true],
+    pos: [{ x, y }, { x, y }, { x, y: y - 16 }, { x: x + (team === 1 ? 12 : -12), y: y - 16 }, { x: x + (team === 1 ? 12 : -12), y: y - 6 }],
+    oldPos: [{ x, y }, { x, y }, { x, y: y - 16 }, { x: x + (team === 1 ? 12 : -12), y: y - 16 }, { x: x + (team === 1 ? 12 : -12), y: y - 6 }],
+    velocity: Array.from({ length: 5 }, () => ({ x: 0, y: 0 })),
+    forces: Array.from({ length: 5 }, () => ({ x: 0, y: 0 })),
+    oneOverMass: [0, 1, 1, 1, 1],
+    constraints: [],
+    timeStep: 1,
+    gravityMultiplier: 1,
+    eDamping: 0.99,
+    vDamping: 0.991,
+  };
+}
+
+test('full audit parity: Thing poly 23 & ownerTeam, jetColor defaults, Rambo bow bare-hands guard, knife GUN_RADIUS*1.5, weapons.ini zero fields', () => {
+  // 1. Things.pas:1374-1392: checkThingMapCollision collides with poly 23 (nonFlaggerCollides23) and applies ownerTeam
+  const sk = createRifleSkeleton(50, 50, 'ak74');
+  sk.oldPos[1] = { x: 50, y: 40 };
+  sk.pos[1] = { x: 50, y: 55 };
+  const poly23 = {
+    points: [{ x: 0, y: 45 }, { x: 100, y: 45 }, { x: 100, y: 90 }, { x: 0, y: 90 }],
+    type: 'nonFlaggerCollides23' as const,
+    fill: '#888',
+    shade: '#555',
+  };
+  const bg0 = { status: 0, polyIdx: -1, testResult: false };
+  assert.equal(checkThingMapCollision(sk, false, 1, 50, 55, 0, [poly23], bg0, 0), true, 'Thing must collide with poly 23');
+  assert.equal(checkThingMapCollision(sk, false, 1, 50, 55, 0, [poly23], bg0, 1), false, 'Thing with ownerTeam must skip poly 23 via TeamCollides');
+
+  // 2. weapons.ini zero values are not clamped up to 1
+  const iniZero = parseWeaponsIni('[HK MP5]\nAmmo=0\nReloadTime=0\nSpeed=0\n');
+  assert.equal(iniZero.mp5?.ammo, 0);
+  assert.equal(iniZero.mp5?.reloadTime, 0);
+  assert.equal(iniZero.mp5?.speed, 0);
+
+  // 3. Cvar.pas:878 & SharedConfig.pas:207: player jetColor uses config (#00008b), bots use DEFAULT_JETCOLOR (#ffbd24)
+  clearCustomMaps();
+  const arena: MapDef = {
+    id: 'audit_full_map',
+    name: 'Audit Full',
+    subtitle: 'test',
+    modes: ['rambo'],
+    width: 800,
+    height: 600,
+    killY: 700,
+    theme: { skyTop: '#000', skyBottom: '#111', weather: 'none' },
+    polys: [
+      { points: [{ x: 0, y: 500 }, { x: 800, y: 500 }, { x: 800, y: 600 }, { x: 0, y: 600 }], type: 'normal', fill: '#333', shade: '#222' },
+    ],
+    spawns: [{ x: 200, y: 490, team: 0 }, { x: 600, y: 490, team: 0 }],
+    flagSpawns: { rambo: { x: 400, y: 490 } },
+    stationaryGuns: [],
+    pickups: [],
+  };
+  registerCustomMap(arena);
+  setLoadedBotsForTest([
+    parseBotFile('[BOT]\nName=BotA\nFavourite_Weapon=AK-74\nSecondary_Weapon=0\nAccuracy=5\nColor1=$00444444\nColor2=$00222222\nHair_Color=$00111111\nSkin_Color=$00E6B478\nHeadgear=1\n', 'bota.bot'),
+  ]);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'audit_full_map', mode: 'rambo', botCount: 1, bonusesEnabled: false }, () => {});
+  eng.startMatch();
+  const me = eng.players.find((p) => !p.isBot)!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  assert.equal(me.jetColor.toLowerCase(), DEFAULT_CONFIG.jetColor.toLowerCase(), 'Human jetColor must match cl_player_jet default');
+  assert.equal(bot.jetColor.toLowerCase(), '#ffbd24', 'Bot jetColor must match DEFAULT_JETCOLOR');
+
+  // 4. Things.pas:1709-1711, 1963-1966: Rambo bow requires bare hands and not in CHANGE anim
+  const empty = makeEmptyInput();
+  me.x = 400;
+  me.y = 496;
+  me.vx = 0;
+  me.vy = 0;
+  me.onGround = true;
+  me.activeSlot = 'primary';
+  me.primary = eng.makeSlot('ak74');
+  me.bodyAnimId = ANIM_ID.STAND;
+  eng.pickups = [{ id: 991, kind: 'bow', x: 400, y: 480, spawnX: 400, spawnY: 480, active: true, respawnTimer: 0 }];
+  eng.step(empty);
+  assert.equal(me.holdingBow, false, 'Armed player must NOT pick up Rambo bow');
+  me.primary = eng.makeSlot('noweapon');
+  me.bodyAnimId = ANIM_ID.CHANGE;
+  eng.step(empty);
+  assert.equal(me.holdingBow, false, 'Player in CHANGE anim must NOT pick up Rambo bow');
+  me.bodyAnimId = ANIM_ID.STAND;
+  eng.step(empty);
+  assert.equal(me.holdingBow, true, 'Bare-handed player not in CHANGE must pick up Rambo bow');
+
+  // 5. Things.pas:507: dropped knife uses GUN_RADIUS * 1.5 (15) pickup radius
+  me.holdingBow = false;
+  me.hasKnife = false;
+  me.activeSlot = 'primary';
+  me.primary = eng.makeSlot('noweapon');
+  me.x = 200;
+  me.y = 496;
+  me.vx = 0;
+  me.vy = 0;
+  me.onGround = true;
+  eng.droppedWeapons = [{
+    id: 992, weaponId: 'knife', ammo: 1,
+    x: 212, y: me.y, vx: 0, vy: 0, rot: 0,
+    life: GUNRESISTTIME - 40, staticType: true, collideCount: 0, collideWithBullets: true,
+  }];
+  eng.step(empty);
+  assert.equal(eng.droppedWeapons.length, 0, 'Dropped knife at dist 12 must be picked up (GUN_RADIUS * 1.5 = 15)');
+  assert.equal(me.hasKnife, true);
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat parity: INF survival uneven penalty, dropped weapon CHANGE guard, Rambo bow cooldown/scoring, M2 STAND mount', () => {
+  const testMap = {
+    ...makeFlatTestMap('opensoldat_audit_fixes'),
+    stationaryGuns: [{ x: 300, y: 500 }],
+  };
+  registerCustomMap(testMap);
+  const empty = makeEmptyInput();
+
+  // 1. Sprites.pas:2174-2186: INF survival round win applies -5 * (alphaCount - bravoCount) penalty and clamps >= 0
+  const botStub = parseBotFile('Name=AuditBot\nColor1=$0000FF\nColor2=$000000\nHeadgear=1\nAccuracy=50\nFavourite_Weapon=AK-74\n', 'AuditBot.bot');
+  setLoadedBotsForTest([botStub, { ...botStub, name: 'AuditBot2' }]);
+  const infEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'opensoldat_audit_fixes', mode: 'inf', playerTeam: 1, botCount: 2, survival: true }, () => {});
+  infEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'opensoldat_audit_fixes', mode: 'inf', playerTeam: 1, botCount: 2, survival: true });
+  for (const pl of infEng.players) {
+    pl.team = pl.id === infEng.players[0].id ? 2 : 1;
+    pl.alive = pl.team === 1;
+  }
+  // 2 Alpha vs 1 Bravo -> Alpha wins round: +30 - 5*(2-1) = 25
+  infEng.alphaScore = 0;
+  (infEng as unknown as { checkSurvivalRoundEnd: () => void }).checkSurvivalRoundEnd();
+  assert.equal(infEng.alphaScore, INF_REDAWARD - 5, 'INF survival must apply uneven-team penalty');
+  (infEng as unknown as { survivalResetTimer: number }).survivalResetTimer = 0;
+
+  // 2. Things.pas:1704-1709: dropped weapon pickup blocked while BodyAnimation = CHANGE
+  meCheck: {
+    const me = infEng.players[0];
+    me.alive = true;
+    me.x = 250;
+    me.y = 496;
+    me.vx = 0;
+    me.vy = 0;
+    me.holdingBow = false;
+    me.activeSlot = 'primary';
+    me.primary = infEng.makeSlot('noweapon');
+    me.bodyAnimId = ANIM_ID.CHANGE;
+    infEng.droppedWeapons = [{
+      id: 7001, weaponId: 'eagle', ammo: 7,
+      x: 250, y: 496, vx: 0, vy: 0, rot: 0,
+      life: GUNRESISTTIME - 40, staticType: true, collideCount: 0, collideWithBullets: true,
+    }];
+    infEng.step(empty);
+    assert.equal(infEng.droppedWeapons.length, 1, 'Must NOT pick up dropped weapon during CHANGE anim');
+    me.bodyAnimId = ANIM_ID.STAND;
+    infEng.step(empty);
+    assert.equal(infEng.droppedWeapons.length, 0, 'Must pick up dropped weapon once not in CHANGE anim');
+    break meCheck;
+  }
+
+  // 3. Things.pas:2321: M2 mount requires LegsAnimation = STAND
+  const m2Eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'opensoldat_audit_fixes', mode: 'dm', stationaryGunsEnabled: true, botCount: 0 }, () => {});
+  m2Eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'opensoldat_audit_fixes', mode: 'dm', stationaryGunsEnabled: true, botCount: 0 });
+  const m2Me = m2Eng.players[0];
+  m2Me.x = 300;
+  m2Me.y = 496;
+  m2Me.vx = 0;
+  m2Me.vy = 0;
+  m2Me.legsAnimId = ANIM_ID.RUN;
+  m2Eng.step(empty);
+  assert.equal(m2Me.mountedGunId, null, 'Must NOT mount M2 while LegsAnimation is RUN');
+  m2Me.legsAnimId = ANIM_ID.STAND;
+  m2Eng.step(empty);
+  assert.notEqual(m2Me.mountedGunId, null, 'Must mount M2 when LegsAnimation is STAND');
+
+  // 4. Things.pas:1966 & Sprites.pas:1791-1794: Rambo bow pickup cooldown & kill credit by bullet weapon
+  const ramboEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'opensoldat_audit_fixes', mode: 'rambo', botCount: 1 }, () => {});
+  ramboEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'opensoldat_audit_fixes', mode: 'rambo', botCount: 1 });
+  const rMe = ramboEng.players[0];
+  const rBot = ramboEng.players[1];
+  rMe.x = 400;
+  rMe.y = 496;
+  rMe.vx = 0;
+  rMe.vy = 0;
+  rMe.activeSlot = 'primary';
+  rMe.primary = ramboEng.makeSlot('noweapon');
+  rMe.bodyAnimId = ANIM_ID.STAND;
+  rMe.holdingBow = false;
+  ramboEng.pickups = [{ id: 8001, kind: 'bow', x: 400, y: 480, spawnX: 400, spawnY: 480, active: true, respawnTimer: 0, timeOut: FLAG_TIMEOUT - 50, bobOffset: 0 }];
+  ramboEng.step(empty);
+  assert.equal(rMe.holdingBow, false, 'Must NOT pick up Rambo bow before 100-tick cooldown');
+  ramboEng.pickups[0].timeOut = FLAG_TIMEOUT - 101;
+  ramboEng.step(empty);
+  assert.equal(rMe.holdingBow, true, 'Must pick up Rambo bow after TimeOut < FLAG_TIMEOUT - 100');
+
+  // Bow arrow scores even if shooter already dropped the bow before impact
+  rMe.holdingBow = false;
+  rBot.holdingBow = false;
+  rMe.kills = 0;
+  rBot.alive = true;
+  rBot.invulnTimer = 0;
+  rBot.health = 10;
+  (ramboEng as unknown as {
+    handleKill: (victim: typeof rBot, attackerId: number, weaponId: string, headshot: boolean) => void;
+  }).handleKill(rBot, rMe.id, 'bow', false);
+  assert.equal(rMe.kills, 1, 'Rambo kill credit must follow bullet ownerWeapon (bow/bow2)');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat re-scan parity: FlagThrow Up+Down, teammate pushback with FF off, direct M79 hitPartId, chainsaw hit shake', () => {
+  clearCustomMaps();
+  setLoadedBotsForTest([
+    parseBotFile('[BOT]\nName=Mate\nFavWeapon=AK-74\nSecWeapon=USSOCOM\nAccuracy=10\n', 'Mate.bot'),
+  ]);
+  registerCustomMap({
+    id: 'rescan_round2',
+    name: 'Rescan Round 2',
+    subtitle: '',
+    modes: ['ctf', 'tm', 'dm'],
+    width: 1200,
+    height: 700,
+    theme: { skyTop: '#111', skyBottom: '#222', weather: 'none' },
+    polys: [
+      {
+        type: 'normal',
+        fill: '#555',
+        points: [
+          { x: 0, y: 500 },
+          { x: 1200, y: 500 },
+          { x: 1200, y: 700 },
+          { x: 0, y: 700 },
+        ],
+      },
+    ],
+    spawns: [
+      { x: 200, y: 496, team: 1 },
+      { x: 400, y: 496, team: 1 },
+      { x: 600, y: 496, team: 2 },
+    ],
+    flagSpawns: { alpha: { x: 150, y: 496 }, bravo: { x: 950, y: 496 } },
+    pickups: [],
+    killY: 900,
+    jetAmount: 100,
+  });
+
+  const empty = makeEmptyInput();
+
+  // 1. Control.pas:165-171, 588: dropWeapon must NOT throw flag; up && down MUST throw flag without skipping tick
+  const ctfEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_round2', mode: 'ctf', playerTeam: 1, botCount: 1 }, () => {});
+  ctfEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_round2', mode: 'ctf', playerTeam: 1, botCount: 1 });
+  const me = ctfEng.players[0];
+  const bravoFlag = ctfEng.flags.find((f) => f.team === 2)!;
+  me.x = 300;
+  me.y = 496;
+  me.vx = 0;
+  me.vy = 0;
+  me.aimAngle = 0;
+  me.facing = 1;
+  me.carryingFlag = 2;
+  me.bodyAnimId = ANIM_ID.STAND;
+  me.primary = ctfEng.makeSlot('ak74');
+  me.activeSlot = 'primary';
+  me.primary.fireTimer = 10;
+  bravoFlag.carrierId = me.id;
+  bravoFlag.skeleton!.pos[1] = { x: me.x, y: me.y - 16 };
+  bravoFlag.skeleton!.pos[2] = { x: me.x, y: me.y - 32 };
+  bravoFlag.skeleton!.pos[3] = { x: me.x - 12, y: me.y - 16 };
+  bravoFlag.skeleton!.pos[4] = { x: me.x - 12, y: me.y - 32 };
+  for (let j = 1; j <= 4; j++) bravoFlag.skeleton!.oldPos[j] = { ...bravoFlag.skeleton!.pos[j] };
+  ctfEng.step({ ...empty, dropWeapon: true, twinAimActive: true, twinAimX: 1, twinAimY: -0.4 });
+  assert.equal(bravoFlag.carrierId, me.id, 'dropWeapon must NOT throw carried flag');
+  ctfEng.step({ ...empty, up: true, down: true, twinAimActive: true, twinAimX: 1, twinAimY: -0.4 });
+  assert.equal(bravoFlag.carrierId, null, 'up && down (FlagThrow) must throw carried flag');
+  assert.ok(me.primary.fireTimer < 10, 'FlagThrow must not early-return and skip fireTimer decrement');
+
+  // 2. Bullets.pas:1591-1604 & 2467-2556: teammates receive pushback (0 dmg) when friendlyFire is false
+  const tmEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_round2', mode: 'tm', playerTeam: 1, friendlyFire: false, botCount: 1 }, () => {});
+  tmEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_round2', mode: 'tm', playerTeam: 1, friendlyFire: false, botCount: 1 });
+  const shooter = tmEng.players[0];
+  const mate = tmEng.players[1];
+  mate.team = 1;
+  shooter.team = 1;
+  shooter.invulnTimer = 0;
+  mate.invulnTimer = 0;
+  mate.x = 350;
+  mate.y = 496;
+  mate.vx = 0;
+  mate.vy = 0;
+  mate.health = 150;
+  mate.vest = 0;
+  tmEng.bullets.push({
+    id: 9001, ownerId: shooter.id, ownerTeam: 1, weaponId: 'barrett', style: 'plain',
+    x: 345, y: 480, px: 330, py: 480, startX: 200, startY: 480, degradeCount: 0,
+    vx: 20, vy: 0, hitMultiply: 1, modHead: 1, modChest: 1, modLegs: 1,
+    push: 0.1, bink: 0, baseSpeed: 20, drag: 0.99, timeout: 100, maxTimeout: 420, bounces: 0, trail: [],
+  });
+  tmEng.step(empty);
+  assert.equal(mate.health, 150, 'Teammate must take 0 bullet damage with friendlyFire off');
+  assert.ok(mate.vx > 0, 'Teammate must still receive bullet pushback with friendlyFire off');
+
+  // Explosion pushback on teammate with friendlyFire off
+  mate.vx = 0;
+  mate.vy = 0;
+  (tmEng as unknown as {
+    explode: (x: number, y: number, r: number, hm: number, ownerId: number, wid: string, isCluster: boolean, d?: Set<number>, sh?: number, hp?: number) => void;
+  }).explode(340, 480, 80, 200, shooter.id, 'fragnade', false);
+  assert.equal(mate.health, 150, 'Teammate must take 0 explosion damage with friendlyFire off');
+  assert.ok(mate.vx !== 0 || mate.vy !== 0, 'Teammate must still receive explosion pushback with friendlyFire off');
+
+  // 3. Bullets.pas:1800, 2492-2525: direct M79 hit passes spriteHitId/hitPartId to explode()
+  mate.x = 500;
+  mate.y = 496;
+  mate.vx = 0;
+  mate.vy = 0;
+  mate.team = 2; // enemy so damage applies
+  mate.health = 150;
+  mate.vest = 0;
+  const parts = (tmEng as unknown as { getBodyParts: (p: typeof mate) => { id: number; x: number; y: number }[] }).getBodyParts(mate);
+  const head = parts.find((pt) => pt.id === 12)!;
+  const legs = parts.find((pt) => pt.id === 3)!;
+  // Explode right at head, compare damage when hitPartId forces legs vs head
+  (tmEng as unknown as {
+    explode: (x: number, y: number, r: number, hm: number, ownerId: number, wid: string, isCluster: boolean, d?: Set<number>, sh?: number, hp?: number) => void;
+  }).explode(head.x, head.y, 64, 150, shooter.id, 'm79', false, new Set(), mate.id, head.id);
+  const dmgHead = 150 - mate.health;
+  mate.health = 150;
+  mate.alive = true;
+  mate.vx = 0;
+  mate.vy = 0;
+  (tmEng as unknown as {
+    explode: (x: number, y: number, r: number, hm: number, ownerId: number, wid: string, isCluster: boolean, d?: Set<number>, sh?: number, hp?: number) => void;
+  }).explode(head.x, head.y, 64, 150, shooter.id, 'm79', false, new Set(), mate.id, legs.id);
+  const dmgForcedLegs = 150 - mate.health;
+  assert.ok(dmgHead > dmgForcedLegs, 'explode() must use explicit hitPartId when spriteHitId matches');
+
+  // 4. Bullets.pas:1626-1630: chainsaw shakes local camera on hit
+  const csEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_round2', mode: 'dm', botCount: 1 }, () => {});
+  csEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_round2', mode: 'dm', botCount: 1 });
+  const csOwner = csEng.players[0];
+  const csTarget = csEng.players[1];
+  csOwner.invulnTimer = 0;
+  csTarget.invulnTimer = 0;
+  csTarget.x = 500;
+  csTarget.y = 496;
+  csTarget.vx = 0;
+  csTarget.vy = 0;
+  csTarget.health = 150;
+  csEng.camera.x = 500;
+  csEng.camera.y = 300;
+  const seenOffsets = new Set<string>();
+  for (let i = 0; i < 25; i++) {
+    csTarget.alive = true;
+    csTarget.health = 150;
+    csTarget.x = 500;
+    csTarget.y = 496;
+    csEng.camera.x = 500;
+    csEng.camera.y = 300;
+    csEng.bullets.push({
+      id: 9500 + i, ownerId: csOwner.id, ownerTeam: csOwner.team, weaponId: 'chainsaw', style: 'knife',
+      x: 500, y: 480, px: 492, py: 480, startX: 492, startY: 480, degradeCount: 0,
+      vx: 10, vy: 0, hitMultiply: 1, modHead: 1, modChest: 1, modLegs: 1,
+      push: 0, bink: 0, baseSpeed: 10, drag: 0.99, timeout: 10, maxTimeout: 10, bounces: 0, trail: [],
+    });
+    csEng.step(empty);
+    seenOffsets.add(`${Math.round(csEng.camera.x - 500)},${Math.round(csEng.camera.y - 300)}`);
+  }
+  assert.ok(seenOffsets.size > 1, 'Chainsaw hit by local player must shake camera');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat deep re-scan parity: PMS box counts, spawn filters, BigMessage colors/waits, multikill >17 wrap, survival flag lock', () => {
+  // 1. Game.pas:687-693: spawn exact Map.Medikits/Map.Grenades counts, skip bonus kits, and spawn none in survival
+  const pmsMap: MapDef = {
+    id: 'rescan_pms_counts',
+    name: 'RescanCounts',
+    subtitle: 'test',
+    modes: ['ctf', 'dm'],
+    width: 1200,
+    height: 600,
+    killY: 700,
+    theme: { skyTop: '#111', skyBottom: '#222', weather: 'none' },
+    polys: [
+      {
+        type: 'normal',
+        fill: '#555',
+        points: [
+          { x: 0, y: 500 },
+          { x: 1200, y: 500 },
+          { x: 1200, y: 700 },
+          { x: 0, y: 700 },
+        ],
+      },
+    ],
+    spawns: [
+      { x: 200, y: 490, team: 1 },
+      { x: 900, y: 490, team: 2 },
+    ],
+    flagSpawns: { alpha: { x: 180, y: 495 }, bravo: { x: 920, y: 495 } },
+    medikits: 1,
+    grenadePacks: 2,
+    pickups: [
+      { x: 300, y: 490, kind: 'medkit' },
+      { x: 360, y: 490, kind: 'medkit' },
+      { x: 420, y: 490, kind: 'medkit' },
+      { x: 500, y: 490, kind: 'grenades' },
+      { x: 560, y: 490, kind: 'grenades' },
+      { x: 640, y: 490, kind: 'vest' },
+      { x: 700, y: 490, kind: 'berserker' },
+    ],
+  };
+  registerCustomMap(pmsMap);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', bonusesEnabled: true }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusesEnabled: true });
+  assert.equal(eng.pickups.filter((p) => p.kind === 'medkit').length, 1, 'Should spawn exact medikits count');
+  assert.equal(eng.pickups.filter((p) => p.kind === 'grenades').length, 2, 'Should spawn exact grenadePacks count');
+  assert.equal(eng.pickups.filter((p) => p.kind === 'vest' || p.kind === 'berserker').length, 0, 'Should not pre-spawn bonus kits at start');
+
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', survival: true, playerTeam: 1, botCount: 0 });
+  assert.equal(eng.pickups.length, 0, 'Survival mode must spawn no medikits or grenade packs (Game.pas:687)');
+
+  // 2. Things.pas:1997-2131: exact BigMessage text/color/duration for pickups
+  const me = eng.getMyPlayer()!;
+  me.invulnTimer = 0;
+  me.bonus = 'none';
+  me.vest = 0;
+  me.hasClusters = false;
+  me.grenades = 0;
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusesEnabled: true });
+  const me2 = eng.getMyPlayer()!;
+  me2.invulnTimer = 0;
+  me2.vest = 0;
+  me2.hasClusters = false;
+  me2.grenades = 0;
+  const empty = makeEmptyInput();
+
+  eng.pickups = [{ id: 101, kind: 'clusters', x: me2.x, y: me2.y - 16, spawnX: me2.x, spawnY: me2.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.step(empty);
+  assert.equal(eng.getHudSnapshot().bigMessage?.text, 'Cluster grenades!');
+  assert.equal(eng.getHudSnapshot().bigMessage?.color, CAPTURE_MESSAGE_COLOR);
+  assert.equal(eng.getHudSnapshot().bigMessage?.timer, CAPTUREMESSAGEWAIT);
+
+  eng.pickups = [{ id: 102, kind: 'berserker', x: me2.x, y: me2.y - 16, spawnX: me2.x, spawnY: me2.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.step(empty);
+  assert.equal(eng.getHudSnapshot().bigMessage?.text, 'Berserker Mode!');
+  assert.equal(eng.getHudSnapshot().bigMessage?.color, BONUS_MESSAGE_COLOR);
+
+  // 3. Things.pas:1766: Survival round-end locks flag pickup
+  const bravoFlag = eng.flags.find((f) => f.team === 2)!;
+  me2.x = bravoFlag.x;
+  me2.y = bravoFlag.y;
+  eng.survivalResetTimer = 100;
+  eng.step(empty);
+  assert.equal(bravoFlag.carrierId, null, 'Flag must not be picked up during survivalResetTimer');
+
+  // 4. Things.pas:1850, 915: exact CTF grab message/color and capture message/duration
+  eng.survivalResetTimer = 0;
+  me2.x = bravoFlag.x;
+  me2.y = bravoFlag.y;
+  eng.step(empty);
+  assert.equal(bravoFlag.carrierId, me2.id);
+  assert.equal(eng.getHudSnapshot().bigMessage?.text, 'You got the Blue Flag!');
+  assert.equal(eng.getHudSnapshot().bigMessage?.color, ALPHA_MESSAGE_COLOR);
+
+  const alphaFlag = eng.flags.find((f) => f.team === 1)!;
+  me2.x = alphaFlag.homeX;
+  me2.y = alphaFlag.homeY;
+  eng.step(empty);
+  assert.equal(eng.getHudSnapshot().bigMessage?.text, 'Alpha Team Scores!');
+  assert.equal(eng.getHudSnapshot().bigMessage?.color, ALPHA_MESSAGE_COLOR);
+  assert.equal(eng.getHudSnapshot().bigMessage?.timer, CAPTURECTFMESSAGEWAIT);
+
+  // 5. NetworkClientSprite.pas:466-472: multikill > 17 wraps to MULTIKILL_MESSAGES[9] with KILL_MESSAGE_COLOR
+  setLoadedBotsForTest([
+    { name: 'TargetBot', shirt: '#333333', pants: '#222222', hair: '#111111', jetColor: '#ffbd24', skinColor: '#e6b478', head: 'helmet', favPrimary: 'ak74', favSecondary: 'colt', accuracy: 50, deadKill: false, grenadeFreq: -1, chatFreq: 0, camper: 0 },
+  ]);
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'dm', botCount: 1 });
+  const killer = eng.getMyPlayer()!;
+  const victim = eng.players.find((p) => p.isBot)!;
+  killer.invulnTimer = 0;
+  victim.invulnTimer = 0;
+  killer.multikillCount = 17;
+  killer.multikillTimer = 100;
+  victim.health = 5;
+  eng.bullets.push({
+    id: 9901, ownerId: killer.id, ownerTeam: killer.team, weaponId: 'eagle', style: 'plain',
+    x: victim.x, y: victim.y - 16, px: victim.x - 10, py: victim.y - 16, startX: victim.x - 10, startY: victim.y - 16, degradeCount: 0,
+    vx: 15, vy: 0, hitMultiply: 100, modHead: 1, modChest: 1, modLegs: 1,
+    push: 0, bink: 0, baseSpeed: 15, drag: 0.99, timeout: 10, maxTimeout: 10, bounces: 0, trail: [],
+  });
+  eng.step(empty);
+  assert.equal(eng.getHudSnapshot().bigMessage?.text, MULTIKILL_MESSAGES[9]);
+  assert.equal(eng.getHudSnapshot().bigMessage?.color, KILL_MESSAGE_COLOR);
+  assert.equal(eng.getHudSnapshot().bigMessage?.timer, KILLMESSAGEWAIT);
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat GitHub sync: WeatherEffects velocities, ServerLoop bonus cadence, AI.pas RunAway/fragnade/pissedOff, and ServerCommands/Cvar', () => {
+  clearCustomMaps();
+  const base = makeFlatTestMap('weather_test');
+  const rainMap: MapDef = { ...base, id: 'weather_rain', theme: { ...base.theme, weather: 'rain' } };
+  const snowMap: MapDef = { ...base, id: 'weather_snow', theme: { ...base.theme, weather: 'snow' } };
+  const sandMap: MapDef = { ...base, id: 'weather_sand', theme: { ...base.theme, weather: 'sandstorm' } };
+  registerCustomMap(rainMap);
+  registerCustomMap(snowMap);
+  registerCustomMap(sandMap);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'weather_rain', botCount: 0 }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', botCount: 0 });
+  assert.equal(eng.weatherDrops[0]?.drift, 0, 'Rain horizontal velocity = 0 (WeatherEffects.pas:44)');
+  assert.equal(eng.weatherDrops[0]?.speed, 12, 'Rain vertical velocity = 12 (WeatherEffects.pas:45)');
+
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_snow', botCount: 0 });
+  assert.equal(eng.weatherDrops[0]?.drift, 1, 'Snow horizontal velocity = 1 (WeatherEffects.pas:94)');
+  assert.equal(eng.weatherDrops[0]?.speed, 2, 'Snow vertical velocity = 2 (WeatherEffects.pas:95)');
+
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_sand', botCount: 0 });
+  assert.equal(eng.weatherDrops[0]?.drift, 10, 'Sandstorm horizontal velocity = 10 (WeatherEffects.pas:129)');
+  assert.equal(eng.weatherDrops[0]?.speed, 7, 'Sandstorm vertical velocity = 7 (WeatherEffects.pas:130)');
+
+  // ServerLoop.pas:379-425 periodic bonus spawning disabled in survival & realistic
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', bonusesEnabled: true, realistic: true, botCount: 0 });
+  eng.pickups = [];
+  eng.ticks = 799;
+  const empty = makeEmptyInput();
+  eng.step(empty);
+  assert.equal(eng.pickups.length, 0, 'Realistic mode must never spawn periodic bonuses');
+
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', bonusesEnabled: true, survival: true, botCount: 0 });
+  eng.pickups = [];
+  eng.ticks = 799;
+  eng.step(empty);
+  assert.equal(eng.pickups.length, 0, 'Survival mode must never spawn periodic bonuses');
+
+  // Bullets.pas:1560 + AI.pas fragnade flee + ServerCommands.pas / Cvar.pas
+  const botProfile = parseBotFile(
+    `[BOT]\nName=Dante\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=15\n`,
+    'Dante.bot'
+  );
+  setLoadedBotsForTest([botProfile]);
+  const ctfMap: MapDef = {
+    ...makeFlatTestMap('ai_cmd_test'),
+    spawns: [
+      { x: 200, y: 460, team: 1 },
+      { x: 1000, y: 460, team: 2 },
+    ],
+    flagSpawns: {
+      alpha: { x: 200, y: 495 },
+      bravo: { x: 1000, y: 495 },
+    },
+  };
+  registerCustomMap(ctfMap);
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'ai_cmd_test', mode: 'ctf', playerTeam: 1, botCount: 1 });
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  bot.invulnTimer = 0;
+  me.invulnTimer = 0;
+
+  // Attacker sets victim.bot.pissedOff
+  (eng as unknown as { applyDamage: (...args: unknown[]) => void }).applyDamage(bot, 10, me.id, 'ak74', 'chest', bot.x, bot.y - 16, false);
+  assert.equal(bot.bot?.pissedOff, me.id, 'Damaging a bot sets bot.pissedOff = attacker.id');
+
+  // Fragnade within FRAGGRENADE_EXPLOSION_RADIUS * 1.4 pushes bot away horizontally
+  bot.x = 600;
+  bot.y = 500;
+  bot.vx = 0;
+  bot.onGround = true;
+  eng.bullets.push({
+    id: 8801,
+    ownerId: me.id,
+    ownerTeam: me.team,
+    weaponId: 'fragnade',
+    style: 'fragnade',
+    x: 600 + FRAGGRENADE_EXPLOSION_RADIUS * 0.5,
+    y: 490,
+    px: 600 + FRAGGRENADE_EXPLOSION_RADIUS * 0.5,
+    py: 490,
+    startX: 600,
+    startY: 490,
+    degradeCount: 0,
+    vx: 0,
+    vy: 0,
+    hitMultiply: 1,
+    modHead: 1,
+    modChest: 1,
+    modLegs: 1,
+    push: 0,
+    bink: 0,
+    baseSpeed: 0,
+    drag: 0.99,
+    timeout: 60,
+    maxTimeout: 60,
+    bounces: 0,
+    trail: [],
+  });
+  const botInput = (eng as unknown as { computeBotInput: (p: typeof bot) => InputState }).computeBotInput(bot);
+  assert.equal(botInput.left, true, 'AI.pas sets Left=true when frag grenade is to the right');
+  assert.equal(botInput.right, false, 'AI.pas clears Right=false when frag grenade is to the right');
+  for (let i = 0; i < 6; i++) eng.step(empty);
+  assert.ok(bot.vx < 0, 'Bot must run/jump left away from frag grenade to its right');
+
+  // Authentic ServerCommands & Cvar + removed invented commands check
+  const prevFf = eng.config.friendlyFire;
+  eng.sendChatOrCommand('/mode dm');
+  assert.equal(eng.config.mode, 'ctf', 'Invented /mode must not change gamemode');
+  eng.sendChatOrCommand('/ff 1');
+  assert.equal(eng.config.friendlyFire, prevFf, 'Invented /ff must not toggle friendlyFire');
+
+  eng.sendChatOrCommand('/sv_friendlyfire 1');
+  assert.equal(eng.config.friendlyFire, true, '/sv_friendlyfire 1 updates friendlyFire');
+  eng.sendChatOrCommand('/sv_bonus_frequency 0');
+  assert.equal(eng.config.bonusesEnabled, false, '/sv_bonus_frequency 0 disables bonusesEnabled');
+  eng.sendChatOrCommand('/sv_gamemode 0');
+  assert.equal(eng.config.mode, 'dm', '/sv_gamemode 0 switches to Deathmatch');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('OpenSoldat final parity pass: BuildWeapons inheritance, FireInterval=0, PMS teams 3/4 & steps, CheckOutOfBounds respawn, and WeaponNameByNum', () => {
+  // 1. SharedConfig.pas:282 allows FireInterval=0
+  const iniZero = parseWeaponsIni('[AK-74]\nFireInterval=0\n[Grenade]\nDamage=2222\n[Combat Knife]\nSpeed=9\n');
+  assert.equal(iniZero.ak74?.fireInterval, 0, 'FireInterval=0 must not be clamped to 1');
+
+  // 2. Weapons.pas:1272-1325 BuildWeapons inheritance
+  setWeaponIniOverrides(iniZero);
+  try {
+    assert.equal(getWeaponDef('clusternade', false).hitMultiply, 2222, 'clusternade inherits fragnade Damage override');
+    assert.equal(getWeaponDef('clusternade', false).bulletStyle, 'clusternade', 'clusternade preserves bulletStyle');
+    assert.equal(getWeaponDef('cluster', false).hitMultiply, 2222, 'cluster inherits clusternade Damage override');
+    assert.equal(getWeaponDef('cluster', false).bulletStyle, 'cluster', 'cluster preserves bulletStyle');
+    assert.equal(getWeaponDef('thrownknife', false).speed, 9, 'thrownknife inherits knife Speed override');
+    assert.equal(getWeaponDef('thrownknife', false).bulletStyle, 'thrownknife', 'thrownknife preserves bulletStyle');
+  } finally {
+    clearWeaponIniOverrides();
+  }
+
+  // 3. Sprites.pas:1831-1837 WeaponNameByNum killfeed strings
+  assert.equal(getWeaponKillName('colt'), 'USSOCOM');
+  assert.equal(getWeaponKillName('fragnade'), 'Grenade');
+  assert.equal(getWeaponKillName('clusternade'), 'Cluster Grenades');
+  assert.equal(getWeaponKillName('cluster'), 'Cluster Grenades');
+  assert.equal(getWeaponKillName('noweapon'), 'Hands');
+  assert.equal(getWeaponKillName('m2'), 'Stationary gun');
+
+  // 4. PolyMap.pas stepsCode & Things.pas:680-698 spawn teams 3/4 preserved
+  const buf = buildSyntheticPms();
+  const view = new DataView(buf);
+  // Header layout: version(4) + mapName(39) + texture(25) + bgTop(4) + bgBot(4) + jet(4) + gren(1) + med(1) + weather(1) + steps(1)
+  view.setUint8(83, 1);
+  // Rebuild with Charlie (3) & Delta (4) spawns right after header/poly/sectors/props/scenery/colliders
+  const spawnHeader = new DataView(buf);
+  let off = 88;
+  const polyCnt = spawnHeader.getInt32(off, true);
+  off += 4 + polyCnt * 121;
+  off += 4; // sectorDivision
+  const numSectors = spawnHeader.getInt32(off, true);
+  off += 4;
+  const totalSectors = (numSectors * 2 + 1) * (numSectors * 2 + 1);
+  for (let s = 0; s < totalSectors; s++) {
+    const cnt = spawnHeader.getUint16(off, true);
+    off += 2 + cnt * 2;
+  }
+  const propCnt = spawnHeader.getInt32(off, true);
+  off += 4 + propCnt * 44;
+  const scCnt = spawnHeader.getInt32(off, true);
+  off += 4 + scCnt * 55;
+  const colCnt = spawnHeader.getInt32(off, true);
+  off += 4 + colCnt * 16;
+  const spCnt = spawnHeader.getInt32(off, true);
+  off += 4;
+  if (spCnt >= 2) {
+    spawnHeader.setUint32(off + 12, 3, true);
+    spawnHeader.setUint32(off + 16 + 12, 4, true);
+  }
+  const parsed = parsePmsFile(buf, 'steps_teams.pms');
+  assert.equal(parsed.map.steps, 1, 'PMS header stepsCode must be preserved');
+  assert.ok(parsed.map.spawns.some((s) => s.team === 3), 'PMS spawn team 3 (Charlie) must be preserved');
+  assert.ok(parsed.map.spawns.some((s) => s.team === 4), 'PMS spawn team 4 (Delta) must be preserved');
+
+  // 5. Sprites.pas:3449-3472 CheckOutOfBounds respawns instead of instant killY death
+  clearCustomMaps();
+  const arena: MapDef = {
+    id: 'oob_respawn_map',
+    name: 'OOB Respawn',
+    subtitle: 'test',
+    modes: ['dm'],
+    width: 800,
+    height: 600,
+    killY: 650,
+    theme: { skyTop: '#000', skyBottom: '#111', weather: 'none' },
+    polys: [
+      { points: [{ x: 0, y: 500 }, { x: 800, y: 500 }, { x: 800, y: 600 }, { x: 0, y: 600 }], type: 'normal', fill: '#333', shade: '#222' },
+    ],
+    spawns: [{ x: 400, y: 490, team: 0 }],
+    flagSpawns: {},
+    pickups: [],
+    sectorBound: 600,
+    offsetX: 0,
+    offsetY: 0,
+  };
+  registerCustomMap(arena);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'oob_respawn_map', mode: 'dm', botCount: 0 }, () => {});
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  me.x = 400;
+  me.y = 660; // past old killY=650, inside sectorBound=600
+  eng.step(makeEmptyInput());
+  assert.equal(me.alive, true, 'Passing old killY must NOT kill player when inside sectorBound');
+  me.y = 650; // exceeds sectorBound=600 -> respawn at spawn
+  eng.step(makeEmptyInput());
+  assert.equal(me.alive, true, 'Exceeding sectorBound must respawn alive');
+  assert.equal(me.y, 490, 'CheckOutOfBounds must place player back at spawn');
+  clearCustomMaps();
+});
+
+test('touchMode keeps camera centered on player with zero crosshair/aim drift', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('touch_cam_map');
+  registerCustomMap(arena);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'touch_cam_map', mode: 'dm', botCount: 0 }, () => {});
+  eng.touchMode = true;
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  me.x = 500;
+  me.y = 480;
+  me.aimAngle = 0;
+  const startCamX = 500;
+  const startCamY = 480;
+  eng.camera.x = startCamX;
+  eng.camera.y = startCamY;
+  eng.step({ ...makeEmptyInput(), mouseX: 1200, mouseY: 50, twinAimActive: true, twinAimX: 1, twinAimY: -1 });
+  const expectedX = startCamX + (me.x - startCamX) * CAMSPEED;
+  const expectedY = startCamY + (me.y - startCamY) * CAMSPEED;
+  assert.ok(Math.abs(eng.camera.x - expectedX) < 1e-6, 'touchMode camera X must have zero crosshair/aim offset');
+  assert.ok(Math.abs(eng.camera.y - expectedY) < 1e-6, 'touchMode camera Y must have zero crosshair/aim offset');
+  clearCustomMaps();
+});
+
+test('OpenSoldat death/reload/HTF parity: Ruger headchop, Berserker brutal, HTF captures, and reload guard', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('parity_audit_map');
+  registerCustomMap(arena);
+
+  // 1. Ruger 77 fatal headshot triggers HEADCHOP_DEATH (headLost + constraint 20 severed) even above -90 HP
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'parity_audit_map', mode: 'dm', botCount: 0 }, () => {});
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  const victim = { ...me, id: 99, name: 'Target', team: 2 as const, alive: true, health: 20, vest: 0 };
+  eng.players.push(victim);
+  (eng as unknown as {
+    applyDamage: (
+      v: typeof victim,
+      amt: number,
+      att: number,
+      w: 'ruger' | 'colt',
+      z: 'head' | 'chest' | 'legs',
+      hx: number,
+      hy: number,
+      br: boolean
+    ) => void;
+  }).applyDamage(victim, 40, me.id, 'ruger', 'head', victim.x, victim.y - 28, false);
+  assert.equal(victim.alive, false, 'Ruger fatal headshot should kill target');
+  const rugerRag = eng.ragdolls[eng.ragdolls.length - 1];
+  assert.ok(rugerRag, 'Ruger headshot should spawn ragdoll');
+  assert.equal(rugerRag.headLost, true, 'Ruger fatal headshot must sever head (Sprites.pas:1961-1963)');
+  assert.equal(rugerRag.skeleton?.constraints[20]?.active, false, 'Ruger fatal headshot must deactivate neck constraint 20');
+
+  // 2. Berserker bonus forces brutal severing even on low-overkill pistol hit (Sprites.pas:2046-2053)
+  me.bonus = 'berserker';
+  const victim2 = { ...me, id: 100, name: 'Target2', team: 2 as const, alive: true, health: 10, vest: 0, bonus: 'none' as const };
+  eng.players.push(victim2);
+  (eng as unknown as {
+    applyDamage: (
+      v: typeof victim2,
+      amt: number,
+      att: number,
+      w: 'ruger' | 'colt',
+      z: 'head' | 'chest' | 'legs',
+      hx: number,
+      hy: number,
+      br: boolean
+    ) => void;
+  }).applyDamage(victim2, 10, me.id, 'colt', 'chest', victim2.x, victim2.y - 18, false);
+  assert.equal(victim2.alive, false);
+  const berserkRag = eng.ragdolls[eng.ragdolls.length - 1];
+  assert.equal(berserkRag.brutal, true, 'Berserker kill must force full brutal severing');
+  assert.equal(berserkRag.headLost, true, 'Berserker kill must sever head constraint');
+
+  // 3. Re-pressing reload mid-reload does not reset reloadTimer (Control.pas:655-659)
+  me.alive = true;
+  me.primary = { id: 'ak74', ammo: 0, maxAmmo: 35, fireTimer: 0, reloadTimer: 42, reloadMax: 100, startUpTimer: 0 };
+  me.activeSlot = 'primary';
+  eng.step({ ...makeEmptyInput(), reload: true });
+  assert.ok(me.primary.reloadTimer < 42, `Mid-reload re-press must not reset reloadTimer back to reloadMax (got ${me.primary.reloadTimer})`);
+
+  // 4. HTF periodic scoring adds team point without incrementing carrier.captures (ServerLoop.pas:627)
+  const htfMap: MapDef = {
+    ...arena,
+    id: 'parity_htf_map',
+    modes: ['htf'],
+    flagSpawns: {
+      alpha: { x: 200, y: arena.spawns[0].y },
+      bravo: { x: 600, y: arena.spawns[0].y },
+      center: { x: 400, y: arena.spawns[0].y },
+    },
+  };
+  registerCustomMap(htfMap);
+  const htfEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'parity_htf_map', mode: 'htf', botCount: 2 }, () => {});
+  htfEng.startMatch();
+  const alphaCarrier = htfEng.players.find((pl) => pl.team === 1) ?? htfEng.players[0];
+  alphaCarrier.team = 1;
+  alphaCarrier.alive = true;
+  alphaCarrier.carryingYellowFlag = true;
+  alphaCarrier.captures = 0;
+  if (!htfEng.players.some((pl) => pl.team === 2)) {
+    htfEng.players.push({ ...alphaCarrier, id: 201, team: 2, carryingYellowFlag: false });
+  }
+  const yFlag = htfEng.flags.find((f) => f.team === 0);
+  assert.ok(yFlag, 'HTF mode should have yellow flag');
+  yFlag.carrierId = alphaCarrier.id;
+  (htfEng as unknown as { htfTimer: number }).htfTimer = 1;
+  const prevAlphaScore = htfEng.alphaScore;
+  (htfEng as unknown as { updateFlags: () => void }).updateFlags();
+  assert.equal(htfEng.alphaScore, prevAlphaScore + 1, 'HTF periodic tick must award +1 team score');
+  assert.equal(alphaCarrier.captures, 0, 'HTF periodic tick must NOT increment carrier.captures');
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat GitHub sync: extended .bot keys, Dummy bots, Berserker self-dmg guard, 4-team TM, and authentic messages', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('parity_tm4_map');
+  registerCustomMap(arena);
+
+  // 1. Extended SharedConfig.pas .bot keys
+  const parsed = parseBotFile(
+    [
+      '[BOT]',
+      'Name=Dummy',
+      'Color1=$000000ff',
+      'Color2=$00ff0000',
+      'Hair=3',
+      'Chain=1',
+      'Friend=Terminator',
+      'OnStartUse=2',
+      'Dummy=1',
+      'Chat_Frequency=2',
+      'Chat_Kill=Gotcha!',
+      'Chat_Dead=Ugh!',
+      'Chat_LowHealth=Medic!',
+      'Chat_SeeEnemy=Found you!',
+      'Chat_Winning=Winning!',
+    ].join('\n'),
+    'Dummy.bot'
+  );
+  assert.equal(parsed.hairStyle, 3);
+  assert.equal(parsed.chainStyle, 1);
+  assert.equal(parsed.friend, 'Terminator');
+  assert.equal(parsed.onStartUse, 2);
+  assert.equal(parsed.dummy, true);
+  assert.equal(parsed.chatFreq, 5); // Round(2.5 * 2)
+  assert.equal(parsed.chatKill, 'Gotcha!');
+  assert.equal(parsed.chatDead, 'Ugh!');
+  assert.equal(parsed.chatLowHealth, 'Medic!');
+  assert.equal(parsed.chatSeeEnemy, 'Found you!');
+  assert.equal(parsed.chatWinning, 'Winning!');
+
+  // 2. 4-team TM setup + no invented startup bigMessage + Dummy bot returns zero input
+  setLoadedBotsForTest([parsed]);
+  const tmEng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'parity_tm4_map', mode: 'tm', playerTeam: 3, botCount: 3, scoreLimit: 2 },
+    () => {}
+  );
+  tmEng.startMatch();
+  assert.equal(tmEng.bigMessage, null, 'startMatch must not emit invented startup bigMessage');
+  const me = tmEng.getMyPlayer()!;
+  assert.equal(me.team, 3);
+  assert.equal(me.shirtColor, TEAM_SHIRT_CHARLIE);
+  const teamsPresent = new Set(tmEng.players.map((p) => p.team));
+  assert.equal(teamsPresent.has(1), true);
+  assert.equal(teamsPresent.has(2), true);
+  assert.equal(teamsPresent.has(3), true);
+  assert.equal(teamsPresent.has(4), true);
+
+  const deltaBot = tmEng.players.find((p) => p.team === 4)!;
+  assert.equal(deltaBot.shirtColor, TEAM_SHIRT_DELTA);
+  assert.equal(deltaBot.dummy, true);
+  const dummyCtrl = (tmEng as unknown as { computeBotInput: (p: typeof deltaBot) => ReturnType<SoldatEngine['getActiveSlot']> }).computeBotInput(deltaBot) as unknown as { fire: boolean; left: boolean; right: boolean; up: boolean };
+  assert.equal(dummyCtrl.fire, false);
+  assert.equal(dummyCtrl.left, false);
+  assert.equal(dummyCtrl.right, false);
+  assert.equal(dummyCtrl.up, false);
+
+  // 3. Berserker does not multiply self-damage (Sprites.pas:3348 Who <> Num)
+  me.alive = true;
+  me.health = 100;
+  me.vest = 0;
+  me.bonus = 'berserker';
+  (tmEng as unknown as {
+    applyDamage: (v: typeof me, amt: number, att: number, w: 'fragnade', z: 'chest', x: number, y: number, br: boolean) => void;
+  }).applyDamage(me, 20, me.id, 'fragnade', 'chest', me.x, me.y, false);
+  assert.equal(me.health, 80, 'Berserker must NOT 4x self-damage');
+
+  // 4. Charlie/Delta scoring & authentic endMatch messages
+  (tmEng as unknown as { handleKill: (v: typeof deltaBot, aid: number, w: 'ak74', hs: boolean, br: boolean) => void }).handleKill(
+    deltaBot,
+    me.id,
+    'ak74',
+    false,
+    false
+  );
+  assert.equal(tmEng.charlieScore, 1);
+  assert.equal(tmEng.getHudSnapshot().charlieScore, 1);
+  deltaBot.alive = true;
+  deltaBot.health = 100;
+  (tmEng as unknown as { handleKill: (v: typeof deltaBot, aid: number, w: 'ak74', hs: boolean, br: boolean) => void }).handleKill(
+    deltaBot,
+    me.id,
+    'ak74',
+    false,
+    false
+  );
+  assert.equal(tmEng.phase, 'ended');
+  assert.equal(tmEng.winnerTeam, 3);
+  assert.equal(tmEng.winnerText, 'Charlie team wins');
+
+  // Tie check
+  tmEng.alphaScore = 5;
+  tmEng.bravoScore = 5;
+  tmEng.charlieScore = 1;
+  tmEng.deltaScore = 0;
+  (tmEng as unknown as { endMatch: () => void }).endMatch();
+  assert.equal(tmEng.winnerTeam, 0);
+  assert.equal(tmEng.winnerText, "It's a tie");
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('computeMoveStickInput drives SoldatEngine jetpack flight without stalling horizontal motion', () => {
+  const KNOB_MAX = 32;
+  let dir: MoveDir = null;
+
+  // 1. Run right horizontally
+  let res = computeMoveStickInput(28, 0, KNOB_MAX, dir, true);
+  dir = res.nextDir;
+  assert.equal(res.right, true);
+  assert.equal(res.jet, false);
+  assert.equal(res.up, false);
+
+  // 2. Slight upward tilt (20° above horizontal) stays running right (no accidental jet)
+  res = computeMoveStickInput(28, -10, KNOB_MAX, dir, true);
+  dir = res.nextDir;
+  assert.equal(res.right, true);
+  assert.equal(res.jet, false, 'Slight upward tilt must not accidentally engage jetpack');
+
+  // 3. Top 45° diagonal up-right engages jetpack AND keeps right=true, up=false
+  res = computeMoveStickInput(20, -24, KNOB_MAX, dir, true);
+  dir = res.nextDir;
+  assert.equal(res.jet, true, 'Top 45° wedge must engage jetpack');
+  assert.equal(res.up, false, 'up must stay false during jetpack so physics.ts applies FLYSPEED');
+  assert.equal(res.right, true);
+
+  // 4. Straight up retains right run without stopping
+  res = computeMoveStickInput(0, -30, KNOB_MAX, dir, true);
+  dir = res.nextDir;
+  assert.equal(res.jet, true);
+  assert.equal(res.up, false);
+  assert.equal(res.right, true, 'Dragging straight up must retain right movement');
+
+  // 5. Out of fuel falls back to jump (up=true, jet=false) while keeping right
+  const noFuelRes = computeMoveStickInput(0, -30, KNOB_MAX, dir, false);
+  assert.equal(noFuelRes.jet, false);
+  assert.equal(noFuelRes.up, true);
+  assert.equal(noFuelRes.right, true);
+
+  // 6. Straight down retains right run for crouch/roll
+  res = computeMoveStickInput(0, 30, KNOB_MAX, dir, true);
+  dir = res.nextDir;
+  assert.equal(res.down, true);
+  assert.equal(res.right, true, 'Dragging straight down must retain right movement');
+
+  // 7. Tilting clearly left while jetting switches direction immediately
+  res = computeMoveStickInput(-14, -28, KNOB_MAX, dir, true);
+  dir = res.nextDir;
+  assert.equal(res.jet, true);
+  assert.equal(res.left, true);
+  assert.equal(res.right, false);
+
+  // 8. End-to-end physics check: verify SoldatEngine moves BOTH right (+x) AND up (-y) when jetting via stick
+  clearCustomMaps();
+  const arena = makeFlatTestMap('touch_jet_flight_map');
+  registerCustomMap(arena);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'touch_jet_flight_map', mode: 'dm', botCount: 0 }, () => {});
+  eng.touchMode = true;
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  me.jetFuel = 200;
+  me.invulnTimer = 0;
+
+  const baseInput = {
+    left: false, right: false, up: false, down: false, prone: false, jet: false,
+    fire: false, fireJustPressed: false, grenade: false, grenadeJustReleased: false,
+    reload: false, switchWeapon: false, dropWeapon: false,
+    mouseX: 400, mouseY: 300, jumpJustPressed: false,
+    twinAimActive: false, twinAimX: 0, twinAimY: 0,
+  };
+
+  // Settle onto ground before measuring
+  for (let i = 0; i < 60 && !me.onGround; i++) eng.step(baseInput);
+  const startX = me.x;
+  const startY = me.y;
+
+  // Run right for 30 ticks via stick
+  let stickDir: MoveDir = null;
+  let stick = computeMoveStickInput(30, 0, KNOB_MAX, stickDir, me.jetFuel > 0);
+  stickDir = stick.nextDir;
+  for (let i = 0; i < 30; i++) {
+    eng.step({ ...baseInput, left: stick.left, right: stick.right, up: stick.up, down: stick.down, jet: stick.jet });
+  }
+  const midX = me.x;
+  assert.ok(midX > startX + 10, `expected rightward run before jet (startX=${startX}, midX=${midX})`);
+
+  // Drag straight up into jetpack wedge while holding stick
+  stick = computeMoveStickInput(0, -30, KNOB_MAX, stickDir, me.jetFuel > 0);
+  stickDir = stick.nextDir;
+  for (let i = 0; i < 40; i++) {
+    eng.step({ ...baseInput, left: stick.left, right: stick.right, up: stick.up, down: stick.down, jet: stick.jet });
+  }
+  assert.ok(me.y < startY - 10, `expected upward jetpack lift (startY=${startY}, y=${me.y})`);
+  assert.ok(me.x > midX + 30, `expected continuous rightward flight during jetpack without stall (midX=${midX}, x=${me.x})`);
+
+  // Verify old buggy combination (up=true + jet=true) stalls horizontal thrust
+  const engStall = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'touch_jet_flight_map', mode: 'dm', botCount: 0 }, () => {});
+  engStall.touchMode = true;
+  engStall.startMatch();
+  const meStall = engStall.getMyPlayer()!;
+  meStall.jetFuel = 200;
+  meStall.invulnTimer = 0;
+  for (let i = 0; i < 60 && !meStall.onGround; i++) engStall.step(baseInput);
+  const stallStartX = meStall.x;
+  for (let i = 0; i < 40; i++) {
+    engStall.step({ ...baseInput, right: true, up: true, jet: true });
+  }
+  const stallDx = meStall.x - stallStartX;
+  const fixedDx = me.x - midX;
+  assert.ok(fixedDx > stallDx + 15, `expected fixed jet (dx=${fixedDx.toFixed(1)}) to move far further right than buggy up+jet (dx=${stallDx.toFixed(1)})`);
+
+  clearCustomMaps();
+});
+
+test('touch mini-joysticks throw grenade, knife, and gun immediately on tick 1 at max game-physics power', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('touch_instant_throw_map');
+  registerCustomMap(arena);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'touch_instant_throw_map', mode: 'dm', primaryWeapon: 'ak74', secondaryWeapon: 'knife', botCount: 0 }, () => {});
+  eng.touchMode = true;
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  me.invulnTimer = 0;
+
+  const baseInput: InputState = {
+    left: false, right: false, up: false, down: false, prone: false, jet: false,
+    fire: false, fireJustPressed: false, grenade: false, grenadeJustReleased: false,
+    reload: false, switchWeapon: false, dropWeapon: false,
+    mouseX: 400, mouseY: 300, jumpJustPressed: false,
+    twinAimActive: false, twinAimX: 0, twinAimY: 0,
+  };
+
+  for (let i = 0; i < 60 && !me.onGround; i++) eng.step(baseInput);
+  me.vx = 0;
+  me.vy = 0;
+  me.x = 500;
+
+  // 1. Instant grenade throw: spawns fragnade on tick 1 at frame-36 max power toward instantThrowAimX/Y
+  eng.bullets = [];
+  me.grenades = 2;
+  me.grenadeCanThrow = true;
+  const fragDef = getWeaponDef('fragnade', false);
+  const aimX = 1;
+  const aimY = 0;
+  const arcSize = (Math.sign(aimX) / 8) * (1 - Math.abs(aimY));
+  let expectedBx = aimX + Math.sin((aimY * Math.PI) / 2) * arcSize;
+  let expectedBy = aimY - Math.sin((aimX * Math.PI) / 2) * arcSize;
+  const expectedLen = Math.hypot(expectedBx, expectedBy) || 1;
+  expectedBx /= expectedLen;
+  expectedBy /= expectedLen;
+  const maxNadeSpeed = 36 / fragDef.speed;
+
+  eng.step({
+    ...baseInput,
+    instantThrowGrenade: true,
+    instantThrowAimX: aimX,
+    instantThrowAimY: aimY,
+  });
+  const nade = eng.bullets.find((b) => b.style === 'fragnade');
+  assert.ok(nade, 'instantThrowGrenade must spawn fragnade on tick 1 without waiting for ANIM_ID.THROW');
+  assert.equal(me.grenades, 1);
+  assert.equal(me.bodyAnimId, ANIM_ID.STAND);
+  assert.ok(
+    Math.abs(nade.vx - expectedBx * maxNadeSpeed * BULLET_DAMPING) < 0.05,
+    `Expected max-power frame-36 fragnade vx=${expectedBx * maxNadeSpeed * BULLET_DAMPING}, got ${nade.vx}`
+  );
+  assert.ok(
+    nade.vy < 0 && Math.abs(nade.vy - (expectedBy * maxNadeSpeed + BULLET_GRAVITY_MULTIPLIER * GRAVITY) * BULLET_DAMPING) < 0.05,
+    `Expected max-power frame-36 fragnade vy, got ${nade.vy}`
+  );
+
+  // 2. Instant knife throw: spawns thrownknife on tick 1 at power=1 (full 9.0 speed)
+  eng.bullets = [];
+  me.activeSlot = 'secondary';
+  me.secondary = eng.makeSlot('knife');
+  me.hasKnife = true;
+  me.vx = 0;
+  me.vy = 0;
+  eng.step({
+    ...baseInput,
+    instantThrowWeapon: true,
+    instantThrowAimX: 1,
+    instantThrowAimY: 0,
+  });
+  const knife = eng.bullets.find((b) => b.style === 'thrownknife');
+  assert.ok(knife, 'instantThrowWeapon with knife must spawn thrownknife on tick 1 without wind-up');
+  assert.equal(me.hasKnife, false);
+  assert.equal(me.secondary.id, 'noweapon');
+  assert.ok(
+    Math.abs(knife.vx - 9.0 * BULLET_DAMPING) < 0.05,
+    `Expected full-power thrownknife vx=${9.0 * BULLET_DAMPING}, got ${knife.vx}`
+  );
+
+  // 3. Instant gun throw: drops/throws primary weapon on tick 1 and clears slot
+  me.activeSlot = 'primary';
+  me.primary = eng.makeSlot('ak74');
+  me.primary.reloadTimer = 45;
+  eng.droppedWeapons = [];
+  eng.step({
+    ...baseInput,
+    instantThrowWeapon: true,
+    instantThrowAimX: -1,
+    instantThrowAimY: 0,
+  });
+  assert.equal(me.primary.id, 'noweapon', 'instantThrowWeapon with gun must clear active slot on tick 1');
+  assert.equal(eng.droppedWeapons.length, 1, 'instantThrowWeapon with gun must spawn thrown weapon skeleton on tick 1');
+  assert.equal(eng.droppedWeapons[0].weaponId, 'ak74');
+  const thrownSk = eng.droppedWeapons[0].skeleton!;
+  const meanVx = ((thrownSk.pos[1].x - thrownSk.oldPos[1].x) + (thrownSk.pos[2].x - thrownSk.oldPos[2].x)) * 0.5;
+  assert.ok(meanVx < -1, `Expected leftward gun throw center velocity from Verlet impulse, got ${meanVx}`);
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat parity: SpawnBoxes non-repeat + box skeleton, SPAS-12 frame-24 red shell, clip ejection & bounce cap', () => {
+  clearCustomMaps();
+  const arena: MapDef = {
+    ...makeFlatTestMap('parity_boxes_shells_map'),
+    medikits: 1,
+    pickups: [
+      { kind: 'medkit', x: 300, y: 460 },
+      { kind: 'medkit', x: 700, y: 460 },
+    ],
+  };
+  registerCustomMap(arena);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'parity_boxes_shells_map', mode: 'dm', primaryWeapon: 'spas12', botCount: 0 }, () => {});
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  me.invulnTimer = 0;
+
+  // 1. Medkit spawns with Verlet kit skeleton and avoids repeating lastSpawnIndex
+  assert.equal(eng.pickups.length, 1);
+  const med = eng.pickups[0];
+  assert.ok(med.skeleton && med.skeleton.count === 4, 'Spawned kit must carry 4-vertex box skeleton');
+  const firstIdx = med.lastSpawnIndex!;
+  me.health = 40;
+  me.x = med.x;
+  me.y = med.y + 8;
+  eng.step(makeEmptyInput());
+  assert.equal(me.health, me.maxHealth, 'Medkit must heal player on pickup');
+  assert.equal(med.active, true);
+  assert.notEqual(med.lastSpawnIndex, firstIdx, 'Respawned kit must not reuse immediate lastSpawnIndex when >1 spawn exists');
+
+  // 2. SPAS-12 red shell ejects on ANIM_ID.SHOTGUN frame 24 (not at fire tick)
+  for (let i = 0; i < 60 && !me.onGround; i++) eng.step(makeEmptyInput());
+  eng.particles = [];
+  me.primary = eng.makeSlot('spas12');
+  me.activeSlot = 'primary';
+  eng.step({ ...makeEmptyInput(), fire: true, fireJustPressed: true });
+  assert.equal(
+    eng.particles.some((pt) => pt.kind === 'shell' && pt.color === '#b82525'),
+    false,
+    'SPAS-12 must not eject red shell immediately on fire tick'
+  );
+  // Step until SHOTGUN animation hits frame 24
+  let redShellSeen = false;
+  for (let i = 0; i < 40; i++) {
+    eng.step(makeEmptyInput());
+    if (eng.particles.some((pt) => pt.kind === 'shell' && pt.color === '#b82525')) {
+      redShellSeen = true;
+      break;
+    }
+  }
+  assert.ok(redShellSeen, 'SPAS-12 must eject red shotgun shell at ANIM_ID.SHOTGUN frame 24');
+
+  // 3. Reloading ak74 / eagle ejects magazine clips at clipOutTime, and shell/clip dies after bounces > 4
+  eng.particles = [];
+  me.primary = eng.makeSlot('ak74');
+  me.primary.ammo = 0;
+  me.activeSlot = 'primary';
+  eng.step({ ...makeEmptyInput(), reload: true });
+  const akDef = getWeaponDef('ak74', false);
+  const clipOut = Math.trunc(akDef.reloadTime * 0.8);
+  let sawClip = false;
+  for (let i = 0; i < akDef.reloadTime; i++) {
+    eng.step(makeEmptyInput());
+    if (eng.particles.some((pt) => pt.kind === 'clip')) {
+      sawClip = true;
+      break;
+    }
+    if (me.primary.reloadTimer < clipOut) break;
+  }
+  assert.ok(sawClip, 'AK-74 reload must eject a clip particle at clipOutTime');
+
+  eng.particles = [];
+  me.primary = eng.makeSlot('eagle');
+  me.primary.ammo = 0;
+  me.activeSlot = 'primary';
+  eng.step({ ...makeEmptyInput(), reload: true });
+  const eagleDef = getWeaponDef('eagle', false);
+  let eagleClips = 0;
+  for (let i = 0; i < eagleDef.reloadTime; i++) {
+    eng.step(makeEmptyInput());
+    const clips = eng.particles.filter((pt) => pt.kind === 'clip').length;
+    if (clips > 0) {
+      eagleClips = clips;
+      break;
+    }
+  }
+  assert.equal(eagleClips, 2, 'Dual Desert Eagles must eject 2 clips at clipOutTime');
+
+  // Shell/clip cleanup once bounces > 4
+  eng.particles = [
+    {
+      x: 500,
+      y: 499,
+      vx: 0,
+      vy: 4,
+      size: 2.6,
+      color: '#2e3338',
+      alpha: 1,
+      life: 0,
+      maxLife: 100,
+      gravity: GRAVITY,
+      drag: 1,
+      kind: 'clip',
+      bounces: 4,
+    },
+  ];
+  eng.step(makeEmptyInput());
+  assert.equal(eng.particles.some((pt) => pt.kind === 'clip'), false, 'Clip/shell particle must be removed when bounces > 4');
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat parity: bot fires mounted M2, ragdoll onFire emits flames, snow breath vapor, and AI friend/interest/goToThing', () => {
+  clearCustomMaps();
+  const friendProfile = parseBotFile(`[BOT]\nName=Buddy\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nFriend=Player\nAccuracy=40\n`, 'Buddy.bot');
+  setLoadedBotsForTest([friendProfile]);
+
+  const arena: MapDef = {
+    ...makeFlatTestMap('parity_m2_ai_fire_map'),
+    theme: { skyTop: '#222', skyBottom: '#111', weather: 'snow' },
+    stationaryGuns: [{ x: 500, y: 496 }],
+  };
+  registerCustomMap(arena);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'parity_m2_ai_fire_map', mode: 'dm', playerName: 'Player', botCount: 1, stationaryGunsEnabled: true }, () => {});
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  me.invulnTimer = 0;
+  bot.invulnTimer = 0;
+
+  // 1. Snow weather emits subtle breath vapor particle on ticks % 160 === 0
+  eng.particles = [];
+  eng.ticks = 159; // step() increments ticks to 160 before movement/breath check
+  eng.step(makeEmptyInput());
+  assert.ok(eng.particles.some((pt) => pt.kind === 'smoke' && pt.color === '#e6eef4'), 'Snow weather must emit breath vapor smoke on tick % 160 === 0');
+
+  // 2. AI Friend skip: Buddy must not target 'Player' whose name matches bot.bot.friend
+  bot.x = 400;
+  bot.y = 496;
+  me.x = 550;
+  me.y = 496;
+  const friendCtrl = (eng as unknown as { computeBotInput: (p: typeof bot) => InputState }).computeBotInput(bot);
+  assert.equal(friendCtrl.fire, false, 'Bot must ignore target matching bot.bot.friend');
+
+  // 3. Ragdoll onFire emits fire/smoke particles while life < ONFIRE_TIME
+  eng.particles = [];
+  eng.ragdolls = [
+    {
+      x: 500,
+      y: 480,
+      vx: 0,
+      vy: 0,
+      rot: 0,
+      vrot: 0,
+      shirtColor: '#f00',
+      pantsColor: '#00f',
+      skinColor: '#fca',
+      life: 10,
+      onGround: true,
+      brutal: false,
+      onFire: 1,
+      skeleton: bot.skeleton ? { ...bot.skeleton, active: bot.skeleton.active.slice() } : undefined,
+    },
+  ];
+  for (let i = 0; i < 6; i++) eng.step(makeEmptyInput());
+  assert.ok(eng.particles.some((pt) => pt.kind === 'fire' || pt.kind === 'smoke'), 'Burning ragdoll with onFire > 0 must emit fire/smoke particles');
+  assert.ok(ONFIRE_TIME > 10);
+
+  // 4. Bot fires mounted M2 stationary gun cleanly via wantsFire + updateStationaryGuns ordering
+  for (let i = 0; i < 60 && (!bot.onGround || !me.onGround); i++) eng.step(makeEmptyInput());
+  const m2 = eng.stationaryGuns[0];
+  m2.operatorId = bot.id;
+  m2.fireTimer = 0;
+  m2.heat = 0;
+  bot.mountedGunId = m2.id;
+  bot.x = m2.x;
+  bot.y = m2.y;
+  bot.vx = 0;
+  bot.vy = 0;
+  bot.onGround = true;
+  bot.legsAnimId = ANIM_ID.STAND;
+  bot.bot.friend = '';
+  me.alive = true;
+  me.x = 650;
+  me.y = m2.y;
+  eng.bullets = [];
+  let m2BulletFired = false;
+  for (let i = 0; i < 15; i++) {
+    eng.step(makeEmptyInput());
+    if (eng.bullets.some((b) => b.ownerId === bot.id && b.style === 'm2')) {
+      m2BulletFired = true;
+      break;
+    }
+  }
+  assert.ok(m2BulletFired, 'Bot mounted on stationary M2 must be able to fire M2 bullets');
+
+  // 5. Pickup interest exhaustion skips ignored medkit, and goToThing selects skeleton endpoint
+  eng.pickups = [
+    {
+      id: 777,
+      kind: 'medkit',
+      x: 450,
+      y: 492,
+      active: true,
+      respawnTimer: 0,
+      interest: 0,
+      skeleton: createBoxSkeleton(450, 492, 'medkit'),
+    },
+  ];
+  bot.mountedGunId = null;
+  m2.operatorId = null;
+  bot.health = 20;
+  bot.x = 400;
+  bot.y = 496;
+  me.alive = false;
+  const zeroIntCtrl = (eng as unknown as { computeBotInput: (p: typeof bot) => InputState }).computeBotInput(bot);
+  assert.equal(bot.bot.goThing, false, 'Bot must skip pickup when interest <= 0');
+  assert.equal(zeroIntCtrl.right, false);
+
+  eng.pickups[0].interest = DEFAULT_INTEREST_TIME;
+  const activeIntCtrl = (eng as unknown as { computeBotInput: (p: typeof bot) => InputState }).computeBotInput(bot);
+  assert.equal(bot.bot.goThing, true, 'Bot must pursue visible medkit when interest > 0');
+  assert.equal(activeIntCtrl.right, true);
+  assert.equal(eng.pickups[0].interest, DEFAULT_INTEREST_TIME - 1, 'Pursuing pickup decrements interest by 1');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+

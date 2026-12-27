@@ -1,0 +1,469 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { GameFilesModal } from './components/GameFilesModal';
+import { HudOverlay } from './components/HudOverlay';
+import { MainMenu } from './components/MainMenu';
+import { TouchControls } from './components/TouchControls';
+import { WeaponMenu } from './components/WeaponMenu';
+import { getAssetSummary, onAssetPackChange, restoreAssetPack } from './game/assetPack';
+import { DEFAULT_CONFIG, TICK_DT } from './game/constants';
+import { InputState, SoldatEngine } from './game/engine';
+import { MAPS } from './game/maps';
+import { renderGame } from './game/renderer';
+import type { GameConfig, HudSnapshot, WeaponId } from './game/types';
+
+const STORAGE_KEY = 'opensoldat_web_config_v1';
+
+function loadConfig(): GameConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_CONFIG };
+}
+
+export const App: React.FC = () => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<SoldatEngine | null>(null);
+
+  const [config, setConfig] = useState<GameConfig>(() => loadConfig());
+  const [hud, setHud] = useState<HudSnapshot | null>(null);
+  const [assetReady, setAssetReady] = useState(false);
+  const [hasLoadedMaps, setHasLoadedMaps] = useState(() => MAPS.length > 0);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatInitial, setChatInitial] = useState('');
+  const [touchEnabled, setTouchEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      /android/i.test(navigator.userAgent) ||
+      window.matchMedia('(pointer: coarse)').matches ||
+      'ontouchstart' in window ||
+      navigator.maxTouchPoints > 0
+    );
+  });
+  const touchEnabledRef = useRef<boolean>(touchEnabled);
+
+  const inputRef = useRef<InputState>({
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    prone: false,
+    jet: false,
+    fire: false,
+    fireJustPressed: false,
+    grenade: false,
+    grenadeJustReleased: false,
+    reload: false,
+    switchWeapon: false,
+    dropWeapon: false,
+    mouseX: 640,
+    mouseY: 360,
+    jumpJustPressed: false,
+    twinAimActive: false,
+    twinAimX: 0,
+    twinAimY: 0,
+    instantThrowGrenade: false,
+    instantThrowWeapon: false,
+    instantThrowAimX: undefined,
+    instantThrowAimY: undefined,
+  });
+
+  useEffect(() => {
+    touchEnabledRef.current = touchEnabled;
+    if (engineRef.current) {
+      engineRef.current.touchMode = touchEnabled;
+    }
+  }, [touchEnabled]);
+
+  useEffect(() => {
+    document.body.dataset.state = !assetReady ? 'loading' : !hasLoadedMaps ? 'upload' : (hud?.phase ?? 'menu');
+  }, [assetReady, hasLoadedMaps, hud?.phase]);
+
+  useEffect(() => {
+    const engine = new SoldatEngine(config, (snap) => {
+      setHud(snap);
+    });
+    engine.touchMode = touchEnabledRef.current;
+    engineRef.current = engine;
+    setHud(engine.getHudSnapshot());
+
+    const unsubAssets = onAssetPackChange(() => {
+      const sum = getAssetSummary();
+      setHasLoadedMaps(sum.maps.length > 0);
+      if (sum.maps.length > 0 && !sum.maps.some((m) => m.id === engine.config.mapId)) {
+        const firstId = sum.maps[0].id;
+        setConfig((prev) => ({ ...prev, mapId: firstId }));
+        engine.setConfig({ mapId: firstId });
+      } else if (sum.maps.length === 0) {
+        engine.setConfig({ mapId: '' });
+        if (engine.phase !== 'menu') {
+          engine.setupDemoMatch();
+        }
+      }
+    });
+
+    void restoreAssetPack().then((sum) => {
+      setHasLoadedMaps(sum.maps.length > 0);
+      if (sum.maps.length === 0) {
+        engine.setConfig({ mapId: '' });
+      } else if (sum.maps.some((m) => m.id === config.mapId)) {
+        engine.setConfig({ mapId: config.mapId });
+      } else {
+        const firstId = sum.maps[0].id;
+        setConfig((prev) => ({ ...prev, mapId: firstId }));
+        engine.setConfig({ mapId: firstId });
+      }
+      setAssetReady(true);
+    });
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      engine.viewport.width = w;
+      engine.viewport.height = h;
+    };
+    resize();
+    window.addEventListener('resize', resize);
+    window.addEventListener('orientationchange', resize);
+    document.addEventListener('fullscreenchange', resize);
+    document.addEventListener('webkitfullscreenchange', resize);
+    window.visualViewport?.addEventListener('resize', resize);
+
+    // Keyboard & Mouse bindings
+    const onKeyDown = (e: KeyboardEvent) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+
+      // Ignore typing in input fields
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
+
+      const code = e.code;
+      const inp = inputRef.current;
+
+      if (code === 'Escape') {
+        e.preventDefault();
+        if (eng.weaponMenuOpen) {
+          eng.toggleWeaponMenu(false);
+        } else if (eng.phase === 'playing') {
+          eng.setPaused(true);
+        } else if (eng.phase === 'paused') {
+          eng.setPaused(false);
+        }
+        return;
+      }
+
+      if (code === 'Tab') {
+        e.preventDefault();
+        eng.scoreboardOpen = true;
+        return;
+      }
+
+      if (code === 'KeyB' && eng.phase === 'playing') {
+        eng.toggleWeaponMenu();
+        return;
+      }
+
+      if (code === 'KeyM' && eng.phase === 'playing') {
+        eng.setConfig({ showMinimap: !eng.config.showMinimap });
+        return;
+      }
+
+      if (eng.phase !== 'playing' || eng.chatOpen) return;
+
+      if (code === 'KeyT') {
+        e.preventDefault();
+        eng.chatOpen = true;
+        setChatInitial('');
+        setChatOpen(true);
+        return;
+      }
+      if (code === 'Slash') {
+        e.preventDefault();
+        eng.chatOpen = true;
+        setChatInitial('/');
+        setChatOpen(true);
+        return;
+      }
+
+      if (code === 'KeyA' || code === 'ArrowLeft') inp.left = true;
+      if (code === 'KeyD' || code === 'ArrowRight') inp.right = true;
+      if (code === 'KeyW' || code === 'ArrowUp' || code === 'Space') {
+        if (!inp.up) inp.jumpJustPressed = true;
+        inp.up = true;
+        inp.prone = false;
+        e.preventDefault();
+      }
+      if (code === 'KeyS' || code === 'ArrowDown') inp.down = true;
+      if (code === 'KeyX' && !e.repeat) inp.prone = !inp.prone;
+      if (code === 'ShiftLeft' || code === 'ShiftRight') inp.jet = true;
+      if (code === 'KeyR') inp.reload = true;
+      if (code === 'KeyQ') inp.switchWeapon = true;
+      if (code === 'KeyF') {
+        if (!e.repeat) {
+          inp.dropWeapon = true;
+        }
+      }
+      if (code === 'KeyE' || code === 'KeyG') inp.grenade = true;
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      const code = e.code;
+      const inp = inputRef.current;
+
+      if (code === 'Tab') {
+        eng.scoreboardOpen = false;
+        return;
+      }
+      if (code === 'KeyA' || code === 'ArrowLeft') inp.left = false;
+      if (code === 'KeyD' || code === 'ArrowRight') inp.right = false;
+      if (code === 'KeyW' || code === 'ArrowUp' || code === 'Space') inp.up = false;
+      if (code === 'KeyS' || code === 'ArrowDown') inp.down = false;
+      if (code === 'ShiftLeft' || code === 'ShiftRight') inp.jet = false;
+      if (code === 'KeyR') inp.reload = false;
+      if (code === 'KeyQ') inp.switchWeapon = false;
+      if (code === 'KeyF') inp.dropWeapon = false;
+      if (code === 'KeyE' || code === 'KeyG') {
+        inp.grenade = false;
+        inp.grenadeJustReleased = true;
+      }
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (touchEnabledRef.current) return;
+      inputRef.current.mouseX = e.clientX;
+      inputRef.current.mouseY = e.clientY;
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      const eng = engineRef.current;
+      if (!eng || eng.phase !== 'playing' || eng.weaponMenuOpen) return;
+      if (e.button === 0) {
+        inputRef.current.fire = true;
+        inputRef.current.fireJustPressed = true;
+      } else if (e.button === 2) {
+        inputRef.current.jet = true;
+      } else if (e.button === 1) {
+        e.preventDefault();
+        inputRef.current.grenade = true;
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 0) {
+        inputRef.current.fire = false;
+      } else if (e.button === 2) {
+        inputRef.current.jet = false;
+      } else if (e.button === 1) {
+        inputRef.current.grenade = false;
+        inputRef.current.grenadeJustReleased = true;
+      }
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (engineRef.current?.phase === 'playing') {
+        e.preventDefault();
+      }
+    };
+
+    const onWheel = () => {
+      if (engineRef.current?.phase === 'playing' && !engineRef.current.weaponMenuOpen) {
+        inputRef.current.switchWeapon = true;
+      }
+    };
+
+    const onBlur = () => {
+      const inp = inputRef.current;
+      inp.left = false;
+      inp.right = false;
+      inp.up = false;
+      inp.down = false;
+      inp.prone = false;
+      inp.jet = false;
+      inp.fire = false;
+      inp.grenade = false;
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('blur', onBlur);
+
+    // Fixed-timestep simulation loop (60 Hz)
+    let rafId = 0;
+    let lastTime = performance.now();
+    let acc = 0;
+
+    const frame = (now: number) => {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      acc += dt;
+
+      while (acc >= TICK_DT) {
+        engine.step(inputRef.current);
+        // Reset single-tick edge triggers
+        inputRef.current.fireJustPressed = false;
+        inputRef.current.jumpJustPressed = false;
+        inputRef.current.grenadeJustReleased = false;
+        inputRef.current.switchWeapon = false;
+        inputRef.current.dropWeapon = false;
+        inputRef.current.instantThrowGrenade = false;
+        inputRef.current.instantThrowWeapon = false;
+        inputRef.current.instantThrowAimX = undefined;
+        inputRef.current.instantThrowAimY = undefined;
+        acc -= TICK_DT;
+      }
+
+      renderGame(ctx, engine, engine.viewport.width, engine.viewport.height, inputRef.current.mouseX, inputRef.current.mouseY);
+      rafId = requestAnimationFrame(frame);
+    };
+
+    rafId = requestAnimationFrame(frame);
+
+    return () => {
+      unsubAssets();
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+      window.removeEventListener('orientationchange', resize);
+      document.removeEventListener('fullscreenchange', resize);
+      document.removeEventListener('webkitfullscreenchange', resize);
+      window.visualViewport?.removeEventListener('resize', resize);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('blur', onBlur);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const updateConfig = (partial: Partial<GameConfig>) => {
+    setConfig((prev) => {
+      const next = { ...prev, ...partial };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      engineRef.current?.setConfig(partial);
+      return next;
+    });
+  };
+
+  const handleStart = () => {
+    engineRef.current?.startMatch(config);
+  };
+
+  const handleConfirmWeapons = (primary: WeaponId, secondary: WeaponId) => {
+    updateConfig({ primaryWeapon: primary, secondaryWeapon: secondary });
+    engineRef.current?.selectLoadout(primary, secondary, true);
+  };
+
+  const isAimingCanvas = hud?.phase === 'playing' && !hud.weaponMenuOpen && !touchEnabled;
+
+  const handleSmartUse = () => {
+    inputRef.current.instantThrowWeapon = true;
+  };
+
+  return (
+    <div
+      className={`fixed inset-0 w-full h-full overflow-hidden bg-[#0e1114] ${
+        isAimingCanvas ? 'cursor-none' : 'cursor-default'
+      }`}
+    >
+      <canvas ref={canvasRef} className="block w-full h-full touch-none" />
+
+      {assetReady && !hasLoadedMaps && (
+        <GameFilesModal
+          mandatory
+          selectedMapId={config.mapId}
+          onSelectMap={(mapId) => updateConfig({ mapId })}
+        />
+      )}
+
+      {assetReady && hasLoadedMaps && hud?.phase === 'menu' && (
+        <MainMenu
+          config={config}
+          onChange={updateConfig}
+          onStart={handleStart}
+          onOpenWeapons={() => engineRef.current?.toggleWeaponMenu(true)}
+        />
+      )}
+
+      {hud && hud.phase !== 'menu' && (
+        <HudOverlay
+          hud={hud}
+          soundEnabled={config.soundEnabled}
+          touchEnabled={touchEnabled}
+          chatOpen={chatOpen}
+          chatInitialValue={chatInitial}
+          onSendChat={(text) => engineRef.current?.sendChatOrCommand(text)}
+          onCloseChat={() => {
+            if (engineRef.current) engineRef.current.chatOpen = false;
+            setChatOpen(false);
+          }}
+          onToggleTouch={() => setTouchEnabled((prev) => !prev)}
+          onToggleSound={() => updateConfig({ soundEnabled: !config.soundEnabled })}
+          onPause={() => engineRef.current?.setPaused(true)}
+          onResume={() => engineRef.current?.setPaused(false)}
+          onRestart={() => engineRef.current?.startMatch(config)}
+          onNextMap={() => {
+            engineRef.current?.nextMap();
+            const nextId = engineRef.current?.config.mapId;
+            if (nextId) setConfig((prev) => ({ ...prev, mapId: nextId }));
+          }}
+          onOpenWeapons={() => engineRef.current?.toggleWeaponMenu(true)}
+          onToggleScoreboard={(open) => {
+            if (engineRef.current) engineRef.current.scoreboardOpen = open;
+          }}
+          onReturnToMenu={() => engineRef.current?.setupDemoMatch()}
+        />
+      )}
+
+      {hud?.phase === 'playing' && !hud.weaponMenuOpen && !chatOpen && touchEnabled && (
+        <TouchControls
+          inputRef={inputRef}
+          onSmartUse={handleSmartUse}
+          hasJetFuel={hud.player.jetFuel > 0}
+        />
+      )}
+
+      {hud?.weaponMenuOpen && (
+        <WeaponMenu
+          primaryId={config.primaryWeapon}
+          secondaryId={config.secondaryWeapon}
+          realistic={config.realistic}
+          onConfirm={handleConfirmWeapons}
+          onClose={() => engineRef.current?.toggleWeaponMenu(false)}
+        />
+      )}
+    </div>
+  );
+};
+
+export default App;
