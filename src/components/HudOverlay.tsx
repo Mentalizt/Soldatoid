@@ -7,6 +7,7 @@ import { SpriteBar, SpriteIcon } from './SpriteIcon';
 interface HudOverlayProps {
   hud: HudSnapshot;
   soundEnabled: boolean;
+  showKillFeed?: boolean;
   touchEnabled: boolean;
   chatOpen: boolean;
   chatInitialValue: string;
@@ -46,6 +47,7 @@ const pctY = (y: number) => `${(y / 480) * 100}%`;
 export const HudOverlay: React.FC<HudOverlayProps> = ({
   hud,
   soundEnabled,
+  showKillFeed = true,
   touchEnabled,
   chatOpen,
   chatInitialValue,
@@ -288,6 +290,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       </div>
 
       {/* TOP-RIGHT: OpenSoldat Kill Console (InterfaceGraphics.pas:1537-1583, right-aligned at x=595, y=60+) */}
+      {showKillFeed && (
       <div
         className="fixed z-10 pointer-events-none flex flex-col items-end gap-[2px] max-w-[46vw] sm:max-w-[320px]"
         style={
@@ -327,6 +330,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           );
         })}
       </div>
+      )}
 
       {/* Center Multikill / Mode Announcement */}
       {hud.bigMessage && (

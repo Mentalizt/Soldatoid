@@ -13,8 +13,22 @@ export interface MoveStickResult {
 }
 
 const CENTER_DEADZONE_RATIO = 0.15;
-const VERTICAL_RETAIN_UX = 0.18; // ±10° around straight up/down keeps current run direction
+const VERTICAL_RETAIN_UX = 0.18; // ±10° around straight up keeps current jet direction
+const DOWN_STOP_UX = 0.38; // ±22° around straight down stops horizontal walk (pure crouch)
 const HORIZONTAL_SET_UX = 0.14;
+
+export const AIM_DEADZONE_RATIO = 0.14;
+export const AIM_FIRE_THRESHOLD = 0.9; // inner 90% aim only, outer 10% fire
+
+export interface AimStickResult {
+  knobX: number;
+  knobY: number;
+  active: boolean;
+  twinAimActive: boolean;
+  twinAimX: number;
+  twinAimY: number;
+  firing: boolean;
+}
 
 /**
  * Pure left-joystick mapper for OpenSoldat touch controls.
@@ -23,7 +37,7 @@ const HORIZONTAL_SET_UX = 0.14;
  *   physics.ts `else if (right && ctrl.up)` blocks `s.fx` horizontal motion
  *   when `ctrl.jet` resets `legsAnim` to FALL every tick!
  * - Bottom 45° sector (+45° to +135°, i.e. uy >= |ux|): Crouch / roll.
- * - Moving into either vertical sector retains `prevDir` so horizontal movement never stalls.
+ *   Pulling straight down (|ux| <= DOWN_STOP_UX) stops horizontal walking cleanly.
  */
 export function computeMoveStickInput(
   dx: number,
@@ -64,8 +78,8 @@ export function computeMoveStickInput(
   let left = false;
   let right = false;
 
-  if (isUpJet || isDown) {
-    // Inside top/bottom 45° wedges: retain previous horizontal direction unless clearly pushing opposite side
+  if (isUpJet) {
+    // Inside top 45° wedge: retain previous horizontal direction unless clearly pushing opposite side
     if (ux > VERTICAL_RETAIN_UX) {
       nextDir = 'right';
     } else if (ux < -VERTICAL_RETAIN_UX) {
@@ -73,6 +87,19 @@ export function computeMoveStickInput(
     }
     if (nextDir === 'right') right = true;
     else if (nextDir === 'left') left = true;
+  } else if (isDown) {
+    // Inside bottom 45° wedge: straight down stops walking; angled down keeps crouch-walk/roll
+    if (ux > DOWN_STOP_UX) {
+      nextDir = 'right';
+      right = true;
+    } else if (ux < -DOWN_STOP_UX) {
+      nextDir = 'left';
+      left = true;
+    } else {
+      nextDir = null;
+      left = false;
+      right = false;
+    }
   } else {
     if (ux > HORIZONTAL_SET_UX) {
       nextDir = 'right';
@@ -101,5 +128,38 @@ export function computeMoveStickInput(
     down,
     jet,
     nextDir,
+  };
+}
+
+/**
+ * Pure right-joystick mapper for OpenSoldat touch controls.
+ * - Inner 90% (mag < 0.9): aim & camera look-ahead only (no firing).
+ * - Outer 10% (mag >= 0.9): aim + fire.
+ */
+export function computeAimStickInput(
+  dx: number,
+  dy: number,
+  knobMax: number
+): AimStickResult {
+  const dist = Math.hypot(dx, dy);
+  const clamped = Math.min(dist, knobMax);
+  const ang = Math.atan2(dy, dx);
+  const knobX = dist > 0.01 ? Math.cos(ang) * clamped : 0;
+  const knobY = dist > 0.01 ? Math.sin(ang) * clamped : 0;
+  const twinAimX = knobMax > 0 ? knobX / knobMax : 0;
+  const twinAimY = knobMax > 0 ? knobY / knobMax : 0;
+  const mag = Math.hypot(twinAimX, twinAimY);
+
+  const twinAimActive = mag > AIM_DEADZONE_RATIO;
+  const firing = mag >= AIM_FIRE_THRESHOLD;
+
+  return {
+    knobX,
+    knobY,
+    active: true,
+    twinAimActive,
+    twinAimX: twinAimActive ? twinAimX : 0,
+    twinAimY: twinAimActive ? twinAimY : 0,
+    firing,
   };
 }

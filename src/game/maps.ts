@@ -35,15 +35,32 @@ export function registerCustomMap(map: MapDef): void {
   }
 }
 
+function normalizeMapOrderKey(value: string): string {
+  return value.trim().toLowerCase().replace(/\.pms$/i, '').replace(/[^a-z0-9]/g, '_');
+}
+
 export function reorderMapsByList(names: string[]): void {
   if (names.length === 0 || MAPS.length <= 1) return;
   const order = new Map<string, number>();
-  names.forEach((n, idx) => order.set(n.trim().toLowerCase(), idx));
-  MAPS.sort((a, b) => {
-    const ai = order.get(a.name.toLowerCase()) ?? order.get(a.id.replace(/^pms_/, '').toLowerCase()) ?? 99999;
-    const bi = order.get(b.name.toLowerCase()) ?? order.get(b.id.replace(/^pms_/, '').toLowerCase()) ?? 99999;
-    return ai - bi;
+  names.forEach((n, idx) => {
+    const raw = n.trim().toLowerCase().replace(/\.pms$/i, '');
+    if (!raw) return;
+    if (!order.has(raw)) order.set(raw, idx);
+    const norm = normalizeMapOrderKey(raw);
+    if (norm && !order.has(norm)) order.set(norm, idx);
   });
+  const getRank = (m: MapDef): number => {
+    const nameKey = m.name.toLowerCase();
+    const idStem = m.id.replace(/^pms_/, '').replace(/_pms$/i, '').toLowerCase();
+    return (
+      order.get(nameKey) ??
+      order.get(normalizeMapOrderKey(nameKey)) ??
+      order.get(idStem) ??
+      order.get(normalizeMapOrderKey(idStem)) ??
+      99999
+    );
+  };
+  MAPS.sort((a, b) => getRank(a) - getRank(b));
 }
 
 export function clearCustomMaps(): void {

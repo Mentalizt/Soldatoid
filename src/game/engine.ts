@@ -227,6 +227,7 @@ export class SoldatEngine {
   public weatherDrops: { x: number; y: number; speed: number; len: number; drift: number }[] = [];
 
   public camera = { x: 1200, y: 550, zoom: 1.05, actualZoom: 0 };
+  public prevCamera = { x: 1200, y: 550, zoom: 1.05, actualZoom: 0 };
   public viewport = { width: 1280, height: 720 };
   public cursorText = '';
   public cursorFriendly = false;
@@ -257,12 +258,17 @@ export class SoldatEngine {
   private hudThrottle = 0;
   private healthCooldowns = new Map<number, number>();
   private svBonusFrequency = 0;
+  public bulletTimeTimer = 0;
+  private bulletTimeSubTick = 0;
 
   constructor(config: GameConfig, onHudUpdate: (snap: HudSnapshot) => void) {
     this.config = { ...config };
     this.map = getMapById(config.mapId);
     this.onHudUpdate = onHudUpdate;
     sound.setEnabled(config.soundEnabled);
+    sound.setVolume((config.soundVolume ?? 100) / 100);
+    this.svSniperLine = Boolean(config.sniperLine);
+    this.uiSniperLine = Boolean(config.sniperLine);
     this.setupDemoMatch();
   }
 
@@ -270,6 +276,13 @@ export class SoldatEngine {
     this.config = { ...this.config, ...partial };
     if (partial.soundEnabled !== undefined) {
       sound.setEnabled(partial.soundEnabled);
+    }
+    if (partial.soundVolume !== undefined) {
+      sound.setVolume(partial.soundVolume / 100);
+    }
+    if (partial.sniperLine !== undefined) {
+      this.svSniperLine = partial.sniperLine;
+      this.uiSniperLine = partial.sniperLine;
     }
     if (partial.mapId !== undefined && this.phase === 'menu') {
       this.map = getMapById(partial.mapId);
@@ -288,6 +301,7 @@ export class SoldatEngine {
       this.myPlayerId = -1;
       this.camera.x = this.map.width / 2;
       this.camera.y = this.map.height / 2;
+      this.prevCamera = { ...this.camera };
       this.emitHud();
       return;
     }
@@ -310,6 +324,7 @@ export class SoldatEngine {
     this.myPlayerId = -1;
     this.camera.x = this.map.width / 2;
     this.camera.y = this.map.height * 0.52;
+    this.prevCamera = { ...this.camera };
     this.emitHud();
   }
 
@@ -323,6 +338,7 @@ export class SoldatEngine {
     }
     sound.unlock();
     sound.setEnabled(this.config.soundEnabled);
+    sound.setVolume((this.config.soundVolume ?? 100) / 100);
 
     this.map = getMapById(this.config.mapId);
     this.config.mapId = this.map.id;
@@ -364,7 +380,10 @@ export class SoldatEngine {
         shirt: this.config.shirtColor,
         pants: this.config.pantsColor,
         hair: this.config.hairColor,
+        skinColor: this.config.skinColor,
         head: this.config.headStyle,
+        hairStyle: this.config.hairStyle ?? 0,
+        chainStyle: this.config.chainStyle ?? 0,
         accuracy: 0,
       }
     );
@@ -399,6 +418,7 @@ export class SoldatEngine {
 
     this.camera.x = me.x;
     this.camera.y = me.y - 30;
+    this.prevCamera = { ...this.camera };
     this.emitHud();
   }
 
@@ -461,12 +481,29 @@ export class SoldatEngine {
     this.survivalResetTimer = 0;
     this.timeLeftTicks = this.config.timeLimitSec * TICK_RATE;
     this.ticks = 0;
-    this.htfTimer = HTF_SEC_POINT;
-    this.infDefenseTimer = HTF_SEC_POINT;
+    const htfInterval =
+      this.config.htfPointsTimeSec !== undefined
+        ? Math.max(1, this.config.htfPointsTimeSec) * TICK_RATE
+        : HTF_SEC_POINT;
+    const infBaseInterval =
+      this.config.infBlueLimitSec !== undefined
+        ? Math.max(1, this.config.infBlueLimitSec) * TICK_RATE
+        : HTF_SEC_POINT;
+    this.htfTimer = htfInterval;
+    this.infDefenseTimer = infBaseInterval;
+    this.bulletTimeTimer = 0;
+    this.bulletTimeSubTick = 0;
     this.healthCooldowns.clear();
     this.grenadeEffectTimer = 0;
     sound.setGrenadeEffectTimer(0);
-    this.svBonusFrequency = this.config.bonusesEnabled ? 3 : 0;
+    this.svBonusFrequency =
+      this.config.bonusFrequency !== undefined
+        ? Math.max(0, Math.min(5, this.config.bonusFrequency))
+        : this.config.bonusesEnabled
+          ? 3
+          : 0;
+    this.svSniperLine = Boolean(this.config.sniperLine);
+    this.uiSniperLine = Boolean(this.config.sniperLine);
 
     // Stationary M2 Heavy Machine Guns (OBJECT_STATIONARY_GUN = 27; Cvar.pas:948 sv_stationaryguns defaults to False)
     this.stationaryGuns = this.config.stationaryGunsEnabled
@@ -814,8 +851,8 @@ export class SoldatEngine {
       activeSlot: 'primary',
       selectedPrimaryId: primaryId,
       selectedSecondaryId: secondaryId,
-      grenades: Math.floor(DEFAULT_MAX_GRENADES / 2),
-      maxGrenades: DEFAULT_MAX_GRENADES,
+      grenades: Math.floor((this.config.maxGrenades ?? DEFAULT_MAX_GRENADES) / 2),
+      maxGrenades: this.config.maxGrenades ?? DEFAULT_MAX_GRENADES,
       hasClusters: false,
       grenadeCanThrow: true,
       canAutoReloadSpas: true,
@@ -910,8 +947,10 @@ export class SoldatEngine {
     const loadedBots = getLoadedBots();
     if (loadedBots.length === 0) return null;
     const info = loadedBots[rosterIdx % loadedBots.length];
+    const diffScale = (this.config.botDifficulty ?? BOTS_DIFFICULTY) / BOTS_DIFFICULTY;
+    const botLook = diffScale === 1 ? info : { ...info, accuracy: Math.trunc(info.accuracy * diffScale) };
     const id = this.nextId++;
-    const p = this.createPlayer(id, info.name, true, team, info.favPrimary, info.favSecondary, info);
+    const p = this.createPlayer(id, info.name, true, team, info.favPrimary, info.favSecondary, botLook);
     if (info.jetColor) p.jetColor = info.jetColor;
     this.players.push(p);
     this.placeAtSpawn(p);
@@ -934,6 +973,8 @@ export class SoldatEngine {
 
     p.x = bestSpawn.x;
     p.y = bestSpawn.y;
+    p.prevX = bestSpawn.x;
+    p.prevY = bestSpawn.y;
     p.oldX = bestSpawn.x;
     p.oldY = bestSpawn.y;
     p.vx = 0;
@@ -981,7 +1022,7 @@ export class SoldatEngine {
     p.crouchTicks = 0;
     p.proneTicks = 0;
     p.helmetOn = p.headStyle !== 'none';
-    p.grenades = Math.floor(DEFAULT_MAX_GRENADES / 2); // Sprites.pas:389,3580: sv_maxgrenades div 2
+    p.grenades = Math.floor(p.maxGrenades / 2); // Sprites.pas:389,3580: sv_maxgrenades div 2
     p.hasClusters = false;
     p.grenadeCanThrow = true;
     p.canAutoReloadSpas = true;
@@ -1046,6 +1087,8 @@ export class SoldatEngine {
         drag: 0.92,
         kind: 'smoke',
         sparkKind: 'spawnspark',
+        sparkStyle: 61,
+        scale: 0.5,
         rot: Math.random() * Math.PI * 2,
       });
     }
@@ -1068,7 +1111,17 @@ export class SoldatEngine {
       return;
     }
 
+    if (this.bulletTimeTimer > 0) {
+      this.bulletTimeTimer--;
+      this.bulletTimeSubTick++;
+      if (this.bulletTimeSubTick % 3 !== 0) {
+        this.updateWeather();
+        return;
+      }
+    }
+
     this.ticks++;
+    this.prevCamera = { ...this.camera };
 
     if (this.grenadeEffectTimer > 0) {
       this.grenadeEffectTimer = Math.max(0, this.grenadeEffectTimer - 1);
@@ -1221,6 +1274,8 @@ export class SoldatEngine {
     this.updateStationaryGuns();
 
     for (const { p, baseCtrl, ctrl, bothSides } of tickControls) {
+      p.prevX = p.x;
+      p.prevY = p.y;
       this.updatePlayerMovement(p, ctrl, bothSides, baseCtrl);
       this.updatePlayerCombat(p, ctrl, baseCtrl);
     }
@@ -1315,9 +1370,13 @@ export class SoldatEngine {
     const worldX = this.camera.x + (screenX - this.viewport.width / 2) / this.camera.zoom;
     const worldY = this.camera.y + (screenY - this.viewport.height / 2) / this.camera.zoom;
     const shoulderY = p.y - (p.prone ? 10 : p.crouching ? 20 : 25);
-    const origin = p.skeleton?.pos[15] ?? { x: p.x, y: shoulderY };
-    p.aimAngle = Math.atan2(worldY - origin.y, worldX - origin.x);
-    p.aimDist = dist(origin.x, origin.y, worldX, worldY);
+    const sh = p.skeleton?.pos[16] ?? { x: p.x, y: shoulderY };
+    const closeToShoulder = dist(sh.x, sh.y, worldX, worldY) < 12;
+    const origin = closeToShoulder ? sh : (p.skeleton?.pos[15] ?? sh);
+    const dx = worldX - origin.x;
+    const dy = worldY - origin.y;
+    p.aimAngle = Math.hypot(dx, dy) < 1e-4 ? (p.facing === 1 ? 0 : Math.PI) : Math.atan2(dy, dx);
+    p.aimDist = Math.hypot(dx, dy);
     p.facing = worldX >= p.x ? 1 : -1;
   }
 
@@ -1656,8 +1715,13 @@ export class SoldatEngine {
       physState.positionMode
     );
     if (worldCursor && p.skeleton.pos[15]) {
-      p.aimAngle = Math.atan2(worldCursor.y - p.skeleton.pos[15].y, worldCursor.x - p.skeleton.pos[15].x);
-      p.aimDist = dist(p.skeleton.pos[15].x, p.skeleton.pos[15].y, worldCursor.x, worldCursor.y);
+      const sh = p.skeleton.pos[16];
+      const closeToShoulder = sh && dist(sh.x, sh.y, worldCursor.x, worldCursor.y) < 12;
+      const origin = closeToShoulder ? sh : p.skeleton.pos[15];
+      const dx = worldCursor.x - origin.x;
+      const dy = worldCursor.y - origin.y;
+      p.aimAngle = Math.hypot(dx, dy) < 1e-4 ? (p.facing === 1 ? 0 : Math.PI) : Math.atan2(dy, dx);
+      p.aimDist = Math.hypot(dx, dy);
     }
 
     // Exact Sprites.pas:1312-1320: winter breath vapor in snow weather
@@ -1830,8 +1894,9 @@ export class SoldatEngine {
       p.burstCount = 0;
     }
 
-    // Control.pas:560-573 FireMode = 2 (Single shot): prevent holding button from autofiring
-    if (preDef.fireMode === 'semi' && !p.isBot && ctrl.fire) {
+    // Control.pas:560-573 FireMode = 2 (Single shot): prevent holding button from autofiring on desktop; joystick fire auto-fires continuously
+    const isJoystickFire = this.touchMode || Boolean(ctrl.twinAimActive);
+    if (preDef.fireMode === 'semi' && !p.isBot && ctrl.fire && !isJoystickFire) {
       if (((p.burstCount ?? 0) > 0 || ctrl.reload) && preSlot.fireTimer < 2) {
         preSlot.fireTimer++;
       }
@@ -2187,7 +2252,7 @@ export class SoldatEngine {
     if (curSlot.fireTimer > 0 && (curSlot.ammo > 0 || curEff === 'spas12')) {
       curSlot.fireTimer--;
     }
-    if (!ctrl.fire) {
+    if (!ctrl.fire || this.touchMode || Boolean(ctrl.twinAimActive)) {
       p.canAutoReloadSpas = true;
     }
 
@@ -2837,6 +2902,28 @@ export class SoldatEngine {
       });
     }
 
+    // Exact Sprites.pas:4571-4576: muzzle smoke spark (Style 35 lilsmoke, Life 10)
+    if (!isMeleeShot && def.bulletStyle !== 'flame' && def.bulletStyle !== 'arrow' && def.bulletStyle !== 'flamearrow') {
+      const smokeOrigin = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: shoulderY + Math.sin(p.aimAngle) * 8 };
+      const sx = smokeOrigin.x + 2 - p.facing * 0.015 * baseVx + baseVx * 0.5;
+      const sy = smokeOrigin.y - 2 - p.facing * 0.015 * baseVy + baseVy * 0.5;
+      this.particles.push({
+        x: sx,
+        y: sy,
+        vx: baseVx * 0.1,
+        vy: baseVy * 0.1,
+        size: 3.2,
+        color: '#e6e8e6',
+        alpha: (10 * 13) / 255,
+        life: 0,
+        maxLife: 10,
+        gravity: 0,
+        drag: 0.99,
+        kind: 'smoke',
+        sparkKind: 'lilsmoke',
+      });
+    }
+
     if (def.id === 'law') {
       for (let i = 0; i < 12; i++) {
         this.particles.push({
@@ -2846,18 +2933,20 @@ export class SoldatEngine {
           vy: -Math.sin(p.aimAngle) * (2 + Math.random() * 3) + (Math.random() - 0.5) * 1.5,
           size: 7 + Math.random() * 6,
           color: '#c8cac8',
-          alpha: 0.7,
           life: 0,
           maxLife: 28 + Math.random() * 20,
           gravity: -0.02,
           drag: 0.92,
           kind: 'smoke',
+          sparkKind: 'minismoke',
+          scale: 0.45 + Math.random() * 0.25,
+          alpha: 0.55,
         });
       }
     }
 
     // Exact Sprites.pas:4603-4623 & Cvar.pas:862 (cl_screenshake defaults to False): local player only, no chainsaw
-    if (!p.isBot && def.id !== 'chainsaw') {
+    if (!p.isBot && def.id !== 'chainsaw' && (this.config.screenShake ?? false)) {
       if (def.id === 'm249' || def.id === 'spas12' || def.id === 'barrett' || def.id === 'minigun') {
         this.camera.x += -3 + Math.floor(Math.random() * 7);
         this.camera.y += -3 + Math.floor(Math.random() * 7);
@@ -3057,6 +3146,9 @@ export class SoldatEngine {
       if (detonatedIds.has(b.id)) continue;
       b.px = b.x;
       b.py = b.y;
+      b.pvx = b.vx;
+      b.pvy = b.vy;
+      b.prevTimeout = b.timeout;
 
       if (b.stuck) {
         // Bullets.pas:652, 1276-1278: stuck arrow still decrements timeout and resumes gravity when timeout < 20
@@ -3105,12 +3197,14 @@ export class SoldatEngine {
           vy: (Math.random() - 0.5) * 0.5,
           size: b.style === 'law' ? 6 : 4,
           color: b.style === 'law' ? '#e0ddd5' : '#bcbcb8',
-          alpha: 0.65,
+          alpha: b.style === 'law' ? 0.5 : 0.38,
           life: 0,
           maxLife: b.style === 'law' ? 22 : 16,
           gravity: -0.02,
           drag: 0.94,
           kind: 'smoke',
+          sparkKind: 'minismoke',
+          scale: b.style === 'law' ? 0.5 : 0.35,
         });
       }
       if (b.style === 'flamearrow' && Math.random() < 0.8) {
@@ -3127,6 +3221,7 @@ export class SoldatEngine {
           gravity: -0.04,
           drag: 0.92,
           kind: 'fire',
+          scale: 0.45,
         });
       }
 
@@ -4107,9 +4202,22 @@ export class SoldatEngine {
       this.camera.y += -wobble + Math.floor(Math.random() * (2 * wobble));
     }
 
+    // Exact Sparks.pas:240-265, 326 & Bullets.pas:2283, 2301, 2348, 2359 explosion styles & scales
+    const flashStyle =
+      explKind === 'm79'
+        ? 12
+        : explKind === 'cluster'
+          ? 28
+          : explKind === 'm2'
+            ? 29
+            : 17;
+    const flashScale = flashStyle === 12 ? 0.75 : flashStyle === 28 || flashStyle === 29 ? 0.5 : 1;
+    const flashLife = flashStyle === 29 ? 55 : 48; // EXPLOSION_ANIMS * 3 = 48
     this.particles.push({
-      x, y, vx: 0, vy: 0, size: radius * 0.65, color: '#fff3cc', alpha: 1,
-      life: 0, maxLife: 8, gravity: 0, drag: 1, kind: 'flash',
+      x, y, vx: 0, vy: 0, size: 35.5 * flashScale, color: '#fff3cc', alpha: 1,
+      life: 0, maxLife: flashLife, gravity: 0, drag: 1, kind: 'flash',
+      sparkStyle: flashStyle,
+      scale: flashScale,
     });
 
     const odlamekKinds = ['odlamek1', 'odlamek2', 'odlamek3', 'odlamek4'] as const;
@@ -4122,7 +4230,7 @@ export class SoldatEngine {
         y: y + Math.sin(a) * 6,
         vx: Math.cos(a) * spd,
         vy: Math.sin(a) * spd - 1.2,
-        size: 8 + Math.random() * 14,
+        size: isSmoke ? 4 + Math.random() * 4 : 3 + Math.random() * 3,
         color: i % 3 === 0 ? '#ffe066' : i % 3 === 1 ? '#ff6f1a' : '#2f2c28',
         alpha: isSmoke ? 0.72 : 0.95,
         life: 0,
@@ -4440,6 +4548,7 @@ export class SoldatEngine {
     }
 
     if (
+      this.config.botsChat !== false &&
       victim.isBot &&
       victim.health < HURT_HEALTH &&
       (victim.bot.chatFreq ?? 0) > 0 &&
@@ -4464,7 +4573,9 @@ export class SoldatEngine {
     victim.alive = false;
     victim.deadTime = 0;
     victim.deaths++;
-    victim.respawnTimer = this.config.survival ? SURVIVAL_RESPAWNTIME : DEFAULT_RESPAWN_TIME;
+    victim.respawnTimer = this.config.survival
+      ? SURVIVAL_RESPAWNTIME
+      : (this.config.respawnTimeSec !== undefined ? Math.max(0, this.config.respawnTimeSec) * TICK_RATE : DEFAULT_RESPAWN_TIME);
 
     if (victim.mountedGunId !== null) {
       const gun = this.stationaryGuns.find((g) => g.id === victim.mountedGunId);
@@ -4744,7 +4855,23 @@ export class SoldatEngine {
           } else if (attacker.multikillCount > 17) {
             this.showBigMessage(MULTIKILL_MESSAGES[9], undefined, KILL_MESSAGE_COLOR, KILLMESSAGEWAIT);
           }
-          // Cvar.pas:1043: sv_bullettime defaults to False (no automatic slow-mo trigger)
+          // Exact Cvar.pas:1043: sv_bullettime triggers slow-mo when all alive players are on screen
+          if (this.config.bulletTime && this.phase === 'playing') {
+            const { gameWidthHalf, gameHeightHalf } = this.getViewportMetrics();
+            const alivePlayers = this.players.filter((pl) => pl.alive);
+            if (
+              alivePlayers.length > 0 &&
+              this.players.length >= 2 &&
+              alivePlayers.every(
+                (pl) =>
+                  Math.abs(pl.x - this.camera.x) <= gameWidthHalf &&
+                  Math.abs(pl.y - this.camera.y) <= gameHeightHalf
+              )
+            ) {
+              this.bulletTimeTimer = 90;
+              this.bulletTimeSubTick = 0;
+            }
+          }
         }
       } else if (this.config.mode === 'rambo' && this.players.some((pl) => pl.holdingBow)) {
         if (attacker.kills > 0) attacker.kills--;
@@ -4752,6 +4879,7 @@ export class SoldatEngine {
     }
 
     if (
+      this.config.botsChat !== false &&
       victim.isBot &&
       (victim.bot.chatFreq ?? 0) > 0 &&
       victim.bot.chatDead &&
@@ -4760,6 +4888,7 @@ export class SoldatEngine {
       this.pushChat(victim.name, victim.team, victim.bot.chatDead, false);
     }
     if (
+      this.config.botsChat !== false &&
       !isSuicide &&
       attacker?.isBot &&
       (attacker.bot.chatFreq ?? 0) > 0 &&
@@ -5017,12 +5146,17 @@ export class SoldatEngine {
         const p = closestPlayer;
         let consumed = false;
         switch (item.kind) {
-          case 'medkit':
-            // Exact Things.pas:1712-1713, 2006-2018 & Cvar.pas:986: sv_healthcooldown (120 ticks)
+          case 'medkit': {
+            // Exact Things.pas:1712-1713, 2006-2018 & Cvar.pas:986: sv_healthcooldown (120 ticks default)
             p.health = p.maxHealth;
-            this.healthCooldowns.set(p.id, DEFAULT_HEALTH_COOLDOWN);
+            const hcTicks =
+              this.config.healthCooldownSec !== undefined
+                ? Math.max(0, this.config.healthCooldownSec) * TICK_RATE
+                : DEFAULT_HEALTH_COOLDOWN;
+            this.healthCooldowns.set(p.id, hcTicks);
             consumed = true;
             break;
+          }
           case 'grenades':
             // Exact Things.pas:2026-2034
             p.hasClusters = false;
@@ -5157,24 +5291,44 @@ export class SoldatEngine {
       });
     };
 
-    if (this.ticks % bonusFreq === 0 && Math.floor(Math.random() * BERSERKERBONUS_RANDOM) === 0) {
+    if (
+      this.config.bonusBerserker !== false &&
+      this.ticks % bonusFreq === 0 &&
+      Math.floor(Math.random() * BERSERKERBONUS_RANDOM) === 0
+    ) {
       spawnBonusKit('berserker');
     }
-    if (this.ticks % 444 === 0 && Math.floor(Math.random() * FLAMERBONUS_RANDOM) === 0) {
+    if (
+      this.config.bonusFlamegod !== false &&
+      this.ticks % 444 === 0 &&
+      Math.floor(Math.random() * FLAMERBONUS_RANDOM) === 0
+    ) {
       spawnBonusKit('flamegod');
     }
-    if (this.ticks % bonusFreq === 0 && Math.floor(Math.random() * PREDATORBONUS_RANDOM) === 0) {
+    if (
+      this.config.bonusPredator !== false &&
+      this.ticks % bonusFreq === 0 &&
+      Math.floor(Math.random() * PREDATORBONUS_RANDOM) === 0
+    ) {
       spawnBonusKit('predator');
     }
     const halfFreq = Math.trunc(bonusFreq / 2);
-    if (this.ticks % halfFreq === 0 && Math.floor(Math.random() * VESTBONUS_RANDOM) === 0) {
+    if (
+      this.config.bonusVest !== false &&
+      this.ticks % halfFreq === 0 &&
+      Math.floor(Math.random() * VESTBONUS_RANDOM) === 0
+    ) {
       spawnBonusKit('vest');
     }
     const clusterRand =
       this.config.mode === 'ctf' || this.config.mode === 'inf' || this.config.mode === 'htf'
         ? Math.round(CLUSTERBONUS_RANDOM * 0.75)
         : CLUSTERBONUS_RANDOM;
-    if (this.ticks % halfFreq === 0 && Math.floor(Math.random() * clusterRand) === 0) {
+    if (
+      this.config.bonusCluster !== false &&
+      this.ticks % halfFreq === 0 &&
+      Math.floor(Math.random() * clusterRand) === 0
+    ) {
       spawnBonusKit('clusters');
     }
   }
@@ -5392,10 +5546,19 @@ export class SoldatEngine {
     const bravoCount = this.players.filter((pl) => pl.team === 2).length;
     const bothTeamsPresent = alphaCount > 0 && bravoCount > 0;
 
+    const htfBaseInterval =
+      this.config.htfPointsTimeSec !== undefined
+        ? Math.max(1, this.config.htfPointsTimeSec) * TICK_RATE
+        : HTF_SEC_POINT;
+    const infBaseInterval =
+      this.config.infBlueLimitSec !== undefined
+        ? Math.max(1, this.config.infBlueLimitSec) * TICK_RATE
+        : HTF_SEC_POINT;
+
     // Exact ServerLoop.pas:596-606 Infiltration (INF): Bravo scores +1 every sv_inf_bluelimit*60 + 2*60*(Bravo-Alpha if Alpha < Bravo)
     if (mode === 'inf' && this.phase === 'playing') {
       const infInterval =
-        HTF_SEC_POINT + (alphaCount < bravoCount ? 2 * TICK_RATE * (bravoCount - alphaCount) : 0);
+        infBaseInterval + (alphaCount < bravoCount ? 2 * TICK_RATE * (bravoCount - alphaCount) : 0);
       const bravoFlag = this.flags.find((f) => f.team === 2);
       if (bothTeamsPresent && bravoFlag && bravoFlag.atHome && bravoFlag.carrierId === null) {
         this.infDefenseTimer--;
@@ -5410,8 +5573,8 @@ export class SoldatEngine {
     }
 
     // Exact ServerLoop.pas:619-620: reset HTF interval when teams are equal
-    if (mode === 'htf' && alphaCount === bravoCount && this.htfTimer > HTF_SEC_POINT) {
-      this.htfTimer = HTF_SEC_POINT;
+    if (mode === 'htf' && alphaCount === bravoCount && this.htfTimer > htfBaseInterval) {
+      this.htfTimer = htfBaseInterval;
     }
 
     for (const flag of this.flags) {
@@ -5458,12 +5621,12 @@ export class SoldatEngine {
             if (this.htfTimer <= 0) {
               if (carrier.team === 1) {
                 this.alphaScore++;
-                this.htfTimer = Math.max(HTF_SEC_POINT, HTF_SEC_POINT + 2 * TICK_RATE * (alphaCount - bravoCount));
+                this.htfTimer = Math.max(htfBaseInterval, htfBaseInterval + 2 * TICK_RATE * (alphaCount - bravoCount));
               } else if (carrier.team === 2) {
                 this.bravoScore++;
-                this.htfTimer = Math.max(HTF_SEC_POINT, HTF_SEC_POINT + 2 * TICK_RATE * (bravoCount - alphaCount));
+                this.htfTimer = Math.max(htfBaseInterval, htfBaseInterval + 2 * TICK_RATE * (bravoCount - alphaCount));
               } else {
-                this.htfTimer = HTF_SEC_POINT;
+                this.htfTimer = htfBaseInterval;
               }
               if (this.phase === 'playing') this.checkWinCondition();
             }
@@ -5489,7 +5652,8 @@ export class SoldatEngine {
               if (mode === 'inf') {
                 // Exact Things.pas:882-886 + Cvar.pas:932: sv_inf_redaward (30) minus 5 per extra Alpha player
                 const penalty = alphaCount > bravoCount ? 5 * (alphaCount - bravoCount) : 0;
-                this.alphaScore = Math.max(0, this.alphaScore + INF_REDAWARD - penalty);
+                const redAward = this.config.infRedAward ?? INF_REDAWARD;
+                this.alphaScore = Math.max(0, this.alphaScore + redAward - penalty);
               } else {
                 if (carrier.team === 1) this.alphaScore += 1;
                 else if (carrier.team === 2) this.bravoScore += 1;
@@ -5512,6 +5676,7 @@ export class SoldatEngine {
                 CAPTURECTFMESSAGEWAIT
               );
               if (
+                this.config.botsChat !== false &&
                 carrier.isBot &&
                 (carrier.bot.chatFreq ?? 0) > 0 &&
                 carrier.bot.chatWinning &&
@@ -6034,10 +6199,11 @@ export class SoldatEngine {
     const { vw, vh, gameWidth, gameWidthHalf, gameHeightHalf, baseScale } = this.getViewportMetrics();
     const me = this.getMyPlayer();
 
-    // UpdateFrame.pas:351 EaseZoom toward r_zoom (0.0)
-    const diff = 0 - this.camera.actualZoom;
+    // UpdateFrame.pas:351 EaseZoom toward r_zoom (default 0.0)
+    const targetZoom = Math.max(-0.25, Math.min(0.25, this.config.cameraZoom ?? 0));
+    const diff = targetZoom - this.camera.actualZoom;
     const nextZoom = this.camera.actualZoom + diff / 4;
-    const actualZoom = Math.abs(nextZoom) < 0.01 ? 0 : nextZoom;
+    const actualZoom = Math.abs(nextZoom - targetZoom) < 0.01 ? targetZoom : nextZoom;
     const zoom = baseScale / Math.exp(actualZoom);
 
     let x = this.camera.x;
@@ -6045,15 +6211,15 @@ export class SoldatEngine {
 
     if (me) {
       if (me.alive) {
-        if (this.touchMode) {
+        if (this.touchMode && !input.twinAimActive) {
           x = this.camera.x + (me.x - this.camera.x) * CAMSPEED;
           y = this.camera.y + (me.y - this.camera.y) * CAMSPEED;
         } else {
           const mx = input.twinAimActive
-            ? gameWidthHalf + (input.twinAimX ?? 0) * 160
+            ? gameWidthHalf + (input.twinAimX ?? 0) * gameWidthHalf
             : gameWidthHalf + (input.mouseX - vw / 2) / baseScale;
           const my = input.twinAimActive
-            ? gameHeightHalf + (input.twinAimY ?? 0) * 120
+            ? gameHeightHalf + (input.twinAimY ?? 0) * gameHeightHalf
             : gameHeightHalf + (input.mouseY - vh / 2) / baseScale;
           const aimCoef = me.aimDistCoef ?? DEFAULTAIMDIST;
           const zoomFactor = Math.exp(actualZoom);
@@ -6235,8 +6401,9 @@ export class SoldatEngine {
       else if (tx0 < mx) out.left = true;
     }
 
+    const botsDifficulty = this.config.botDifficulty ?? BOTS_DIFFICULTY;
     // Hide behind collider (AI.pas:271-289)
-    if (BOTS_DIFFICULTY < 101 && (bot.colliderDistance ?? 255) < 255) {
+    if (botsDifficulty < 101 && (bot.colliderDistance ?? 255) < 255) {
       out.down = true;
       if ((b.camper ?? 0) > 0) {
         out.left = false;
@@ -6252,7 +6419,7 @@ export class SoldatEngine {
 
     // If target behind collider and bot doesn't escape (AI.pas:305-314)
     if (
-      BOTS_DIFFICULTY < 201 &&
+      botsDifficulty < 201 &&
       (target.colliderDistance ?? 255) < 255 &&
       (bot.colliderDistance ?? 255) > 254 &&
       (b.camper ?? 0) > 0
@@ -6317,9 +6484,9 @@ export class SoldatEngine {
       let gr = b.grenadeFreq;
       if (slot.ammo === 0 || slot.fireTimer > 125) gr = Math.trunc(gr / 2);
       if (bWp && (bWp.action ?? 0) !== 0) gr = Math.trunc(gr / 2);
-      if (BOTS_DIFFICULTY < 100) gr = Math.trunc(gr / 2);
+      if (botsDifficulty < 100) gr = Math.trunc(gr / 2);
       if (
-        BOTS_DIFFICULTY < 201 &&
+        botsDifficulty < 201 &&
         gr > 0 &&
         Math.floor(Math.random() * gr) === 0 &&
         distToTargetX < DIST_FAR &&
@@ -6347,7 +6514,7 @@ export class SoldatEngine {
         ? rawTargetY - (0.5 * distToTargetX) / 30 + accErr
         : rawTargetY - (arc * distToTargetX) / spd + accErr;
 
-    if (BOTS_DIFFICULTY < 60 && (targetEffId === 'barrett' || targetEffId === 'ruger')) {
+    if (botsDifficulty < 60 && (targetEffId === 'barrett' || targetEffId === 'ruger')) {
       const targetDef = getWeaponDef(targetEffId, this.config.realistic);
       const steps = Math.round((Math.hypot(mx - aimX, my - aimY) / Math.max(1, targetDef.speed)) * 1.0);
       aimX += target.vx * steps;
@@ -6672,14 +6839,15 @@ export class SoldatEngine {
 
           const slot = this.getActiveSlot(bot);
           const effId: WeaponId = slot.id === 'knife' && !bot.hasKnife ? 'noweapon' : slot.id;
+          const botsDifficulty = this.config.botDifficulty ?? BOTS_DIFFICULTY;
           if (
-            BOTS_DIFFICULTY < 201 &&
+            botsDifficulty < 201 &&
             (effId === 'colt' || effId === 'noweapon' || effId === 'knife' || effId === 'chainsaw' || effId === 'law') &&
             bot.secondary.id !== 'noweapon'
           ) {
             out.switchWeapon = true;
           }
-          if (BOTS_DIFFICULTY < 201 && slot.ammo < 4 && slot.maxAmmo > 3) {
+          if (botsDifficulty < 201 && slot.ammo < 4 && slot.maxAmmo > 3) {
             out.reload = true;
           }
           if (
@@ -6715,7 +6883,7 @@ export class SoldatEngine {
 
       b.waypointTime = 0;
 
-      if ((b.chatFreq ?? 0) > 0) {
+      if (this.config.botsChat !== false && (b.chatFreq ?? 0) > 0) {
         if (b.chatSeeEnemy && Math.floor(Math.random() * (115 * b.chatFreq!)) === 0) {
           this.pushChat(bot.name, bot.team, b.chatSeeEnemy, false);
         }
@@ -6767,6 +6935,7 @@ export class SoldatEngine {
             const holder = flag.carrierId !== null ? this.players.find((pl) => pl.id === flag.carrierId) : undefined;
             this.goToThing(bot, flag.x, flag.y, holder, out, flag.skeleton);
             if (
+              this.config.botsChat !== false &&
               (flag.team === 1 || flag.team === 2) &&
               (b.chatFreq ?? 0) > 0 &&
               Math.floor(Math.random() * (400 * b.chatFreq!)) === 0
@@ -6847,7 +7016,7 @@ export class SoldatEngine {
     }
 
     // Run away from active frag grenade (AI.pas:1035-1051)
-    if (BOTS_DIFFICULTY < 201) {
+    if ((this.config.botDifficulty ?? BOTS_DIFFICULTY) < 201) {
       for (const bul of this.bullets) {
         if (
           bul.style === 'fragnade' &&
@@ -6919,7 +7088,12 @@ export class SoldatEngine {
       if (op > 1500) b.onePlaceCount = 0;
     }
 
-    if ((b.chatFreq ?? 0) > 0 && b.chatWinning && Math.floor(Math.random() * (b.chatFreq! * 150)) === 0) {
+    if (
+      this.config.botsChat !== false &&
+      (b.chatFreq ?? 0) > 0 &&
+      b.chatWinning &&
+      Math.floor(Math.random() * (b.chatFreq! * 150)) === 0
+    ) {
       const top = [...this.players].sort((a, c) => c.kills - a.kills || a.deaths - c.deaths)[0];
       if (top?.id === bot.id) {
         this.pushChat(bot.name, bot.team, b.chatWinning, false);
@@ -7488,6 +7662,7 @@ export class SoldatEngine {
         const val = parseInt(arg, 10);
         if (val >= 0 && val <= 5) {
           this.svBonusFrequency = val;
+          this.config.bonusFrequency = val;
           this.config.bonusesEnabled = val > 0;
         }
         break;

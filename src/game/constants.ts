@@ -113,6 +113,7 @@ export const BULLETALPHA = 110;
 export const DEFAULT_IDLETIME = 60 * 8;
 export const LONGER_IDLETIME = 60 * 30;
 export const BULLETTRAIL = 13;
+export const BULLETLENGTH = 21;
 export const M79TRAIL = 6;
 export const FLAG_TIMEOUT = 1500; // SECOND * 25
 export const FLAG_RADIUS = 19; // Things.pas:203
@@ -228,6 +229,7 @@ export const DEFAULT_CONFIG = {
   survival: false,
   friendlyFire: false,
   bonusesEnabled: false,
+  bonusFrequency: 0,
   stationaryGunsEnabled: false,
   scoreLimit: 10,
   timeLimitSec: 600,
@@ -240,6 +242,31 @@ export const DEFAULT_CONFIG = {
   jetColor: '#00008b',
   headStyle: 'none' as const,
   soundEnabled: true,
+  soundVolume: 100,
   showMinimap: true,
+  minimapAlpha: 72,
+  minimapScale: 100,
   showNames: true,
+  showKillFeed: true,
+  showPlayerIndicator: true,
+  cameraZoom: 0,
+  botDifficulty: BOTS_DIFFICULTY,
+  botsChat: true,
+  respawnTimeSec: 3,
+  maxGrenades: DEFAULT_MAX_GRENADES,
+  healthCooldownSec: 2,
+  infRedAward: INF_REDAWARD,
+  infBlueLimitSec: 5,
+  htfPointsTimeSec: 5,
+  bonusBerserker: true,
+  bonusPredator: true,
+  bonusFlamegod: true,
+  bonusVest: true,
+  bonusCluster: true,
+  bulletTime: false,
+  skinColor: DEFAULT_SKINCOLOR,
+  hairStyle: 0,
+  chainStyle: 0,
+  sniperLine: false,
+  screenShake: false,
 };

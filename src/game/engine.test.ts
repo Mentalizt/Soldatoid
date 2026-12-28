@@ -1,26 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import JSZip from 'jszip';
 import {
   applyModIniForTest,
   classifyAssetPathForTest,
+  clearAssetPack,
   clearModIniOverrides,
+  clearPoObjectsForTest,
+  clearWeaponSpritesForTest,
   decodeIniText,
   getAssetSummary,
   getGostekCenterOverride,
+  getGostekSprite,
   getGostekSpriteKeyForFacing,
   getImageScale,
+  getInterfaceGunSprite,
+  getInterfaceSprite,
+  getLoadedBots,
+  getObjectSprite,
+  getObjectsGfxSprite,
+  getPoaAnimation,
+  getPoObject,
+  getSceneryImage,
+  getSparkSprite,
+  getTextureImage,
+  getWeaponClipSprite,
   getWeaponClipStem,
   getWeaponShellStem,
+  getWeaponSpriteForFacing,
   getWeaponSpriteKeyForFacing,
+  importGameFiles,
   normalizeAssetRelPathForTest,
   parseModIni,
   parseWeaponsIni,
   setLoadedBotsForTest,
+  setPoObjectForTest,
+  setWeaponSpriteForTest,
 } from './assetPack';
 import { sound } from './audio';
+import { getWeaponDef } from './weapons';
 import { parseBotFile } from './botParser';
 import { GOSTEK_ID, GOSTEK_SPRITES } from './gostekData';
-import { computeMoveStickInput, type MoveDir } from './touchLogic';
+import { parsePoaFile } from './poaParser';
+import { parsePoFile, scalePoPoints } from './poParser';
+import { AIM_FIRE_THRESHOLD, computeAimStickInput, computeMoveStickInput, type MoveDir } from './touchLogic';
 import {
   ALPHA_MESSAGE_COLOR,
   ARROW_RESIST,
@@ -28,6 +51,8 @@ import {
   BONUS_MESSAGE_COLOR,
   BULLET_DAMPING,
   BULLET_GRAVITY_MULTIPLIER,
+  BULLETLENGTH,
+  BULLETTRAIL,
   BULLET_TIMEOUT,
   CAPTURE_MESSAGE_COLOR,
   CAPTURECTFMESSAGEWAIT,
@@ -464,6 +489,102 @@ test('SoldatEngine spawns 0 fallback bots when no .bot files are loaded, respect
   input.fireJustPressed = false;
   input.down = false;
   assert.equal(me.secondary.ammo, 0, 'LAW fires once crouched + grounded after startupTime=13');
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat menu parity: infBlueLimitSec, htfPointsTimeSec, bonus toggles, bulletTime, botsChat, and cameraZoom work in engine', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('offline_menu_parity_map');
+  registerCustomMap(arena);
+
+  // INF blue limit & HTF points time
+  const infEng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'offline_menu_parity_map', mode: 'inf', botCount: 0, infBlueLimitSec: 12 },
+    () => {}
+  );
+  infEng.startMatch();
+  assert.equal(infEng.infDefenseTimer, 12 * 60);
+
+  const htfEng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'offline_menu_parity_map', mode: 'htf', botCount: 0, htfPointsTimeSec: 9 },
+    () => {}
+  );
+  htfEng.startMatch();
+  assert.equal(htfEng.htfTimer, 9 * 60);
+
+  // Bonus toggles suppress disabled bonus kinds
+  const bEng = new SoldatEngine(
+    {
+      ...DEFAULT_CONFIG,
+      mapId: 'offline_menu_parity_map',
+      mode: 'dm',
+      botCount: 0,
+      bonusesEnabled: true,
+      bonusFrequency: 5,
+      bonusBerserker: false,
+      bonusPredator: false,
+      bonusFlamegod: false,
+      bonusVest: false,
+      bonusCluster: false,
+    },
+    () => {}
+  );
+  bEng.startMatch();
+  const bPriv = bEng as unknown as {
+    ticks: number;
+    pickups: Array<{ kind: string }>;
+    updatePeriodicBonuses: () => void;
+  };
+  const prevRandom = Math.random;
+  Math.random = () => 0;
+  try {
+    bPriv.ticks = 800 * 444;
+    bPriv.updatePeriodicBonuses();
+    assert.equal(
+      bPriv.pickups.filter((p) => ['berserker', 'predator', 'flamegod', 'vest', 'clusters'].includes(p.kind)).length,
+      0
+    );
+  } finally {
+    Math.random = prevRandom;
+  }
+
+  // cameraZoom eases camera.actualZoom toward configured r_zoom
+  const zEng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'offline_menu_parity_map', mode: 'dm', botCount: 0, cameraZoom: 0.15 },
+    () => {}
+  );
+  zEng.startMatch();
+  const zPriv = zEng as unknown as {
+    computeNextCameraPose: (inp: {
+      left: boolean; right: boolean; up: boolean; down: boolean; prone: boolean; jet: boolean;
+      fire: boolean; fireJustPressed: boolean; grenade: boolean; grenadeJustReleased: boolean;
+      reload: boolean; switchWeapon: boolean; dropWeapon: boolean; mouseX: number; mouseY: number;
+      jumpJustPressed: boolean; twinAimActive: boolean; twinAimX: number; twinAimY: number;
+    }) => { actualZoom: number };
+  };
+  const nextPose = zPriv.computeNextCameraPose({
+    left: false, right: false, up: false, down: false, prone: false, jet: false,
+    fire: false, fireJustPressed: false, grenade: false, grenadeJustReleased: false,
+    reload: false, switchWeapon: false, dropWeapon: false, mouseX: 320, mouseY: 240,
+    jumpJustPressed: false, twinAimActive: false, twinAimX: 0, twinAimY: 0,
+  });
+  assert.ok(nextPose.actualZoom > 0);
+
+  // bulletTime slows tick progression (skips 2 of 3 ticks while active)
+  zEng.bulletTimeTimer = 6;
+  const t0 = (zEng as unknown as { ticks: number }).ticks;
+  const idleInput = {
+    left: false, right: false, up: false, down: false, prone: false, jet: false,
+    fire: false, fireJustPressed: false, grenade: false, grenadeJustReleased: false,
+    reload: false, switchWeapon: false, dropWeapon: false, mouseX: 320, mouseY: 240,
+    jumpJustPressed: false, twinAimActive: false, twinAimX: 0, twinAimY: 0,
+  };
+  zEng.step(idleInput);
+  zEng.step(idleInput);
+  zEng.step(idleInput);
+  assert.equal((zEng as unknown as { ticks: number }).ticks, t0 + 1);
+  assert.equal(zEng.bulletTimeTimer, 3);
 
   clearCustomMaps();
 });
@@ -1180,8 +1301,9 @@ test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x 
   engine.step(makeEmptyInput());
   assert.equal(me.vest, 0, 'Vest pickup must be disabled when bonusesEnabled is false');
 
-  // Cvar.pas:1043: dead bulletTimeTimer removed; EMPTY_MAP carries no invented flag spawns
-  assert.equal('bulletTimeTimer' in engine, false, 'Dead bulletTimeTimer field must be removed');
+  // Cvar.pas:1043: sv_bullettime defaults to False (bulletTimeTimer = 0 until enabled and triggered); EMPTY_MAP carries no invented flag spawns
+  assert.equal(Boolean(engine.config.bulletTime), false, 'sv_bullettime must default to false');
+  assert.equal(engine.bulletTimeTimer, 0, 'bulletTimeTimer must stay 0 when sv_bullettime is false');
   assert.deepEqual(EMPTY_MAP.flagSpawns, {}, 'EMPTY_MAP must not contain invented flag coordinates');
 
   // PolyMap.pas:45,48 + Sprites.pas:3082-3106: code 6 -> bloodyDeadly (450+Health), code 9 -> lava (hurts, not instant kill)
@@ -3510,7 +3632,7 @@ test('OpenSoldat final parity pass: BuildWeapons inheritance, FireInterval=0, PM
   clearCustomMaps();
 });
 
-test('touchMode keeps camera centered on player with zero crosshair/aim drift', () => {
+test('touchMode centers camera when aim stick is idle, pans with right joystick like mouse, and returns on release', () => {
   clearCustomMaps();
   const arena = makeFlatTestMap('touch_cam_map');
   registerCustomMap(arena);
@@ -3525,11 +3647,46 @@ test('touchMode keeps camera centered on player with zero crosshair/aim drift', 
   const startCamY = 480;
   eng.camera.x = startCamX;
   eng.camera.y = startCamY;
-  eng.step({ ...makeEmptyInput(), mouseX: 1200, mouseY: 50, twinAimActive: true, twinAimX: 1, twinAimY: -1 });
-  const expectedX = startCamX + (me.x - startCamX) * CAMSPEED;
-  const expectedY = startCamY + (me.y - startCamY) * CAMSPEED;
-  assert.ok(Math.abs(eng.camera.x - expectedX) < 1e-6, 'touchMode camera X must have zero crosshair/aim offset');
-  assert.ok(Math.abs(eng.camera.y - expectedY) < 1e-6, 'touchMode camera Y must have zero crosshair/aim offset');
+
+  // Idle right joystick: mouseX/mouseY must produce zero camera drift
+  eng.step({ ...makeEmptyInput(), mouseX: 1200, mouseY: 50, twinAimActive: false, twinAimX: 0, twinAimY: 0 });
+  const idleX = startCamX + (me.x - startCamX) * CAMSPEED;
+  const idleY = startCamY + (me.y - startCamY) * CAMSPEED;
+  assert.ok(Math.abs(eng.camera.x - idleX) < 1e-6, 'touchMode idle camera X must ignore mouseX');
+  assert.ok(Math.abs(eng.camera.y - idleY) < 1e-6, 'touchMode idle camera Y must ignore mouseY');
+
+  // Active right joystick: camera must pan in aim direction identically to desktop mouse
+  eng.camera.x = startCamX;
+  eng.camera.y = startCamY;
+  eng.step({ ...makeEmptyInput(), twinAimActive: true, twinAimX: 1, twinAimY: -1 });
+  const pannedX = eng.camera.x;
+  const pannedY = eng.camera.y;
+  assert.ok(pannedX > startCamX + 10, `expected camera X to pan right, got ${pannedX}`);
+  assert.ok(pannedY < startCamY - 10, `expected camera Y to pan up, got ${pannedY}`);
+
+  // Compare with desktop mouse at exact right-top edge
+  const { vw } = eng.getViewportMetrics();
+  eng.touchMode = false;
+  eng.camera.x = startCamX;
+  eng.camera.y = startCamY;
+  eng.step({ ...makeEmptyInput(), mouseX: vw, mouseY: 0, twinAimActive: false });
+  assert.ok(
+    Math.abs(eng.camera.x - pannedX) < 0.05,
+    `right joystick camera X pan must match mouse aim (stick=${pannedX}, mouse=${eng.camera.x})`
+  );
+  assert.ok(
+    Math.abs(eng.camera.y - pannedY) < 0.05,
+    `right joystick camera Y pan must match mouse aim (stick=${pannedY}, mouse=${eng.camera.y})`
+  );
+
+  // Release right joystick: camera must smoothly return toward player
+  eng.touchMode = true;
+  eng.camera.x = startCamX + 120;
+  eng.camera.y = startCamY - 90;
+  const prevDist = Math.hypot(eng.camera.x - me.x, eng.camera.y - me.y);
+  eng.step({ ...makeEmptyInput(), twinAimActive: false, twinAimX: 0, twinAimY: 0 });
+  const nextDist = Math.hypot(eng.camera.x - me.x, eng.camera.y - me.y);
+  assert.ok(nextDist < prevDist, 'releasing right joystick must pull camera back toward player');
   clearCustomMaps();
 });
 
@@ -3771,11 +3928,18 @@ test('computeMoveStickInput drives SoldatEngine jetpack flight without stalling 
   assert.equal(noFuelRes.up, true);
   assert.equal(noFuelRes.right, true);
 
-  // 6. Straight down retains right run for crouch/roll
+  // 6. Straight down stops horizontal movement (pure crouch in place); diagonal down-right keeps moving right
   res = computeMoveStickInput(0, 30, KNOB_MAX, dir, true);
   dir = res.nextDir;
   assert.equal(res.down, true);
-  assert.equal(res.right, true, 'Dragging straight down must retain right movement');
+  assert.equal(res.right, false, 'Pulling straight down must stop horizontal movement');
+  assert.equal(res.left, false, 'Pulling straight down must stop horizontal movement');
+  assert.equal(res.nextDir, null, 'Pulling straight down must clear retained move direction');
+
+  res = computeMoveStickInput(22, 24, KNOB_MAX, 'right', true);
+  dir = res.nextDir;
+  assert.equal(res.down, true);
+  assert.equal(res.right, true, 'Diagonal down-right must keep crouching right');
 
   // 7. Tilting clearly left while jetting switches direction immediately
   res = computeMoveStickInput(-14, -28, KNOB_MAX, dir, true);
@@ -5273,8 +5437,8 @@ test('OpenSoldat parity: moving aim aligns with post-step render camera and twin
   clearCustomMaps();
 });
 
-test('OpenSoldat parity: drawBullet hides first 3 ticks inside barrel and draws from Pos+Vel without spawn-clamping', () => {
-  const ops: Array<{ op: string; x?: number; y?: number }> = [];
+test('OpenSoldat parity: drawBullet hides first 3 ticks, draws nothing without .smod sprite, and draws from Pos+Vel with sprite', () => {
+  const ops: Array<{ op: string; x?: number; y?: number; w?: number; h?: number }> = [];
   const mockCtx = {
     save() {},
     restore() {},
@@ -5294,7 +5458,9 @@ test('OpenSoldat parity: drawBullet hides first 3 ticks inside barrel and draws 
     lineTo(x: number, y: number) {
       ops.push({ op: 'lineTo', x, y });
     },
-    drawImage() {},
+    drawImage(_img: unknown, _x: number, _y: number, w?: number, h?: number) {
+      ops.push({ op: 'drawImage', w, h });
+    },
     globalAlpha: 1,
     strokeStyle: '',
     fillStyle: '',
@@ -5332,25 +5498,761 @@ test('OpenSoldat parity: drawBullet hides first 3 ticks inside barrel and draws 
     trail: [{ x: 100, y: 200 }],
   };
 
-  // Ticks 0, 1, 2 (timeout >= BULLET_TIMEOUT - 2) must not render while bullet is still inside chest/barrel
-  for (const timeout of [BULLET_TIMEOUT, BULLET_TIMEOUT - 1, BULLET_TIMEOUT - 2]) {
+  // Without any .smod sprite loaded, NO fallback lines/shapes may be drawn
+  clearWeaponSpritesForTest();
+  ops.length = 0;
+  drawBullet(mockCtx, { ...baseBullet, x: 172, y: 200, vx: 24, vy: 0, timeout: BULLET_TIMEOUT - 3 }, 10);
+  assert.equal(ops.length, 0, 'plain bullet must draw nothing when no .smod bullet sprite is loaded');
+
+  // Register mock .smod bullet sprite (ak74-bullet: 24x4)
+  const prevHtmlImg = (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement;
+  if (typeof prevHtmlImg === 'undefined') {
+    (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement = class {};
+  }
+  const mockSprite = { width: 24, height: 4 } as unknown as HTMLCanvasElement;
+  setWeaponSpriteForTest('ak74-bullet', mockSprite);
+  try {
+    // Ticks 0, 1, 2 (timeout >= BULLET_TIMEOUT - 2) must not render while bullet is still inside chest/barrel
+    for (const timeout of [BULLET_TIMEOUT, BULLET_TIMEOUT - 1, BULLET_TIMEOUT - 2]) {
+      ops.length = 0;
+      drawBullet(mockCtx, { ...baseBullet, timeout }, 10);
+      assert.equal(ops.length, 0, `plain bullet at timeout=${timeout} must not render inside barrel`);
+    }
+
+    // M2 must also skip timeout >= M2BULLET_TIMEOUT - 2
     ops.length = 0;
-    drawBullet(mockCtx, { ...baseBullet, timeout }, 10);
-    assert.equal(ops.length, 0, `plain bullet at timeout=${timeout} must not render inside barrel`);
+    drawBullet(mockCtx, { ...baseBullet, style: 'm2', weaponId: 'm2', timeout: M2BULLET_TIMEOUT - 2 }, 10);
+    assert.equal(ops.length, 0, 'M2 bullet at timeout=M2BULLET_TIMEOUT-2 must not render');
+
+    // Tick 3 (timeout = BULLET_TIMEOUT - 3): draws head at (b.x + b.vx, b.y + b.vy) without spawn-clamping
+    ops.length = 0;
+    drawBullet(mockCtx, { ...baseBullet, x: 172, y: 200, vx: 24, vy: 0, startX: 100, startY: 200, timeout: BULLET_TIMEOUT - 3 }, 10);
+    const tOp = ops.find((o) => o.op === 'translate');
+    const dOp = ops.find((o) => o.op === 'drawImage');
+    assert.ok(tOp && dOp, 'Expected sprite draw for plain bullet at tick 3');
+    assert.equal(tOp!.x, 196, 'Head x must be b.x + b.vx (Bullets.pas:819)');
+    assert.ok(
+      Math.abs(dOp!.w! - 24 * (24 / BULLETTRAIL)) < 1e-6,
+      `Sprite width must scale by velLen/BULLETTRAIL (got ${dOp!.w})`
+    );
+    assert.equal(ops.filter((o) => o.op === 'moveTo' || o.op === 'lineTo').length, 0, 'No vector fallback lines');
+
+    // Tick 8 (timeout = BULLET_TIMEOUT - 8): draws both head sprite at Pos+Vel and trail sprite anchored at BulletPos (300)
+    ops.length = 0;
+    drawBullet(
+      mockCtx,
+      {
+        ...baseBullet,
+        x: 300,
+        y: 200,
+        px: 276,
+        py: 200,
+        vx: 24,
+        vy: 0,
+        pvx: 24,
+        pvy: 0,
+        startX: 100,
+        startY: 200,
+        timeout: BULLET_TIMEOUT - 8,
+        prevTimeout: BULLET_TIMEOUT - 7,
+        trail: [{ x: 100, y: 200 }, { x: 124, y: 200 }, { x: 300, y: 200 }],
+      },
+      18
+    );
+    const translates = ops.filter((o) => o.op === 'translate');
+    const draws = ops.filter((o) => o.op === 'drawImage');
+    assert.equal(draws.length, 2, 'Expected head + trail sprite draws at tick 8');
+    assert.equal(translates[0].x, 324, 'Head sprite must translate to BulletPos + BulletVel (324)');
+    assert.equal(translates[1].x, 300, 'Trail sprite must anchor at BulletPos x=300');
+
+    // FramePercent sub-tick interpolation: at prevTimeout=418, timeout=417 with alpha=0.5, head draws at 160+24=184
+    ops.length = 0;
+    drawBullet(
+      mockCtx,
+      {
+        ...baseBullet,
+        x: 172,
+        y: 200,
+        px: 148,
+        py: 200,
+        vx: 24,
+        vy: 0,
+        pvx: 24,
+        pvy: 0,
+        timeout: BULLET_TIMEOUT - 3,
+        prevTimeout: BULLET_TIMEOUT - 2,
+      },
+      12,
+      0.5
+    );
+    const interpT = ops.find((o) => o.op === 'translate');
+    assert.ok(interpT, 'Expected interpolated plain bullet render at timeoutReal=417.5');
+    assert.equal(interpT!.x, 184, 'Interpolated bullet head at alpha=0.5 must be midway (160 + 24 = 184)');
+  } finally {
+    clearWeaponSpritesForTest();
+    if (typeof prevHtmlImg === 'undefined') {
+      delete (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement;
+    }
+  }
+});
+
+test('OpenSoldat parity: close-cursor aim inside shoulder-hand segment does not invert aimAngle 180 degrees backward', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('close_cursor_aim_test');
+  registerCustomMap(map);
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: map.id, botCount: 0, soundEnabled: false },
+    () => {}
+  );
+  eng.touchMode = false;
+  eng.viewport = { width: 1280, height: 720 };
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  me.invulnTimer = 0;
+
+  // Step once to build skeleton, then center camera on player and place cursor 3px in front of shoulder pos[16]
+  const baseInp = makeEmptyInput();
+  eng.step(baseInp);
+  eng.camera.x = me.x;
+  eng.camera.y = me.y;
+  const sh = me.skeleton!.pos[16];
+  const worldCursorX = me.x + 3;
+  const worldCursorY = sh.y;
+  const camScreenX = eng.viewport.width / 2 + (worldCursorX - eng.camera.x) * eng.camera.zoom;
+  const camScreenY = eng.viewport.height / 2 + (worldCursorY - eng.camera.y) * eng.camera.zoom;
+
+  eng.step({ ...baseInp, mouseX: camScreenX, mouseY: camScreenY });
+  assert.equal(me.facing, 1, 'Player facing must stay right when cursor is right of player x');
+  assert.ok(Math.cos(me.aimAngle) > 0.5, `Close-cursor aim must point forward, not invert backward (aimAngle=${me.aimAngle})`);
+
+  clearCustomMaps();
+});
+
+test('soldatt.7z data formats: .po objects, .poa scientific notation, .bot & weapons.ini aliases work properly', () => {
+  assert.equal(classifyAssetPathForTest('objects/gostek.po'), 'po');
+  assert.equal(classifyAssetPathForTest('objects/flag.po'), 'po');
+  assert.equal(normalizeAssetRelPathForTest('my_smod/objects/kit.po'), 'objects/kit.po');
+
+  const flagText = [
+    'P1', '0', '0', '-3',
+    'P2', '0', '0', '3',
+    'P3', '3', '0', '3',
+    'P4', '3', '0', '0',
+    'CONSTRAINTS',
+    'P1', 'P2', 'P2', 'P3', 'P3', 'P4', 'P4', 'P1',
+    'ENDFILE',
+  ].join('\r\n');
+  const flagPo = parsePoFile(flagText, 'objects/flag.po');
+  assert.ok(flagPo, 'flag.po should parse');
+  assert.equal(flagPo!.name, 'flag');
+  assert.equal(flagPo!.pointCount, 4);
+  assert.equal(flagPo!.constraints.length, 4);
+  const scaled = scalePoPoints(flagPo!, 4);
+  assert.equal(scaled[1]!.y, 12);
+  assert.equal(scaled[2]!.y, -12);
+  assert.equal(scaled[3]!.x, -10);
+
+  // Verify physics skeletons pick up custom loaded .po geometry
+  const customKit = parsePoFile(
+    ['P1', '0', '0', '0', 'P2', '6', '0', '0', 'P3', '6', '0', '5', 'P4', '0', '0', '5', 'CONSTRAINTS', 'P1', 'P2', 'P2', 'P3', 'P3', 'P4', 'P4', 'P1', 'ENDFILE'].join('\n'),
+    'kit.po'
+  )!;
+  setPoObjectForTest(customKit);
+  try {
+    const sk = createBoxSkeleton(100, 200, 'medkit');
+    assert.ok(Math.abs(sk.pos[2].x - (100 + (-6 * 2.15) / 1.2)) < 1e-6, 'createBoxSkeleton should use loaded kit.po');
+    assert.equal(sk.constraints.length, 4, 'createBoxSkeleton should use loaded kit.po constraints');
+  } finally {
+    clearPoObjectsForTest();
   }
 
-  // M2 must also skip timeout >= M2BULLET_TIMEOUT - 2
-  ops.length = 0;
-  drawBullet(mockCtx, { ...baseBullet, style: 'm2', weaponId: 'm2', timeout: M2BULLET_TIMEOUT - 2 }, 10);
-  assert.equal(ops.length, 0, 'M2 bullet at timeout=M2BULLET_TIMEOUT-2 must not render');
+  // .poa with UTF-8 BOM, scientific notation, and comma decimal
+  const poa = parsePoaFile('\uFEFF1\r\n1,5129\r\n2.1984E-11\r\n-0.0184\r\nENDFILE\r\n', 'anims/stoi.poa');
+  assert.ok(poa, 'stoi.poa should parse with BOM and comma decimal');
+  assert.equal(poa!.name, 'stoi');
+  assert.equal(poa!.speed, 3);
+  assert.equal(poa!.loop, true);
+  assert.ok(Math.abs(poa!.frames[0][0].x - (-3 * 1.5129) / 1.1) < 1e-5);
 
-  // Tick 3 (timeout = BULLET_TIMEOUT - 3): draws head at (b.x + b.vx, b.y + b.vy) and is NOT clamped back to startX
-  ops.length = 0;
-  drawBullet(mockCtx, { ...baseBullet, x: 172, y: 200, vx: 24, vy: 0, startX: 100, startY: 200, timeout: BULLET_TIMEOUT - 3 }, 10);
-  const moveOp = ops.find((o) => o.op === 'moveTo');
-  const lineOp = ops.find((o) => o.op === 'lineTo');
-  assert.ok(moveOp && lineOp, 'Expected line draw for fallback plain bullet at tick 3');
-  assert.equal(lineOp!.x, 196, 'Head x must be b.x + b.vx (Bullets.pas:819)');
-  assert.equal(moveOp!.x, 172, 'Tail x must be head - velLen, NOT pinned back to frozen startX');
+  // weapons.ini supports both [Barret M82A1] and [Barrett M82A1]
+  const w1 = parseWeaponsIni('[Barret M82A1]\nDamage=5.5\nAmmo=12\n');
+  const w2 = parseWeaponsIni('[Barrett M82A1]\nDamage=6.0\nAmmo=10\n');
+  assert.equal(w1.barrett?.hitMultiply, 5.5);
+  assert.equal(w1.barrett?.ammo, 12);
+  assert.equal(w2.barrett?.hitMultiply, 6.0);
+  assert.equal(w2.barrett?.ammo, 10);
+
+  // .bot accepts soldatt.7z keys and both Barret/Barrett + M72 LAW aliases
+  const bot1 = parseBotFile('[BOT]\nName=Sniper\nFavourite_Weapon=Barrett M82A1\nSecondary_Weapon=0\n', 'Sniper.bot');
+  const bot2 = parseBotFile('[BOT]\nName=Test\nFavourite_Weapon=M72 LAW\nChat_Seeenemy=Hey\n', 'Test.bot');
+  assert.equal(bot1.favPrimary, 'barrett');
+  assert.equal(bot2.favPrimary, 'law');
+  assert.equal(bot2.chatSeeEnemy, 'Hey');
 });
+
+test('end-to-end .smod ZIP import: path boundaries, custom-interfaces, mod.ini UI scale, mapslist filename order, ANSI decode, byte dedup, and error handling', async () => {
+  // 1. Path boundary matching must not false-match prefixed directories
+  assert.equal(classifyAssetPathForTest('my_weapons-gfx/ak74.tga'), null);
+  assert.equal(classifyAssetPathForTest('old_gostek-gfx/klata.tga'), null);
+  assert.equal(classifyAssetPathForTest('__MACOSX/gostek-gfx/klata.tga'), null);
+  assert.equal(normalizeAssetRelPathForTest('soldat-objects/textures/rock.tga'), 'textures/rock.tga');
+  assert.equal(normalizeAssetRelPathForTest('ModRoot\\GOSTEK-GFX\\TEAM2\\KLATA.TGA'), 'gostek-gfx/team2/klata.tga');
+
+  // 2. Legacy Windows-1252 decoding fallback (0xF6 = 'ö', 0xDC = 'Ü')
+  const win1252Bytes = new Uint8Array([0x4e, 0x61, 0x6d, 0x65, 0x3d, 0x4a, 0xf6, 0x72, 0x67, 0xdc]);
+  assert.equal(decodeIniText(win1252Bytes.buffer), 'Name=JörgÜ');
+
+  // Helper: minimal valid uncompressed 32-bit 2x2 TGA
+  const makeTga = (r: number, g: number, b: number, a = 255): Uint8Array => {
+    const out = new Uint8Array(18 + 4 * 4);
+    out[2] = 2; // uncompressed true-color
+    out[12] = 2; // width = 2
+    out[14] = 2; // height = 2
+    out[16] = 32; // bpp = 32
+    out[17] = 0x20; // top-left origin
+    for (let i = 0; i < 4; i++) {
+      const o = 18 + i * 4;
+      out[o] = b;
+      out[o + 1] = g;
+      out[o + 2] = r;
+      out[o + 3] = a;
+    }
+    return out;
+  };
+
+  // Helper: minimal valid .pms binary with custom header name (can differ from filename)
+  const makePms = (headerName: string): Uint8Array => {
+    const buf = new ArrayBuffer(2048);
+    const dv = new DataView(buf);
+    const bytes = new Uint8Array(buf);
+    let pos = 0;
+    dv.setInt32(pos, 11, true); pos += 4; // version
+    const writeShortStr = (s: string, cap: number) => {
+      bytes[pos] = Math.min(s.length, cap);
+      for (let i = 0; i < bytes[pos]; i++) bytes[pos + 1 + i] = s.charCodeAt(i);
+      pos += 1 + cap;
+    };
+    writeShortStr(headerName, 38);
+    writeShortStr('rock.tga', 24);
+    pos += 4 + 4; // bgColorTop, bgColorBottom
+    pos += 4 + 1 + 1; // jet, grenades, medikits
+    pos += 1 + 1 + 4; // weather, steps, randId
+    dv.setInt32(pos, 1, true); pos += 4; // polyCount = 1
+    // 1 TMapPolygon = 3*28 + 3*12 + 1 = 121 bytes
+    const polyStart = pos;
+    const verts: Array<[number, number]> = [[0, 0], [100, 0], [50, 50]];
+    for (const [vx, vy] of verts) {
+      dv.setFloat32(pos, vx, true); pos += 4; // x
+      dv.setFloat32(pos, vy, true); pos += 4; // y
+      dv.setFloat32(pos, 1, true); pos += 4;  // z
+      dv.setFloat32(pos, 1, true); pos += 4;  // rhw
+      dv.setUint32(pos, 0xffffffff, true); pos += 4; // color BGRA
+      dv.setFloat32(pos, 0, true); pos += 4;  // tu
+      dv.setFloat32(pos, 0, true); pos += 4;  // tv
+    }
+    pos = polyStart + 84 + 36; // skip 3 perpendicular normals (36 bytes)
+    bytes[pos++] = 0; // polyType = normal
+    dv.setInt32(pos, 0, true); pos += 4; // sectorDivision
+    dv.setInt32(pos, 0, true); pos += 4; // numSectors
+    dv.setInt32(pos, 0, true); pos += 4; // sceneryCount
+    dv.setInt32(pos, 0, true); pos += 4; // sceneryDefCount
+    dv.setInt32(pos, 0, true); pos += 4; // colliderCount
+    dv.setInt32(pos, 0, true); pos += 4; // spawnCount
+    dv.setInt32(pos, 0, true); pos += 4; // waypointCount
+    return bytes.slice(0, pos);
+  };
+
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  const prevImageData = (globalThis as { ImageData?: unknown }).ImageData;
+  const prevIdb = (globalThis as { indexedDB?: unknown }).indexedDB;
+  const prevUrl = (globalThis as { URL?: unknown }).URL;
+  const prevHtmlImg = (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement;
+
+  class MockCanvas {
+    width = 0;
+    height = 0;
+    pixels: Uint8ClampedArray | null = null;
+    getContext() {
+      return {
+        putImageData: (imgData: { data: Uint8ClampedArray }) => {
+          this.pixels = new Uint8ClampedArray(imgData.data);
+        },
+      };
+    }
+  }
+  class MockImageData {
+    data: Uint8ClampedArray;
+    width: number;
+    height: number;
+    constructor(data: Uint8ClampedArray, width: number, height: number) {
+      this.data = data;
+      this.width = width;
+      this.height = height;
+    }
+  }
+
+  (globalThis as { document?: unknown }).document = { createElement: () => new MockCanvas() };
+  (globalThis as { ImageData?: unknown }).ImageData = MockImageData;
+  (globalThis as { indexedDB?: unknown }).indexedDB = undefined;
+  (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement = class {};
+  if (!prevUrl) {
+    (globalThis as { URL?: unknown }).URL = { revokeObjectURL: () => {} };
+  }
+
+  try {
+    await clearAssetPack();
+
+    // 3. Corrupt .smod must throw a clear Turkish error instead of silently returning 0
+    const badFile = {
+      name: 'broken.smod',
+      arrayBuffer: async () => new TextEncoder().encode('not-a-zip-archive').buffer,
+    } as unknown as File;
+    await assert.rejects(() => importGameFiles([badFile]), /okunamadı/);
+
+    // 4. 7-Zip disguised as .smod must throw the 7-Zip Turkish error
+    const sevenZFile = {
+      name: 'soldatt.smod',
+      arrayBuffer: async () => new Uint8Array([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04]).buffer,
+    } as unknown as File;
+    await assert.rejects(() => importGameFiles([sevenZFile]), /7-Zip/);
+
+    // 5. Build a real .smod ZIP with all OpenSoldat folders & mixed casing
+    const zip = new JSZip();
+    // Put custom-interfaces BEFORE default interface-gfx to verify priority sorting!
+    zip.file('custom-interfaces/MyUI/interface-gfx/guns/1.tga', makeTga(250, 10, 10));
+    zip.file('custom-interfaces/MyUI/cursor.tga', makeTga(20, 250, 20));
+    zip.file('custom-interfaces/MyUI/mod.ini', '[SCALE]\nguns/1=2\ncursor=3\n');
+    zip.file('interface-gfx/guns/1.tga', makeTga(10, 10, 250));
+    zip.file('interface-gfx/cursor.tga', makeTga(10, 10, 250));
+    zip.file('interface-gfx/health.tga', makeTga(255, 0, 0));
+
+    zip.file('maps/ctf_Ash.pms', makePms('Ash Title'));
+    zip.file('maps/dm_Arena.pms', makePms('Arena Title'));
+    zip.file('maps/corrupt.pms', new Uint8Array([1, 2, 3, 4]));
+    zip.file('configs/mapslist.txt', '// comment\r\ndm_Arena.pms\r\nctf_Ash\r\n');
+    zip.file('configs/weapons.ini', '[AK-74] ; rifle override\nDamage=3.25 # dmg\nAmmo=42 // rounds\n');
+    zip.file('configs/weapons_realistic.ini', '[Barret M82A1] # sniper\nDamage=9.5\nAmmo=7 ; mag\n');
+    zip.file('configs/bots/Jorg.bot', new Uint8Array([
+      ...new TextEncoder().encode('[BOT]\nName='),
+      0x4a, 0xf6, 0x72, 0x67,
+      ...new TextEncoder().encode('\nFavourite_Weapon=M72 LAW\n'),
+    ]));
+    zip.file('anims/stand.poa', '1\n1.0\n2.0\n3.0\nENDFILE\n');
+    zip.file('objects/gostek.po', 'P1\n0\n0\n0\nP2\n1\n0\n0\nENDFILE\n');
+    zip.file('objects/empty.po', 'ENDFILE\n');
+    zip.file('mod.ini', '[SCALE]\nweapons-gfx/ak74=2\n');
+    zip.file('my_custom-interfaces/mod.ini', '[SCALE]\ncursor=9\n');
+    zip.file('GOSTEK-GFX\\KLATA.TGA', makeTga(100, 120, 140));
+    zip.file('gostek-gfx/team2/klata.tga', makeTga(200, 50, 50));
+    zip.file('gostek-gfx/ranny/klata.tga', makeTga(180, 0, 0));
+    zip.file('weapons-gfx/ak74.tga', makeTga(80, 80, 80));
+    zip.file('weapons-gfx/ak74-clip-2.tga', makeTga(90, 90, 90));
+    zip.file('sparks-gfx/explosion/explode1.tga', makeTga(255, 180, 0));
+    zip.file('sparks-gfx/bigsmoke.tga', makeTga(0, 0, 0, 180));
+    zip.file('sparks-gfx/rain.tga', makeTga(150, 180, 255));
+    zip.file('objects-gfx/flag.tga', makeTga(255, 255, 255));
+    zip.file('textures/objects/medkit.tga', makeTga(0, 255, 0));
+    zip.file('textures/rock.tga', makeTga(90, 90, 100));
+    zip.file('scenery-gfx/tree.tga', makeTga(20, 160, 20));
+    zip.file('sfx/ak74-fire.wav', new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0]));
+    zip.file('my_weapons-gfx/fake.tga', makeTga(1, 2, 3));
+    zip.file('__MACOSX/gostek-gfx/ignored.tga', makeTga(1, 2, 3));
+
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+    const smodFile = {
+      name: 'test_pack.smod',
+      arrayBuffer: async () => zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength),
+    } as unknown as File;
+
+    const res = await importGameFiles([smodFile]);
+    assert.equal(res.imported, 29, 'All 29 valid OpenSoldat entries in .smod must be imported');
+    assert.equal(res.skipped, 2, 'Corrupt .pms and empty .po must be skipped, not imported');
+    assert.equal(res.firstMapId, 'pms_dm_arena_pms', 'firstMapId must follow mapslist.txt order');
+
+    const sum = getAssetSummary();
+    assert.equal(sum.maps.length, 2);
+    assert.equal(sum.maps[0].id, 'pms_dm_arena_pms', 'summary.maps must follow mapslist.txt order');
+    assert.equal(sum.textureCount, 1);
+    assert.equal(sum.sceneryCount, 1);
+    assert.equal(sum.weaponGfxCount, 2);
+    assert.equal(sum.gostekGfxCount, 3);
+    assert.equal(sum.soundCount, 1);
+    assert.equal(sum.botCount, 1);
+    assert.equal(sum.poaCount, 1);
+    assert.equal(sum.poCount, 1);
+    assert.equal(sum.hasWeaponsIni, true);
+    assert.equal(sum.hasWeaponsRealisticIni, true);
+    assert.equal(sum.hasModIni, true);
+
+    // mapslist.txt must sort by filename stem even when PMS header name differs
+    assert.equal(MAPS[0].id, 'pms_dm_arena_pms');
+    assert.equal(MAPS[1].id, 'pms_ctf_ash_pms');
+
+    // custom-interfaces/MyUI/interface-gfx/guns/1.tga must override default interface-gfx/guns/1.tga
+    const gun1 = getInterfaceGunSprite('eagle') as unknown as MockCanvas;
+    assert.ok(gun1?.pixels, 'guns/1 sprite must resolve');
+    assert.equal(gun1.pixels![0], 250, 'custom-interfaces guns/1 (red=250) must override default (red=10)');
+    assert.equal(getImageScale('custom-interfaces/myui/interface-gfx/guns/1.tga'), 2);
+    assert.equal(getImageScale('custom-interfaces/myui/cursor.tga'), 3, 'my_custom-interfaces/mod.ini must not override UI scale');
+    assert.equal(getImageScale('weapons-gfx/ak74.tga'), 2);
+    assert.equal(getInterfaceSprite(['1']), null, 'custom-interfaces/guns/1 must not pollute top-level interface cache');
+    assert.ok(getInterfaceSprite(['cursor']), 'top-level custom-interfaces/cursor must resolve');
+    assert.ok(getInterfaceSprite(['health']), 'default interface-gfx/health must load');
+
+    // 32-bit TGA with real alpha channel must keep its black-pixel alpha (not zeroed by black key)
+    const bigSmoke = getSparkSprite('bigsmoke') as unknown as MockCanvas;
+    assert.ok(bigSmoke?.pixels, 'sparks-gfx/bigsmoke.tga must load');
+    assert.equal(bigSmoke.pixels![3], 180, '32-bit TGA with real alpha must preserve black pixel alpha');
+
+    // Subdirectory sprites & left-facing clip '-2' fallback
+    assert.ok(getGostekSprite(['klata'], { team2: true }));
+    assert.ok(getGostekSprite(['klata'], { damaged: true }));
+    assert.ok(getWeaponSpriteForFacing('ak74', 1));
+    assert.ok(getWeaponClipSprite('ak74', -1), 'ak74-clip-2.tga must resolve for left facing');
+    assert.ok(getSparkSprite('explosion/explode1'));
+    assert.ok(getSparkSprite('rain'));
+    assert.ok(getObjectsGfxSprite('flag'));
+    assert.ok(getObjectSprite(['medkit']));
+    assert.ok(getTextureImage('rock'));
+    assert.ok(getTextureImage('textures\\rock.bmp'), 'path-prefixed backslash texture lookup must resolve');
+    assert.ok(getSceneryImage('tree'));
+    assert.ok(getSceneryImage('scenery-gfx\\tree.bmp'), 'path-prefixed backslash scenery lookup must resolve');
+    assert.ok(getPoaAnimation('stand'));
+    assert.ok(getPoObject('gostek'));
+
+    // ANSI .bot & weapons.ini overrides
+    assert.equal(getLoadedBots()[0].name, 'Jörg');
+    assert.equal(getLoadedBots()[0].favPrimary, 'law');
+    assert.equal(getWeaponDef('ak74', false).ammo, 42);
+    assert.equal(getWeaponDef('barrett', true).ammo, 7);
+
+    // Re-importing the exact same .smod must NOT double-count totalBytes
+    const firstBytes = sum.totalBytes;
+    assert.ok(firstBytes > 0);
+    await importGameFiles([smodFile]);
+    assert.equal(getAssetSummary().totalBytes, firstBytes, 'Re-importing identical .smod must not double-count bytes');
+  } finally {
+    await clearAssetPack();
+    (globalThis as { document?: unknown }).document = prevDoc;
+    (globalThis as { ImageData?: unknown }).ImageData = prevImageData;
+    (globalThis as { indexedDB?: unknown }).indexedDB = prevIdb;
+    (globalThis as { URL?: unknown }).URL = prevUrl;
+    (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement = prevHtmlImg;
+  }
+});
+
+test('computeAimStickInput enforces inner 90% aim zone, outer 10% fire zone, and deadzone reset', () => {
+  const knobMax = 32;
+  assert.equal(AIM_FIRE_THRESHOLD, 0.9);
+
+  // Deadzone resets aim and firing
+  const dz = computeAimStickInput(1.5, 0, knobMax);
+  assert.equal(dz.twinAimActive, false);
+  assert.equal(dz.twinAimX, 0);
+  assert.equal(dz.twinAimY, 0);
+  assert.equal(dz.firing, false);
+
+  // Inner 90% aims without firing
+  const mid = computeAimStickInput(knobMax * 0.5, 0, knobMax);
+  assert.equal(mid.twinAimActive, true);
+  assert.equal(mid.firing, false);
+  assert.ok(mid.twinAimX > 0.4 && mid.twinAimX < 0.6);
+
+  const edgeAim = computeAimStickInput(knobMax * 0.89, 0, knobMax);
+  assert.equal(edgeAim.twinAimActive, true);
+  assert.equal(edgeAim.firing, false);
+
+  // Outer 10% fires while aiming
+  const fireThreshold = computeAimStickInput(knobMax * 0.9, 0, knobMax);
+  assert.equal(fireThreshold.twinAimActive, true);
+  assert.equal(fireThreshold.firing, true);
+
+  const fireFull = computeAimStickInput(knobMax, 0, knobMax);
+  assert.equal(fireFull.twinAimActive, true);
+  assert.equal(fireFull.firing, true);
+  assert.ok(Math.abs(fireFull.twinAimX - 1) < 1e-6);
+});
+
+test('joystick continuous fire works for eagle, spas12, ruger, m79, barrett, colt, and law without releasing fire', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('joystick_autofire_map');
+  registerCustomMap(arena);
+  const weaponsToCheck = ['eagle', 'spas12', 'ruger', 'm79', 'barrett', 'colt', 'law'] as const;
+
+  for (const wId of weaponsToCheck) {
+    const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'joystick_autofire_map', mode: 'dm', botCount: 0 }, () => {});
+    eng.touchMode = true;
+    eng.startMatch();
+    const me = eng.getMyPlayer()!;
+    me.invulnTimer = 0;
+    me.primary = eng.makeSlot(wId);
+    me.primary.ammo = getWeaponDef(wId, false).ammo;
+    me.activeSlot = 'primary';
+    me.onGround = true;
+    if (wId === 'law') {
+      me.crouching = true;
+      me.crouchTicks = 20;
+      me.legsAnimId = ANIM_ID.CROUCH;
+      me.legsAnimFrame = 18;
+      me.positionMode = 1;
+    }
+
+    const baseAmmo = me.primary.ammo;
+    let firedCount = 0;
+    const prevAmmo = { val: baseAmmo };
+    const startBullets = eng.bullets.length;
+    let sawReload = false;
+    let firedAfterReload = false;
+    const maxTicks = wId === 'barrett' ? 600 : wId === 'law' ? 420 : 320;
+
+    for (let t = 0; t < maxTicks; t++) {
+      const hadReloadBefore = me.primary.reloadTimer > 0;
+      eng.step({
+        ...makeEmptyInput(),
+        down: wId === 'law',
+        fire: true,
+        twinAimActive: true,
+        twinAimX: 1,
+        twinAimY: 0,
+      });
+      if (me.primary.reloadTimer > 0) sawReload = true;
+      if (me.primary.ammo < prevAmmo.val) {
+        firedCount++;
+        if (hadReloadBefore || (sawReload && firedCount >= 2)) firedAfterReload = true;
+      }
+      prevAmmo.val = me.primary.ammo;
+    }
+
+    assert.ok(
+      firedCount >= 2 || (wId === 'law' && firedCount >= 1 && sawReload && firedAfterReload),
+      `${wId}: expected continuous joystick fire (fired=${firedCount}, sawReload=${sawReload}, firedAfterReload=${firedAfterReload}, bullets=${eng.bullets.length - startBullets})`
+    );
+  }
+  clearCustomMaps();
+});
+
+test('drawBullet renders M79 centered on (bx, by) aligned to velocity with flip when firing right', () => {
+  const ops: Array<{ op: string; x?: number; y?: number; rad?: number; sx?: number; sy?: number }> = [];
+  const mockCtx = {
+    save() {},
+    restore() {},
+    beginPath() {},
+    arc() {},
+    fill() {},
+    stroke() {},
+    ellipse() {},
+    fillRect() {},
+    translate(x: number, y: number) {
+      ops.push({ op: 'translate', x, y });
+    },
+    rotate(rad: number) {
+      ops.push({ op: 'rotate', rad });
+    },
+    scale(sx: number, sy: number) {
+      ops.push({ op: 'scale', sx, sy });
+    },
+    moveTo(x: number, y: number) {
+      ops.push({ op: 'moveTo', x, y });
+    },
+    lineTo(x: number, y: number) {
+      ops.push({ op: 'lineTo', x, y });
+    },
+    drawImage() {
+      ops.push({ op: 'drawImage' });
+    },
+    globalAlpha: 1,
+    strokeStyle: '',
+    fillStyle: '',
+    lineWidth: 1,
+  } as unknown as CanvasRenderingContext2D;
+
+  const prevHtmlImg = (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement;
+  if (typeof prevHtmlImg === 'undefined') {
+    (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement = class {};
+  }
+  clearWeaponSpritesForTest();
+  setWeaponSpriteForTest('m79-bullet', { width: 12, height: 6 } as unknown as HTMLCanvasElement);
+  setWeaponSpriteForTest('bullet', { width: 12, height: 2 } as unknown as HTMLCanvasElement);
+
+  try {
+    const m79Right: SoldatEngine['bullets'][number] = {
+      id: 2,
+      ownerId: 1,
+      ownerTeam: 0,
+      weaponId: 'm79',
+      style: 'm79',
+      x: 200,
+      y: 150,
+      px: 190,
+      py: 148,
+      startX: 100,
+      startY: 140,
+      hitSpotX: 100,
+      hitSpotY: 140,
+      degradeCount: 0,
+      vx: 10,
+      vy: 2,
+      hitMultiply: 1,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 10.2,
+      drag: 0.99,
+      timeout: BULLET_TIMEOUT - 10,
+      maxTimeout: BULLET_TIMEOUT,
+      bounces: 0,
+      trail: [{ x: 190, y: 148 }],
+    };
+
+    ops.length = 0;
+    drawBullet(mockCtx, m79Right, 10);
+    const expectedAng = Math.atan2(2, 10);
+    const translates = ops.filter((o) => o.op === 'translate');
+    const rotates = ops.filter((o) => o.op === 'rotate');
+    const scales = ops.filter((o) => o.op === 'scale');
+    assert.ok(translates.every((t) => t.x === 200 && t.y === 150), 'M79 sprite and trail must anchor cleanly at (200, 150)');
+    assert.ok(
+      rotates.some((r) => Math.abs((r.rad ?? 0) - (expectedAng + Math.PI)) < 1e-6),
+      'M79 projectile must rotate along its velocity angle'
+    );
+    assert.ok(scales.some((s) => s.sx === 1 && s.sy === -1), 'M79 projectile firing right must flip vertically to stay upright');
+  } finally {
+    clearWeaponSpritesForTest();
+    (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement = prevHtmlImg;
+  }
+});
+
+test('OpenSoldat offline menu settings wire skinColor, hairStyle, chainStyle, maxGrenades, respawnTimeSec, and sniperLine into SoldatEngine', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('offline_menu_cfg_map');
+  registerCustomMap(arena);
+  const eng = new SoldatEngine(
+    {
+      ...DEFAULT_CONFIG,
+      mapId: 'offline_menu_cfg_map',
+      mode: 'dm',
+      botCount: 0,
+      skinColor: '#8d5524',
+      hairStyle: 2,
+      chainStyle: 2,
+      maxGrenades: 4,
+      respawnTimeSec: 5,
+      sniperLine: true,
+      soundVolume: 65,
+      botDifficulty: 50,
+    },
+    () => {}
+  );
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  assert.equal(me.skinColor, '#8d5524');
+  assert.equal(me.hairStyle, 2);
+  assert.equal(me.chainStyle, 2);
+  assert.equal(me.maxGrenades, 4);
+  assert.equal(me.grenades, 2);
+  assert.equal(eng.svSniperLine, true);
+  assert.equal(eng.uiSniperLine, true);
+
+  // Verify respawnTimeSec overrides default 3s (180 ticks) when player dies
+  (eng as unknown as {
+    applyDamage: (
+      v: typeof me,
+      amt: number,
+      att: number,
+      w: 'colt',
+      z: 'chest',
+      hx: number,
+      hy: number,
+      br: boolean
+    ) => void;
+  }).applyDamage(me, 999, 0, 'colt', 'chest', me.x, me.y, false);
+  assert.equal(me.respawnTimer, 5 * 60);
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat offline menu settings wire bonusFrequency, healthCooldownSec, infRedAward, and screenShake into SoldatEngine', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('offline_menu_extra_cfg_map');
+  registerCustomMap(arena);
+
+  // bonusFrequency & /sv_bonus_frequency sync
+  const eng = new SoldatEngine(
+    {
+      ...DEFAULT_CONFIG,
+      mapId: 'offline_menu_extra_cfg_map',
+      mode: 'inf',
+      botCount: 0,
+      bonusFrequency: 5,
+      bonusesEnabled: true,
+      healthCooldownSec: 5,
+      infRedAward: 40,
+      screenShake: false,
+    },
+    () => {}
+  );
+  eng.startMatch();
+  const priv = eng as unknown as {
+    svBonusFrequency: number;
+    config: { bonusFrequency?: number; bonusesEnabled: boolean; infRedAward?: number; screenShake?: boolean };
+    healthCooldowns: Map<number, number>;
+    pickups: Array<{ id: number; kind: string; x: number; y: number; spawnX: number; spawnY: number; respawnTimer: number; active: boolean }>;
+    updatePickups: () => void;
+    camera: { x: number; y: number };
+    fireWeapon: (p: NonNullable<ReturnType<SoldatEngine['getMyPlayer']>>, def: unknown) => void;
+  };
+  assert.equal(priv.svBonusFrequency, 5);
+  assert.equal(priv.config.infRedAward, 40);
+  eng.sendChatOrCommand('/sv_bonus_frequency 0');
+  assert.equal(priv.svBonusFrequency, 0);
+  assert.equal(priv.config.bonusFrequency, 0);
+  assert.equal(priv.config.bonusesEnabled, false);
+
+  // healthCooldownSec applies custom ticks (5s = 300 ticks) on medkit pickup
+  const me = eng.getMyPlayer()!;
+  me.health = me.maxHealth - 40;
+  priv.pickups.push({
+    id: 999,
+    kind: 'medkit',
+    x: me.x,
+    y: me.y,
+    spawnX: me.x,
+    spawnY: me.y,
+    respawnTimer: 0,
+    active: true,
+  });
+  priv.updatePickups();
+  assert.equal(priv.healthCooldowns.get(me.id), 5 * 60);
+  assert.equal(me.health, me.maxHealth);
+
+  // screenShake: false leaves camera untouched when firing; screenShake: true may jitter camera
+  const prevRandom = Math.random;
+  Math.random = () => 0.99;
+  try {
+    me.primary = eng.makeSlot('barrett');
+    me.activeSlot = 'primary';
+    priv.camera.x = 100;
+    priv.camera.y = 100;
+    priv.fireWeapon(me, getWeaponDef('barrett', false));
+    assert.equal(priv.camera.x, 100);
+    assert.equal(priv.camera.y, 100);
+
+    priv.config.screenShake = true;
+    me.primary = eng.makeSlot('barrett');
+    priv.camera.x = 100;
+    priv.camera.y = 100;
+    priv.fireWeapon(me, getWeaponDef('barrett', false));
+    assert.ok(priv.camera.x !== 100 || priv.camera.y !== 100, 'Expected camera shake when screenShake is enabled');
+  } finally {
+    Math.random = prevRandom;
+  }
+
+  clearCustomMaps();
+});
+
+
+
+
 

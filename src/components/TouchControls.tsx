@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { InputState } from '../game/engine';
-import { computeMoveStickInput, type MoveDir } from '../game/touchLogic';
+import { AIM_FIRE_THRESHOLD, computeAimStickInput, computeMoveStickInput, type MoveDir } from '../game/touchLogic';
 
 interface TouchControlsProps {
   inputRef: React.MutableRefObject<InputState>;
@@ -133,27 +133,17 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   const updateAimStick = (cx: number, cy: number) => {
     const dx = cx - aimCenter.current.x;
     const dy = cy - aimCenter.current.y;
-    const dist = Math.hypot(dx, dy);
-    const clamped = Math.min(dist, KNOB_MAX);
-    const ang = Math.atan2(dy, dx);
-    const kx = dist > 0.01 ? Math.cos(ang) * clamped : 0;
-    const ky = dist > 0.01 ? Math.sin(ang) * clamped : 0;
-    const nx = kx / KNOB_MAX;
-    const ny = ky / KNOB_MAX;
-    const mag = Math.hypot(nx, ny);
+    const res = computeAimStickInput(dx, dy, KNOB_MAX);
 
     const inp = inputRef.current;
-    if (mag > 0.14) {
-      inp.twinAimActive = true;
-      inp.twinAimX = nx;
-      inp.twinAimY = ny;
-    }
-    const firing = mag > 0.36;
-    if (firing && !inp.fire) {
+    inp.twinAimActive = res.twinAimActive;
+    inp.twinAimX = res.twinAimX;
+    inp.twinAimY = res.twinAimY;
+    if (res.firing && !inp.fire) {
       inp.fireJustPressed = true;
     }
-    inp.fire = firing;
-    setAimKnob({ x: kx, y: ky, active: true, firing });
+    inp.fire = res.firing;
+    setAimKnob({ x: res.knobX, y: res.knobY, active: res.active, firing: res.firing });
   };
 
   const handleAimUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -163,6 +153,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     const inp = inputRef.current;
     inp.fire = false;
     inp.twinAimActive = false;
+    inp.twinAimX = 0;
+    inp.twinAimY = 0;
     setAimKnob({ x: 0, y: 0, active: false, firing: false });
   };
 
@@ -435,9 +427,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           <circle
             cx="48"
             cy="48"
-            r="16"
+            r={Math.round(KNOB_MAX * AIM_FIRE_THRESHOLD * 10) / 10}
             fill="none"
-            stroke="rgba(255, 218, 120, 0.25)"
+            stroke="rgba(255, 130, 90, 0.35)"
             strokeWidth="1"
             strokeDasharray="3 3"
           />

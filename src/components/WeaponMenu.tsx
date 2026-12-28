@@ -71,14 +71,14 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
     : undefined;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center sm:items-start sm:justify-start sm:pl-[5.5%] sm:pt-[14%] p-2 bg-black/40 sm:bg-transparent pointer-events-auto">
+    <div className="fixed inset-0 z-40 flex items-center justify-center sm:items-start sm:justify-start sm:pl-[5.5%] sm:pt-[14%] [@media(max-height:560px)]:items-center [@media(max-height:560px)]:justify-start [@media(max-height:560px)]:pl-3 [@media(max-height:560px)]:pt-1 [@media(max-height:560px)]:pb-1 p-2 [@media(max-height:560px)]:p-1 bg-black/40 sm:bg-transparent pointer-events-auto">
       {/* OpenSoldat LimboMenu (GameMenus.pas:160-170, InterfaceGraphics.pas:652-711) */}
       <div
-        className="w-full max-w-[300px] sm:w-[270px] max-h-[92dvh] flex flex-col bg-black/68 border border-white/20 font-mono-hud px-3 py-2.5 overflow-y-auto"
+        className="w-full max-w-[300px] sm:w-[270px] [@media(max-height:560px)]:w-[440px] [@media(max-height:560px)]:max-w-[92vw] max-h-[96dvh] flex flex-col bg-black/74 border border-white/20 font-mono-hud px-3 py-2.5 [@media(max-height:560px)]:px-2.5 [@media(max-height:560px)]:py-1.5 overflow-y-auto"
         style={panelStyle}
       >
-        <div className="flex items-center justify-between mb-1.5 pb-1 border-b border-white/15">
-          <span className="text-[11px] font-bold text-[#eaeaea]" style={textShadowStyle}>
+        <div className="flex items-center justify-between mb-1.5 pb-1 [@media(max-height:560px)]:mb-1 [@media(max-height:560px)]:pb-0.5 border-b border-white/15">
+          <span className="text-[11px] [@media(max-height:560px)]:text-[10px] font-bold text-[#eaeaea]" style={textShadowStyle}>
             Primary Weapon:
           </span>
           <div className="flex items-center gap-2">
@@ -98,7 +98,7 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-col">
+        <div className="flex flex-col [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-2 [@media(max-height:560px)]:gap-x-2 [@media(max-height:560px)]:gap-y-[1px]">
           {PRIMARY_WEAPON_IDS.map((id, idx) => {
             const w = getWeaponDef(id, realistic);
             const selected = selectedPrimary === id;
@@ -108,31 +108,31 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
                 type="button"
                 onClick={() => setSelectedPrimary(id)}
                 onDoubleClick={() => onConfirm(id, selectedSecondary)}
-                className="flex items-center gap-2 py-[3px] px-1 text-left cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px] transition-transform"
+                className="flex items-center gap-2 [@media(max-height:560px)]:gap-1.5 py-[3px] [@media(max-height:560px)]:py-[2px] px-1 text-left cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px] transition-transform"
                 style={{
                   color: selected ? '#37a537' : '#ffffff',
                   ...textShadowStyle,
                 }}
               >
-                <span className="w-[38px] flex items-center justify-center shrink-0">
-                  <SpriteIcon sprite={getInterfaceGunSprite(id)} width={34} height={14} />
+                <span className="w-[38px] [@media(max-height:560px)]:w-[30px] flex items-center justify-center shrink-0">
+                  <SpriteIcon sprite={getInterfaceGunSprite(id)} width={32} height={13} />
                 </span>
-                <span className="text-[12px] font-bold truncate flex-1">
+                <span className="text-[12px] [@media(max-height:560px)]:text-[10.5px] leading-tight font-bold truncate flex-1">
                   {(idx + 1) % 10} {w.name}
                 </span>
-                <span className="text-[10px] opacity-70 shrink-0">{w.ammo}</span>
+                <span className="text-[10px] [@media(max-height:560px)]:text-[9px] opacity-70 shrink-0">{w.ammo}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="mt-2.5 mb-1 pt-1.5 border-t border-white/15">
-          <span className="text-[11px] font-bold text-[#d6d6d6]" style={textShadowStyle}>
+        <div className="mt-2.5 mb-1 pt-1.5 [@media(max-height:560px)]:mt-1 [@media(max-height:560px)]:mb-0.5 [@media(max-height:560px)]:pt-1 border-t border-white/15">
+          <span className="text-[11px] [@media(max-height:560px)]:text-[10px] font-bold text-[#d6d6d6]" style={textShadowStyle}>
             Secondary Weapon:
           </span>
         </div>
 
-        <div className="flex flex-col">
+        <div className="flex flex-col [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-2 [@media(max-height:560px)]:gap-x-2 [@media(max-height:560px)]:gap-y-[1px]">
           {SECONDARY_WEAPON_IDS.map((id) => {
             const w = getWeaponDef(id, realistic);
             const selected = selectedSecondary === id;
@@ -142,34 +142,34 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
                 type="button"
                 onClick={() => setSelectedSecondary(id)}
                 onDoubleClick={() => onConfirm(selectedPrimary, id)}
-                className="flex items-center gap-2 py-[3px] px-1 text-left cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px] transition-transform"
+                className="flex items-center gap-2 [@media(max-height:560px)]:gap-1.5 py-[3px] [@media(max-height:560px)]:py-[2px] px-1 text-left cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px] transition-transform"
                 style={{
                   color: selected ? '#37a537' : '#ffffff',
                   ...textShadowStyle,
                 }}
               >
-                <span className="w-[38px] flex items-center justify-center shrink-0">
-                  <SpriteIcon sprite={getInterfaceGunSprite(id)} width={30} height={14} />
+                <span className="w-[38px] [@media(max-height:560px)]:w-[30px] flex items-center justify-center shrink-0">
+                  <SpriteIcon sprite={getInterfaceGunSprite(id)} width={28} height={13} />
                 </span>
-                <span className="text-[12px] font-bold truncate flex-1">{w.name}</span>
-                <span className="text-[10px] opacity-70 shrink-0">{id === 'knife' ? '—' : w.ammo}</span>
+                <span className="text-[12px] [@media(max-height:560px)]:text-[10.5px] leading-tight font-bold truncate flex-1">{w.name}</span>
+                <span className="text-[10px] [@media(max-height:560px)]:text-[9px] opacity-70 shrink-0">{id === 'knife' ? '—' : w.ammo}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="mt-3 pt-2 border-t border-white/15 flex items-center justify-between gap-2">
+        <div className="mt-3 pt-2 [@media(max-height:560px)]:mt-1.5 [@media(max-height:560px)]:pt-1 border-t border-white/15 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-2.5 py-1 text-[11px] bg-black/50 border border-white/20 text-[#d4dcd2] hover:text-white cursor-pointer"
+            className="px-2.5 py-1 [@media(max-height:560px)]:py-0.5 text-[11px] [@media(max-height:560px)]:text-[10px] bg-black/50 border border-white/20 text-[#d4dcd2] hover:text-white cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={() => onConfirm(selectedPrimary, selectedSecondary)}
-            className="soldat-btn-primary px-3.5 py-1 text-[11px] font-bold uppercase tracking-wider text-white cursor-pointer"
+            className="soldat-btn-primary px-3.5 py-1 [@media(max-height:560px)]:py-0.5 text-[11px] [@media(max-height:560px)]:text-[10px] font-bold uppercase tracking-wider text-white cursor-pointer"
           >
             Equip
           </button>

@@ -235,6 +235,8 @@ export interface Player {
   // Physics
   x: number;
   y: number;
+  prevX?: number;
+  prevY?: number;
   vx: number;
   vy: number;
   onGround: boolean;
@@ -391,6 +393,8 @@ export interface Bullet {
   degradeCount: number;
   vx: number;
   vy: number;
+  pvx?: number;
+  pvy?: number;
   hitMultiply: number;
   modHead: number;
   modChest: number;
@@ -400,6 +404,7 @@ export interface Bullet {
   baseSpeed: number;
   drag: number;
   timeout: number;
+  prevTimeout?: number;
   maxTimeout: number;
   bounces: number;
   whizzed?: boolean;
@@ -422,6 +427,8 @@ export interface Particle {
   gravity: number;
   drag: number;
   kind: 'blood' | 'spark' | 'smoke' | 'fire' | 'shell' | 'clip' | 'debris' | 'jet' | 'flash' | 'gib';
+  sparkStyle?: number;
+  scale?: number;
   sparkKind?:
     | 'odprysk'
     | 'odlamek1'
@@ -613,6 +620,7 @@ export interface GameConfig {
   survival: boolean;
   friendlyFire: boolean;
   bonusesEnabled: boolean;
+  bonusFrequency?: number;
   stationaryGunsEnabled: boolean;
   scoreLimit: number;
   timeLimitSec: number;
@@ -625,8 +633,33 @@ export interface GameConfig {
   jetColor: string;
   headStyle: 'helmet' | 'hat' | 'none';
   soundEnabled: boolean;
+  soundVolume?: number;
   showMinimap: boolean;
+  minimapAlpha?: number;
+  minimapScale?: number;
   showNames: boolean;
+  showKillFeed?: boolean;
+  showPlayerIndicator?: boolean;
+  cameraZoom?: number;
+  botDifficulty?: number;
+  botsChat?: boolean;
+  respawnTimeSec?: number;
+  maxGrenades?: number;
+  healthCooldownSec?: number;
+  infRedAward?: number;
+  infBlueLimitSec?: number;
+  htfPointsTimeSec?: number;
+  bonusBerserker?: boolean;
+  bonusPredator?: boolean;
+  bonusFlamegod?: boolean;
+  bonusVest?: boolean;
+  bonusCluster?: boolean;
+  bulletTime?: boolean;
+  skinColor?: string;
+  hairStyle?: number;
+  chainStyle?: number;
+  sniperLine?: boolean;
+  screenShake?: boolean;
 }
 
 export type AppPhase = 'menu' | 'playing' | 'paused' | 'ended';

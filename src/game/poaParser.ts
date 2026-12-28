@@ -69,7 +69,7 @@ const POA_DEFAULTS: Record<string, { speed: number; loop: boolean }> = {
  * mapped as Pos[p].X = -3 * X / 1.1, Pos[p].Y = -3 * Z.
  */
 export function parsePoaFile(text: string, fileName: string): PoaAnimation | null {
-  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trim());
   const frames: PoaFramePoint[][] = [new Array(MAX_POS_INDEX)];
   let numFrames = 1;
   let i = 0;
@@ -91,8 +91,8 @@ export function parsePoaFile(text: string, fileName: string): PoaAnimation | nul
     const r4 = lines[i++] ?? '';
     void r3;
     const p = parseInt(r1, 10);
-    const xVal = parseFloat(r2);
-    const zVal = parseFloat(r4);
+    const xVal = parseFloat(r2.replace(',', '.'));
+    const zVal = parseFloat(r4.replace(',', '.'));
     if (
       Number.isInteger(p) &&
       p >= 1 &&
@@ -111,7 +111,8 @@ export function parsePoaFile(text: string, fileName: string): PoaAnimation | nul
   const cleaned = frames.filter((f) => f.some((pt) => pt !== undefined));
   if (cleaned.length === 0) return null;
 
-  const name = fileName.replace(/\.poa$/i, '').toLowerCase();
+  const base = fileName.split(/[\\/]/).pop() ?? fileName;
+  const name = base.replace(/\.poa$/i, '').toLowerCase();
   const meta = POA_DEFAULTS[name];
 
   return {

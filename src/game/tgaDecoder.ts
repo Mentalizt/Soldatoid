@@ -66,12 +66,6 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = f
       r = g = b = bytes[srcOff];
     }
 
-    if (keyMode === 'lime' && r < 14 && g > 240 && b < 14) {
-      a = 0;
-    } else if (keyMode === 'black' && r < 10 && g < 10 && b < 10) {
-      a = 0;
-    }
-
     rgba[dst] = r;
     rgba[dst + 1] = g;
     rgba[dst + 2] = b;
@@ -107,6 +101,40 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = f
     }
   } else {
     return null;
+  }
+
+  // Apply color key after decoding so 32-bit TGAs with real alpha channels stay intact
+  if (keyMode === 'lime') {
+    if (bytesPerPixel === 4) {
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (rgba[i + 3] === 255 && rgba[i] < 4 && rgba[i + 1] > 251 && rgba[i + 2] < 4) {
+          rgba[i + 3] = 0;
+        }
+      }
+    } else {
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (rgba[i] < 14 && rgba[i + 1] > 240 && rgba[i + 2] < 14) {
+          rgba[i + 3] = 0;
+        }
+      }
+    }
+  } else if (keyMode === 'black') {
+    let hasAlpha = false;
+    if (bytesPerPixel === 4) {
+      for (let i = 3; i < rgba.length; i += 4) {
+        if (rgba[i] < 255) {
+          hasAlpha = true;
+          break;
+        }
+      }
+    }
+    if (!hasAlpha) {
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (rgba[i] < 10 && rgba[i + 1] < 10 && rgba[i + 2] < 10) {
+          rgba[i + 3] = 0;
+        }
+      }
+    }
   }
 
   const canvas = document.createElement('canvas');

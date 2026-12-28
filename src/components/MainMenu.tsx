@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getAssetSummary, importGameFiles, onAssetPackChange } from '../game/assetPack';
+import { BOTS_DIFFICULTY, DEFAULT_MAX_GRENADES, DEFAULT_SKINCOLOR, INF_REDAWARD } from '../game/constants';
 import { MAPS } from '../game/maps';
 import type { GameConfig, GameMode, TeamId } from '../game/types';
 import { getWeaponDef } from '../game/weapons';
@@ -12,17 +13,86 @@ interface MainMenuProps {
   onOpenWeapons: () => void;
 }
 
-type MenuTab = 'game' | 'player' | 'files';
+type MenuTab = 'game' | 'player' | 'options' | 'files';
 
-const MODES: { id: GameMode; label: string; desc: string }[] = [
-  { id: 'dm', label: 'DM', desc: 'Deathmatch' },
-  { id: 'pm', label: 'PM', desc: 'Pointmatch' },
-  { id: 'tm', label: 'TM', desc: 'Team Match' },
-  { id: 'ctf', label: 'CTF', desc: 'Capture Flag' },
-  { id: 'inf', label: 'INF', desc: 'Infiltration' },
-  { id: 'htf', label: 'HTF', desc: 'Hold the Flag' },
-  { id: 'rambo', label: 'RAMBO', desc: 'Rambo Match' },
+const MODES: { id: GameMode; label: string; desc: string; defaultScore: number }[] = [
+  { id: 'dm', label: 'DM', desc: 'Ölüm Maçı', defaultScore: 30 },
+  { id: 'pm', label: 'PM', desc: 'Nokta Maçı', defaultScore: 30 },
+  { id: 'tm', label: 'TM', desc: 'Takım Maçı', defaultScore: 60 },
+  { id: 'ctf', label: 'CTF', desc: 'Bayrak Kapmaca', defaultScore: 10 },
+  { id: 'rambo', label: 'RAMBO', desc: 'Rambo Maçı', defaultScore: 30 },
+  { id: 'inf', label: 'INF', desc: 'Sızma', defaultScore: 90 },
+  { id: 'htf', label: 'HTF', desc: 'Bayrak Tutma', defaultScore: 80 },
 ];
+
+const BOT_DIFFICULTIES: { value: number; label: string }[] = [
+  { value: 300, label: 'Acemi' },
+  { value: 200, label: 'Kolay' },
+  { value: 150, label: 'Orta' },
+  { value: 100, label: 'Normal' },
+  { value: 50, label: 'İmkansız' },
+];
+
+const TIME_LIMITS_MIN = [3, 5, 10, 15, 20, 30];
+
+const HAIR_STYLES: { value: number; label: string }[] = [
+  { value: 0, label: 'Yok' },
+  { value: 4, label: 'Normal' },
+  { value: 1, label: 'Rasta' },
+  { value: 2, label: 'Punk' },
+  { value: 3, label: 'Mr. T' },
+];
+
+const CHAIN_STYLES: { value: number; label: string }[] = [
+  { value: 0, label: 'Yok' },
+  { value: 1, label: 'Gümüş' },
+  { value: 2, label: 'Altın' },
+];
+
+const BONUS_FREQUENCIES: { value: number; label: string }[] = [
+  { value: 0, label: 'Kapalı' },
+  { value: 1, label: '1' },
+  { value: 2, label: '2' },
+  { value: 3, label: '3' },
+  { value: 4, label: '4' },
+  { value: 5, label: '5' },
+];
+
+const TabIcon: React.FC<{ id: MenuTab; active: boolean }> = ({ id, active }) => {
+  const stroke = active ? '#ffe8a3' : 'currentColor';
+  if (id === 'game') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] shrink-0" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <polygon points="6 4 20 12 6 20 6 4" fill={active ? '#e07d2a' : 'none'} />
+      </svg>
+    );
+  }
+  if (id === 'player') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] shrink-0" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 20c0-4 3.6-7 8-7s8 3 8 7" />
+      </svg>
+    );
+  }
+  if (id === 'options') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] shrink-0" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <line x1="4" y1="6" x2="20" y2="6" />
+        <circle cx="9" cy="6" r="2" fill="#121614" />
+        <line x1="4" y1="12" x2="20" y2="12" />
+        <circle cx="15" cy="12" r="2" fill="#121614" />
+        <line x1="4" y1="18" x2="20" y2="18" />
+        <circle cx="11" cy="18" r="2" fill="#121614" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] shrink-0" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </svg>
+  );
+};
 
 export const MainMenu: React.FC<MainMenuProps> = ({
   config,
@@ -98,330 +168,223 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         onChange({ mapId: res.firstMapId });
       }
       setPmsStatus({
-        text: res.imported > 0 ? `Loaded ${res.imported} file(s) & saved locally.` : 'No supported OpenSoldat files found.',
+        text:
+          res.imported > 0
+            ? `${res.imported} dosya yüklendi ve yerel olarak kaydedildi.`
+            : 'Desteklenen OpenSoldat dosyası bulunamadı.',
         isError: res.imported === 0,
       });
     } catch (err) {
       e.target.value = '';
       setPmsStatus({
-        text: err instanceof Error ? err.message : 'Failed to parse file.',
+        text: err instanceof Error ? err.message : 'Dosya okunamadı.',
         isError: true,
       });
     }
   };
 
   const selectedMap = MAPS.find((m) => m.id === config.mapId);
+  const currentMode = MODES.find((m) => m.id === config.mode) ?? MODES[0];
+  const currentBotDifficulty = config.botDifficulty ?? BOTS_DIFFICULTY;
+  const currentMaxGrenades = config.maxGrenades ?? DEFAULT_MAX_GRENADES;
+  const currentRespawnSec = config.respawnTimeSec ?? 3;
+  const currentHealthCooldownSec = config.healthCooldownSec ?? 2;
+  const currentBonusFrequency = config.bonusFrequency ?? (config.bonusesEnabled ? 3 : 0);
+  const currentInfRedAward = config.infRedAward ?? INF_REDAWARD;
+  const currentInfBlueLimitSec = config.infBlueLimitSec ?? 5;
+  const currentHtfPointsTimeSec = config.htfPointsTimeSec ?? 5;
+  const currentSoundVolume = config.soundVolume ?? 100;
+  const currentMinimapAlpha = config.minimapAlpha ?? 72;
+  const currentMinimapScale = config.minimapScale ?? 100;
+  const currentCameraZoom = config.cameraZoom ?? 0;
+  const currentTimeMin = Math.round(config.timeLimitSec / 60);
+  const currentSkinColor = config.skinColor ?? DEFAULT_SKINCOLOR;
+  const currentHairStyle = config.hairStyle ?? 0;
+  const currentChainStyle = config.chainStyle ?? 0;
+
+  const navItems: { id: MenuTab; label: string }[] = [
+    { id: 'game', label: 'Oyun' },
+    { id: 'player', label: 'Oyuncu' },
+    { id: 'options', label: 'Ayarlar' },
+    { id: 'files', label: 'Dosyalar' },
+  ];
+
+  const renderToggleRow = (
+    label: string,
+    desc: string,
+    enabled: boolean,
+    onToggle: () => void,
+    activeTone = 'bg-[#2c5c3e] border-[#7ce098] text-white'
+  ) => (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={enabled}
+      className="w-full min-h-[48px] px-3 py-2 flex items-center justify-between gap-3 border-b border-white/10 text-left cursor-pointer active:bg-white/5 transition-colors"
+    >
+      <span className="min-w-0">
+        <span className="block text-[13px] font-semibold text-[#f2eee0] truncate">{label}</span>
+        <span className="block text-[11px] text-[#9aa898] truncate">{desc}</span>
+      </span>
+      <span
+        className={`shrink-0 px-3 py-1.5 text-[11px] font-bold border whitespace-nowrap ${
+          enabled ? activeTone : 'bg-black/45 border-white/20 text-[#9aa898]'
+        }`}
+      >
+        {enabled ? 'Açık' : 'Kapalı'}
+      </span>
+    </button>
+  );
 
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center p-1.5 sm:p-4 bg-gradient-to-b from-black/45 via-black/30 to-black/65">
-      <div className="w-full max-w-[640px] max-h-[97dvh] flex flex-col bg-[#121614]/88 border border-white/20 font-mono-hud overflow-hidden shadow-2xl">
-        {/* Classic OpenSoldat Header */}
-        <div className="px-3 py-2 sm:px-4 sm:py-2.5 border-b border-white/15 flex items-center justify-between gap-2 bg-black/50 shrink-0">
-          <div className="flex items-baseline gap-2 min-w-0">
-            <h1 className="text-lg sm:text-2xl font-bold tracking-[0.06em] text-[#f2eee0] leading-none">
-              OPEN<span className="text-[#e07d2a]">SOLDAT</span>
-            </h1>
-            <span className="hidden sm:inline text-[10px] uppercase tracking-widest text-[#9aa898]">
-              Singleplayer
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onChange({ soundEnabled: !config.soundEnabled })}
-              className="px-2 py-1 bg-black/50 border border-white/20 text-[10px] uppercase text-[#d8e0d8] hover:border-white/40 cursor-pointer"
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#0e1210]/82 backdrop-blur-[2px] text-[#e8ece8] select-none">
+      {/* Compact Mobile Top Bar */}
+      <header className="min-h-[48px] [@media(max-height:520px)]:min-h-[42px] px-3 py-1 border-b border-white/15 bg-black/55 flex items-center justify-between gap-2 shrink-0">
+        <h1 className="text-lg font-bold tracking-[0.06em] text-[#f2eee0] whitespace-nowrap shrink-0 leading-none">
+          OPEN<span className="text-[#e07d2a]">SOLDAT</span>
+        </h1>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            title={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
+            aria-label={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
+            className={`min-h-[40px] [@media(max-height:520px)]:min-h-[34px] px-2.5 bg-black/50 border text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+              isFullscreen ? 'border-[#f4b876] text-[#ffe8a3]' : 'border-white/25 text-[#d8e0d8]'
+            }`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="w-4 h-4 shrink-0"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
             >
-              SFX: {config.soundEnabled ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              title={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
-              aria-label={isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran'}
-              className={`px-2 py-1 bg-black/50 border text-[10px] uppercase flex items-center gap-1 cursor-pointer ${
-                isFullscreen ? 'border-[#f4b876] text-[#ffe8a3]' : 'border-white/20 text-[#d8e0d8] hover:border-white/40'
+              {isFullscreen ? (
+                <>
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+                  <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+                  <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+                  <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+                </>
+              ) : (
+                <>
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+                  <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+                  <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+                  <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+                </>
+              )}
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      {/* Hidden shared file input */}
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".pms,.smod,.zip"
+        multiple
+        onChange={handlePmsUpload}
+        className="hidden"
+      />
+
+      {/* Scrollable Middle Zone */}
+      <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 [@media(max-height:520px)]:py-2">
+        <div className="w-full max-w-[760px] mx-auto space-y-4 [@media(max-height:520px)]:space-y-2.5">
+          {pmsStatus && (
+            <div
+              className={`px-3 py-2 text-xs border flex items-center justify-between gap-2 ${
+                pmsStatus.isError
+                  ? 'bg-[#4d1818]/80 border-[#ef4444]/60 text-[#ffc4c4]'
+                  : 'bg-[#1a3b28]/80 border-[#4ec95b]/50 text-[#c9ffd2]'
               }`}
             >
-              <svg
-                viewBox="0 0 24 24"
-                className="w-3 h-3 shrink-0"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+              <span>{pmsStatus.text}</span>
+              <button
+                type="button"
+                onClick={() => setPmsStatus(null)}
+                className="text-[11px] font-bold px-2 py-1 opacity-80 cursor-pointer"
+                aria-label="Bildirimi kapat"
               >
-                {isFullscreen ? (
-                  <>
-                    <path d="M8 3v3a2 2 0 0 1-2 2H3" />
-                    <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
-                    <path d="M3 16h3a2 2 0 0 1 2 2v3" />
-                    <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
-                  </>
-                ) : (
-                  <>
-                    <path d="M8 3H5a2 2 0 0 0-2 2v3" />
-                    <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
-                    <path d="M3 16v3a2 2 0 0 0 2 2h3" />
-                    <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
-                  </>
-                )}
-              </svg>
-              <span className="hidden sm:inline">{isFullscreen ? 'Çık' : 'Tam Ekran'}</span>
-            </button>
-          </div>
-        </div>
+                Kapat
+              </button>
+            </div>
+          )}
 
-        {/* Hidden shared file input */}
-        <input
-          ref={fileRef}
-          type="file"
-          accept=".pms,.smod,.zip"
-          multiple
-          onChange={handlePmsUpload}
-          className="hidden"
-        />
-
-        {/* Responsive Navigation: Horizontal tabs on mobile, left vertical menu on desktop (OpenSoldat classic) */}
-        <div className="flex flex-col sm:flex-row flex-1 min-h-0 overflow-hidden">
-          <nav className="grid grid-cols-3 sm:flex sm:flex-col sm:w-[136px] border-b sm:border-b-0 sm:border-r border-white/15 bg-black/40 shrink-0">
-            {(
-              [
-                { id: 'game', label: 'Start Game' },
-                { id: 'player', label: 'Player' },
-                { id: 'files', label: assetSummary.totalFiles > 0 ? `Files (${assetSummary.totalFiles})` : 'Files' },
-              ] as { id: MenuTab; label: string }[]
-            ).map((item) => {
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`px-2 py-2.5 sm:px-3 sm:py-2.5 text-[11px] sm:text-xs font-bold uppercase tracking-wider text-center sm:text-left border-b-2 sm:border-b-0 sm:border-l-2 cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-[#e07d2a]/20 text-[#ffe8a3] border-[#e07d2a]'
-                      : 'text-[#b6c2b4] border-transparent hover:bg-white/5 hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Active Tab Content */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-2.5 sm:p-4 space-y-3">
-            {pmsStatus && (
-              <div
-                className={`px-2.5 py-1.5 text-[10px] sm:text-[11px] border ${
-                  pmsStatus.isError
-                    ? 'bg-[#4d1818]/75 border-[#ef4444]/60 text-[#ffc4c4]'
-                    : 'bg-[#1a3b28]/75 border-[#4ec95b]/50 text-[#c9ffd2]'
-                }`}
-              >
-                {pmsStatus.text}
-              </div>
-            )}
-
-            {tab === 'game' && (
-              <>
-                {/* Game Mode row */}
-                <div>
-                  <div className="text-[10px] uppercase tracking-widest text-[#9aa898] mb-1">
-                    Game Mode
-                  </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1">
-                    {MODES.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() =>
-                          onChange({
-                            mode: m.id,
-                            playerTeam:
-                              m.id !== 'tm' && (config.playerTeam === 3 || config.playerTeam === 4)
-                                ? 1
-                                : config.playerTeam,
-                            scoreLimit:
-                              m.id === 'ctf'
-                                ? 10
-                                : m.id === 'inf'
-                                  ? 90
-                                  : m.id === 'htf'
-                                    ? 80
-                                    : m.id === 'tm'
-                                      ? 60
-                                      : 30,
-                          })
-                        }
-                        title={m.desc}
-                        className={`py-2 sm:py-1.5 text-[10px] font-bold border cursor-pointer ${
-                          config.mode === m.id
-                            ? 'bg-[#b85d19]/90 border-[#f4b876] text-white'
-                            : 'bg-black/45 border-white/15 text-[#b6c2b4] hover:border-white/35'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
+          {tab === 'game' && (
+            <>
+              {/* Game Mode */}
+              <section className="space-y-2">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h2 className="text-[13px] font-bold text-[#f2eee0]">Oyun Modu</h2>
+                  <span className="text-xs text-[#9aa898]">{currentMode.desc}</span>
                 </div>
+                <div className="grid grid-cols-4 [@media(min-width:560px)]:grid-cols-7 gap-1.5">
+                  {MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() =>
+                        onChange({
+                          mode: m.id,
+                          playerTeam:
+                            m.id !== 'tm' && (config.playerTeam === 3 || config.playerTeam === 4)
+                              ? 1
+                              : config.playerTeam,
+                          scoreLimit: m.defaultScore,
+                        })
+                      }
+                      className={`min-h-[44px] [@media(max-height:520px)]:min-h-[38px] text-xs font-bold border whitespace-nowrap cursor-pointer transition-colors ${
+                        config.mode === m.id
+                          ? 'bg-[#b85d19] border-[#f4b876] text-white'
+                          : 'bg-black/45 border-white/15 text-[#c2cec0]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
 
-                {/* Classic OpenSoldat Maps List */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[10px] uppercase tracking-widest text-[#9aa898]">
-                      Maps {selectedMap ? `— ${selectedMap.name}` : ''}
-                    </span>
+              {/* Mode Type & Team */}
+              <section className="grid grid-cols-1 [@media(min-width:560px)]:grid-cols-2 gap-3 pt-1 border-t border-white/10">
+                <div className="space-y-1.5">
+                  <div className="text-[13px] font-bold text-[#f2eee0]">Oyun Tipi</div>
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
-                      onClick={() => fileRef.current?.click()}
-                      className="text-[10px] uppercase text-[#f4c76c] hover:underline cursor-pointer"
+                      onClick={() => onChange({ realistic: false })}
+                      className={`min-h-[44px] [@media(max-height:520px)]:min-h-[38px] text-xs font-bold border whitespace-nowrap cursor-pointer ${
+                        !config.realistic
+                          ? 'bg-[#466344] border-[#8cc284] text-white'
+                          : 'bg-black/45 border-white/15 text-[#9aa898]'
+                      }`}
                     >
-                      + Load .PMS / .SMOD
+                      Normal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChange({ realistic: true })}
+                      className={`min-h-[44px] [@media(max-height:520px)]:min-h-[38px] text-xs font-bold border whitespace-nowrap cursor-pointer ${
+                        config.realistic
+                          ? 'bg-[#8a3529] border-[#eb8775] text-white'
+                          : 'bg-black/45 border-white/15 text-[#9aa898]'
+                      }`}
+                    >
+                      Gerçekçi
                     </button>
                   </div>
-
-                  {MAPS.length === 0 ? (
-                    <div className="border border-dashed border-[#e07d2a]/60 bg-black/45 px-3 py-4 text-center space-y-2">
-                      <div className="text-xs font-bold text-[#f2eee0]">
-                        Henüz oyun dosyası yüklenmedi
-                      </div>
-                      <p className="text-[10px] text-[#9aa898]">
-                        Kendi OpenSoldat klasörünü, <span className="text-[#f4c76c]">.smod / .zip</span> paketini veya <span className="text-[#f4c76c]">.pms</span> haritanı yükle.
-                      </p>
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setFilesOpen(true)}
-                          className="soldat-btn-primary px-3 py-1.5 text-[10px] font-bold uppercase text-white cursor-pointer"
-                        >
-                          Game Files
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => fileRef.current?.click()}
-                          className="px-3 py-1.5 bg-black/50 border border-[#f4c76c]/60 text-[10px] font-bold uppercase text-[#f4c76c] cursor-pointer"
-                        >
-                          .PMS / .SMOD
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="max-h-[132px] sm:max-h-[146px] overflow-y-auto border border-white/15 bg-black/55 divide-y divide-white/5">
-                      {MAPS.map((m) => {
-                        const selected = config.mapId === m.id;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => onChange({ mapId: m.id })}
-                            className={`w-full px-2.5 py-2 sm:py-1.5 flex items-center justify-between gap-2 text-left text-xs cursor-pointer ${
-                              selected
-                                ? 'bg-[#e07d2a]/30 text-white font-bold'
-                                : 'text-[#cbd4c8] hover:bg-white/5'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2 min-w-0">
-                              <span
-                                className="w-3.5 h-3.5 shrink-0 border border-white/25"
-                                style={{
-                                  background: `linear-gradient(180deg, ${m.theme.skyTop} 0%, ${m.theme.skyBottom} 100%)`,
-                                }}
-                              />
-                              <span className="truncate">{m.name}</span>
-                            </span>
-                            <span className="text-[10px] text-[#8d9c8c] shrink-0">{m.polys.length} poly</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
 
-                {/* Match Settings */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[10px] uppercase tracking-widest text-[#9aa898] mb-1">
-                      Bots: {assetSummary.botCount === 0 ? 0 : config.botCount}
-                    </label>
-                    {assetSummary.botCount === 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => setFilesOpen(true)}
-                        className="w-full py-1.5 px-2 bg-black/45 border border-white/15 text-[10px] text-[#9aa898] hover:text-[#f4c76c] cursor-pointer text-left truncate"
-                      >
-                        .bot dosyası yok
-                      </button>
-                    ) : (
-                      <input
-                        type="range"
-                        min={0}
-                        max={31}
-                        value={config.botCount}
-                        onChange={(e) => onChange({ botCount: Number(e.target.value) })}
-                        className="w-full accent-[#e07d2a] cursor-pointer mt-1"
-                      />
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] uppercase tracking-widest text-[#9aa898] mb-1">
-                      {config.mode === 'ctf' ? 'Cap Limit' : config.mode === 'htf' || config.mode === 'inf' ? 'Pt Limit' : 'Frag Limit'}
-                    </label>
-                    <select
-                      value={config.scoreLimit}
-                      onChange={(e) => onChange({ scoreLimit: Number(e.target.value) })}
-                      className="w-full px-2 py-1.5 bg-black/60 border border-white/20 text-xs text-[#f0f2ec] focus:outline-none focus:border-[#e07d2a]"
-                    >
-                      {(config.mode === 'ctf' ? [3, 5, 10, 15] : [10, 15, 25, 30, 40, 60, 80, 90]).map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="col-span-2 sm:col-span-1">
-                    <label className="block text-[10px] uppercase tracking-widest text-[#9aa898] mb-1">
-                      Mode Type
-                    </label>
-                    <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onChange({ realistic: false })}
-                        className={`py-1.5 text-[10px] font-bold border cursor-pointer ${
-                          !config.realistic
-                            ? 'bg-[#466344] border-[#8cc284] text-white'
-                            : 'bg-black/45 border-white/15 text-[#9aa898]'
-                        }`}
-                      >
-                        NORM
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChange({ realistic: true })}
-                        className={`py-1.5 text-[10px] font-bold border cursor-pointer ${
-                          config.realistic
-                            ? 'bg-[#8a3529] border-[#eb8775] text-white'
-                            : 'bg-black/45 border-white/15 text-[#9aa898]'
-                        }`}
-                      >
-                        REAL
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Team Selector (if team mode) */}
                 {isTeam && (
-                  <div>
-                    <div className="text-[10px] uppercase tracking-widest text-[#9aa898] mb-1">
-                      Team
-                    </div>
-                    <div className={`grid gap-1 ${config.mode === 'tm' ? 'grid-cols-4' : 'grid-cols-2'}`}>
+                  <div className="space-y-1.5">
+                    <div className="text-[13px] font-bold text-[#f2eee0]">Takım</div>
+                    <div className={`grid gap-1.5 ${config.mode === 'tm' ? 'grid-cols-4' : 'grid-cols-2'}`}>
                       {(config.mode === 'tm' ? ([1, 2, 3, 4] as TeamId[]) : ([1, 2] as TeamId[])).map((t) => {
                         const activeTeam =
                           config.playerTeam === 0 || (config.mode !== 'tm' && config.playerTeam > 2)
@@ -441,7 +404,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                             key={t}
                             type="button"
                             onClick={() => onChange({ playerTeam: t })}
-                            className={`py-1.5 text-[10px] font-bold uppercase border cursor-pointer ${
+                            className={`min-h-[44px] [@media(max-height:520px)]:min-h-[38px] text-xs font-bold border whitespace-nowrap truncate px-1 cursor-pointer ${
                               activeTeam === t ? activeCls : 'bg-black/45 border-white/15 text-[#9aa898]'
                             }`}
                           >
@@ -452,216 +415,672 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     </div>
                   </div>
                 )}
+              </section>
 
-                {/* Modifiers */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onChange({ survival: !config.survival })}
-                    className={`py-1.5 px-2 text-[10px] font-bold uppercase border cursor-pointer ${
-                      config.survival
-                        ? 'bg-[#6b4d1d]/90 border-[#f4c76c] text-[#ffe8a3]'
-                        : 'bg-black/40 border-white/15 text-[#8e9e8c]'
-                    }`}
-                  >
-                    Survival: {config.survival ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChange({ friendlyFire: !config.friendlyFire })}
-                    className={`py-1.5 px-2 text-[10px] font-bold uppercase border cursor-pointer ${
-                      config.friendlyFire
-                        ? 'bg-[#7d2626]/90 border-[#ff7c7c] text-[#ffd4d4]'
-                        : 'bg-black/40 border-white/15 text-[#8e9e8c]'
-                    }`}
-                  >
-                    FF: {config.friendlyFire ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChange({ bonusesEnabled: !config.bonusesEnabled })}
-                    className={`py-1.5 px-2 text-[10px] font-bold uppercase border cursor-pointer ${
-                      config.bonusesEnabled
-                        ? 'bg-[#2c5c3e]/85 border-[#7ce098] text-[#d8ffdf]'
-                        : 'bg-black/40 border-white/15 text-[#8e9e8c]'
-                    }`}
-                  >
-                    Bonus: {config.bonusesEnabled ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChange({ stationaryGunsEnabled: !config.stationaryGunsEnabled })}
-                    className={`py-1.5 px-2 text-[10px] font-bold uppercase border cursor-pointer ${
-                      config.stationaryGunsEnabled
-                        ? 'bg-[#5c4a24]/85 border-[#e0c665] text-[#fff0b3]'
-                        : 'bg-black/40 border-white/15 text-[#8e9e8c]'
-                    }`}
-                  >
-                    M2: {config.stationaryGunsEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {tab === 'player' && (
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[10px] uppercase tracking-widest text-[#9aa898] mb-1">
-                    Player Name
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={24}
-                    value={config.playerName}
-                    onChange={(e) => onChange({ playerName: e.target.value })}
-                    className="w-full px-2.5 py-2 bg-black/55 border border-white/20 text-xs text-[#f4f6f0] focus:outline-none focus:border-[#e07d2a]"
-                    placeholder="Soldier"
-                  />
-                </div>
-
-                <div>
-                  <div className="text-[10px] uppercase tracking-widest text-[#9aa898] mb-1.5">
-                    Colors
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-black/40 border border-white/15 p-2.5 text-[10px] text-[#cfd8cc]">
-                    <label className="flex items-center justify-between gap-2 cursor-pointer">
-                      <span>SHIRT</span>
-                      <input type="color" value={config.shirtColor} onChange={(e) => onChange({ shirtColor: e.target.value })} className="w-7 h-5 bg-transparent border-0 cursor-pointer" />
-                    </label>
-                    <label className="flex items-center justify-between gap-2 cursor-pointer">
-                      <span>PANTS</span>
-                      <input type="color" value={config.pantsColor} onChange={(e) => onChange({ pantsColor: e.target.value })} className="w-7 h-5 bg-transparent border-0 cursor-pointer" />
-                    </label>
-                    <label className="flex items-center justify-between gap-2 cursor-pointer">
-                      <span>HAIR</span>
-                      <input type="color" value={config.hairColor} onChange={(e) => onChange({ hairColor: e.target.value })} className="w-7 h-5 bg-transparent border-0 cursor-pointer" />
-                    </label>
-                    <label className="flex items-center justify-between gap-2 cursor-pointer">
-                      <span>JET</span>
-                      <input type="color" value={config.jetColor} onChange={(e) => onChange({ jetColor: e.target.value })} className="w-7 h-5 bg-transparent border-0 cursor-pointer" />
-                    </label>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="text-[10px] uppercase tracking-widest text-[#9aa898] mb-1.5">
-                    Head Style
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['helmet', 'hat', 'none'] as const).map((h) => (
-                      <button
-                        key={h}
-                        type="button"
-                        onClick={() => onChange({ headStyle: h })}
-                        className={`py-2 text-[11px] uppercase font-bold border cursor-pointer ${
-                          config.headStyle === h
-                            ? 'bg-[#466344] border-[#8cc284] text-white'
-                            : 'bg-black/45 border-white/15 text-[#9aa898]'
-                        }`}
-                      >
-                        {h}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="bg-black/40 border border-white/15 p-2.5 flex items-center justify-between gap-2">
+              {/* Map Selection */}
+              <section className="space-y-2 pt-1 border-t border-white/10">
+                <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[10px] uppercase tracking-widest text-[#9aa898]">
-                      Default Loadout
+                    <h2 className="text-[13px] font-bold text-[#f2eee0] truncate">
+                      Harita {selectedMap ? `· ${selectedMap.name}` : ''}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    className="min-h-[36px] px-2.5 text-xs font-bold text-[#f4c76c] border border-[#f4c76c]/45 bg-black/40 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Dosya Yükle
+                  </button>
+                </div>
+
+                {MAPS.length === 0 ? (
+                  <div className="border border-dashed border-[#e07d2a]/60 bg-black/45 px-4 py-5 text-center space-y-2.5">
+                    <div className="text-sm font-bold text-[#f2eee0]">Henüz harita yüklenmedi</div>
+                    <p className="text-xs text-[#9aa898]">
+                      OpenSoldat <span className="text-[#f4c76c]">.smod / .zip</span> paketi veya <span className="text-[#f4c76c]">.pms</span> harita yükleyin.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setFilesOpen(true)}
+                      className="soldat-btn-primary min-h-[44px] px-5 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Oyun Dosyalarını Aç
+                    </button>
+                  </div>
+                ) : (
+                  <div className="max-h-[196px] [@media(max-height:520px)]:max-h-[140px] overflow-y-auto border border-white/15 bg-black/50 divide-y divide-white/10">
+                    {MAPS.map((m) => {
+                      const selected = config.mapId === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => onChange({ mapId: m.id })}
+                          className={`w-full min-h-[46px] px-3 py-2 flex items-center gap-2.5 text-left cursor-pointer ${
+                            selected ? 'bg-[#e07d2a]/28 text-white font-bold' : 'text-[#d0dad0]'
+                          }`}
+                        >
+                          <span
+                            className="w-4 h-4 shrink-0 border border-white/25"
+                            style={{
+                              background: `linear-gradient(180deg, ${m.theme.skyTop} 0%, ${m.theme.skyBottom} 100%)`,
+                            }}
+                          />
+                          <span className="text-sm truncate">{m.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Match Settings */}
+              <section className="space-y-3 pt-1 border-t border-white/10">
+                <h2 className="text-[13px] font-bold text-[#f2eee0]">Maç Ayarları</h2>
+                <div className="grid grid-cols-2 [@media(min-width:560px)]:grid-cols-3 gap-2.5">
+                  <div className="col-span-2 [@media(min-width:560px)]:col-span-1 space-y-1">
+                    <div className="flex items-center justify-between text-xs text-[#b8c4b6]">
+                      <span>Bot Sayısı</span>
+                      <span className="font-mono-hud tabular-nums font-bold text-[#f2eee0]">
+                        {assetSummary.botCount === 0 ? 0 : config.botCount}
+                      </span>
                     </div>
-                    <div className="text-xs font-bold text-[#f2eee0] truncate mt-0.5">
-                      {getWeaponDef(config.primaryWeapon, config.realistic).name} / {getWeaponDef(config.secondaryWeapon, config.realistic).name}
+                    {assetSummary.botCount === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setFilesOpen(true)}
+                        className="w-full min-h-[44px] px-3 bg-black/45 border border-white/15 text-xs text-[#f4c76c] text-left cursor-pointer truncate"
+                      >
+                        .bot dosyası yükle
+                      </button>
+                    ) : (
+                      <input
+                        type="range"
+                        min={0}
+                        max={31}
+                        value={config.botCount}
+                        onChange={(e) => onChange({ botCount: Number(e.target.value) })}
+                        className="w-full accent-[#e07d2a] cursor-pointer h-10"
+                      />
+                    )}
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="block text-xs text-[#b8c4b6]">Bot Zorluğu</span>
+                    <select
+                      value={currentBotDifficulty}
+                      onChange={(e) => onChange({ botDifficulty: Number(e.target.value) })}
+                      className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] focus:outline-none focus:border-[#e07d2a]"
+                    >
+                      {BOT_DIFFICULTIES.map((d) => (
+                        <option key={d.value} value={d.value}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-xs text-[#b8c4b6]">
+                      {config.mode === 'ctf' ? 'Bayrak Limiti' : config.mode === 'htf' || config.mode === 'inf' ? 'Puan Limiti' : 'Skor Limiti'}
+                    </span>
+                    <select
+                      value={config.scoreLimit}
+                      onChange={(e) => onChange({ scoreLimit: Number(e.target.value) })}
+                      className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                    >
+                      {(config.mode === 'ctf' ? [3, 5, 10, 15, 20] : [10, 15, 25, 30, 40, 60, 80, 90, 120]).map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-xs text-[#b8c4b6]">Süre Limiti</span>
+                    <select
+                      value={TIME_LIMITS_MIN.includes(currentTimeMin) ? currentTimeMin : 10}
+                      onChange={(e) => onChange({ timeLimitSec: Number(e.target.value) * 60 })}
+                      className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                    >
+                      {TIME_LIMITS_MIN.map((min) => (
+                        <option key={min} value={min}>
+                          {min} dk
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-xs text-[#b8c4b6]">Doğma Süresi</span>
+                    <select
+                      value={currentRespawnSec}
+                      onChange={(e) => onChange({ respawnTimeSec: Number(e.target.value) })}
+                      className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 8, 10].map((s) => (
+                        <option key={s} value={s}>
+                          {s} sn
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-xs text-[#b8c4b6]">Maks. Bomba</span>
+                    <select
+                      value={currentMaxGrenades}
+                      onChange={(e) => onChange({ maxGrenades: Number(e.target.value) })}
+                      className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                    >
+                      {[0, 1, 2, 3, 4, 5].map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-xs text-[#b8c4b6]">Sağlık Bekleme</span>
+                    <select
+                      value={currentHealthCooldownSec}
+                      onChange={(e) => onChange({ healthCooldownSec: Number(e.target.value) })}
+                      className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                    >
+                      {[0, 1, 2, 3, 5, 10].map((s) => (
+                        <option key={s} value={s}>
+                          {s} sn
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="block text-xs text-[#b8c4b6]">Bonus Sıklığı</span>
+                    <select
+                      value={currentBonusFrequency}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        onChange({ bonusFrequency: val, bonusesEnabled: val > 0 });
+                      }}
+                      className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                    >
+                      {BONUS_FREQUENCIES.map((bf) => (
+                        <option key={bf.value} value={bf.value}>
+                          {bf.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {config.mode === 'inf' && (
+                    <>
+                      <label className="block space-y-1">
+                        <span className="block text-xs text-[#b8c4b6]">INF Kırmızı Ödül</span>
+                        <select
+                          value={currentInfRedAward}
+                          onChange={(e) => onChange({ infRedAward: Number(e.target.value) })}
+                          className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                        >
+                          {[10, 20, 30, 40, 50].map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="block text-xs text-[#b8c4b6]">INF Mavi Süre</span>
+                        <select
+                          value={currentInfBlueLimitSec}
+                          onChange={(e) => onChange({ infBlueLimitSec: Number(e.target.value) })}
+                          className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                        >
+                          {[1, 2, 3, 5, 10, 15, 20, 30].map((s) => (
+                            <option key={s} value={s}>
+                              {s} sn
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  )}
+
+                  {config.mode === 'htf' && (
+                    <label className="block space-y-1">
+                      <span className="block text-xs text-[#b8c4b6]">HTF Puan Süresi</span>
+                      <select
+                        value={currentHtfPointsTimeSec}
+                        onChange={(e) => onChange({ htfPointsTimeSec: Number(e.target.value) })}
+                        className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
+                      >
+                        {[1, 2, 3, 5, 10, 15, 20, 30].map((s) => (
+                          <option key={s} value={s}>
+                            {s} sn
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+
+                {currentBonusFrequency > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-white/10">
+                    <div className="text-xs font-semibold text-[#b8c4b6]">Bonus Türleri</div>
+                    <div className="grid grid-cols-3 [@media(min-width:560px)]:grid-cols-5 gap-1.5">
+                      {(
+                        [
+                          { key: 'bonusBerserker' as const, label: 'Berserker', active: config.bonusBerserker !== false },
+                          { key: 'bonusPredator' as const, label: 'Predator', active: config.bonusPredator !== false },
+                          { key: 'bonusFlamegod' as const, label: 'Flame God', active: config.bonusFlamegod !== false },
+                          { key: 'bonusVest' as const, label: 'Yelek', active: config.bonusVest !== false },
+                          { key: 'bonusCluster' as const, label: 'Cluster', active: config.bonusCluster !== false },
+                        ]
+                      ).map((b) => (
+                        <button
+                          key={b.key}
+                          type="button"
+                          onClick={() => onChange({ [b.key]: !b.active })}
+                          aria-pressed={b.active}
+                          className={`min-h-[42px] px-2 text-xs font-bold border whitespace-nowrap truncate cursor-pointer ${
+                            b.active
+                              ? 'bg-[#2c5c3e] border-[#7ce098] text-white'
+                              : 'bg-black/45 border-white/15 text-[#8a9888]'
+                          }`}
+                        >
+                          {b.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Modifiers */}
+              <section className="pt-1 border-t border-white/10">
+                <h2 className="text-[13px] font-bold text-[#f2eee0] mb-1">Kurallar</h2>
+                <div className="bg-black/35 border border-white/10 divide-y divide-white/10">
+                  {renderToggleRow(
+                    'Hayatta Kalma',
+                    'Ölen oyuncular tur bitene kadar bekler',
+                    config.survival,
+                    () => onChange({ survival: !config.survival }),
+                    'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                  )}
+                  {renderToggleRow(
+                    'Dost Ateşi',
+                    'Takım arkadaşlarına hasar verilebilir',
+                    config.friendlyFire,
+                    () => onChange({ friendlyFire: !config.friendlyFire }),
+                    'bg-[#7d2626] border-[#ff7c7c] text-[#ffd4d4]'
+                  )}
+                  {renderToggleRow(
+                    'Sabit M2 Tüfeği',
+                    'Haritadaki sabit makineli tüfekleri etkinleştir',
+                    config.stationaryGunsEnabled,
+                    () => onChange({ stationaryGunsEnabled: !config.stationaryGunsEnabled }),
+                    'bg-[#5c4a24] border-[#e0c665] text-[#fff0b3]'
+                  )}
+                  {renderToggleRow(
+                    'Bullet Time',
+                    'Tüm oyuncular ekrandayken öldürmelerde kısa ağır çekim',
+                    Boolean(config.bulletTime),
+                    () => onChange({ bulletTime: !config.bulletTime }),
+                    'bg-[#466344] border-[#8cc284] text-white'
+                  )}
+                  {renderToggleRow(
+                    'Bot Sohbeti',
+                    'Botların oyun içi sohbet mesajlarını göster',
+                    config.botsChat !== false,
+                    () => onChange({ botsChat: config.botsChat === false })
+                  )}
+                </div>
+              </section>
+            </>
+          )}
+
+          {tab === 'player' && (
+            <div className="space-y-4">
+              <section className="space-y-1.5">
+                <label className="block text-[13px] font-bold text-[#f2eee0]" htmlFor="player-name-input">
+                  Oyuncu Adı
+                </label>
+                <input
+                  id="player-name-input"
+                  type="text"
+                  maxLength={24}
+                  value={config.playerName}
+                  onChange={(e) => onChange({ playerName: e.target.value })}
+                  className="w-full min-h-[46px] px-3 bg-black/55 border border-white/20 text-sm text-[#f4f6f0] focus:outline-none focus:border-[#e07d2a]"
+                  placeholder="Major"
+                />
+              </section>
+
+              <section className="pt-1 border-t border-white/10">
+                <div className="min-h-[56px] py-2 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-bold text-[#f2eee0]">Varsayılan Silahlar</div>
+                    <div className="text-xs text-[#9aa898] truncate mt-0.5">
+                      {getWeaponDef(config.primaryWeapon, config.realistic).name} · {getWeaponDef(config.secondaryWeapon, config.realistic).name}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={onOpenWeapons}
-                    className="px-3 py-1.5 bg-black/60 border border-[#e07d2a]/70 text-[10px] font-bold uppercase text-[#ffe8a3] cursor-pointer shrink-0"
+                    className="min-h-[44px] px-4 bg-black/55 border border-[#e07d2a]/80 text-xs font-bold text-[#ffe8a3] whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Weapons
+                    Silah Seç
                   </button>
                 </div>
-              </div>
-            )}
+              </section>
 
-            {tab === 'files' && (
-              <div className="space-y-3">
-                <div className="bg-black/45 border border-white/15 p-3 space-y-2">
-                  <div className="text-[10px] uppercase tracking-widest text-[#9aa898]">
-                    Local OpenSoldat Files
+              <section className="space-y-2 pt-1 border-t border-white/10">
+                <h2 className="text-[13px] font-bold text-[#f2eee0]">Karakter Renkleri</h2>
+                <div className="grid grid-cols-2 [@media(min-width:560px)]:grid-cols-3 gap-2">
+                  {[
+                    { label: 'Gömlek', value: config.shirtColor, key: 'shirtColor' as const },
+                    { label: 'Pantolon', value: config.pantsColor, key: 'pantsColor' as const },
+                    { label: 'Saç', value: config.hairColor, key: 'hairColor' as const },
+                    { label: 'Ten', value: currentSkinColor, key: 'skinColor' as const },
+                    { label: 'Jet', value: config.jetColor, key: 'jetColor' as const },
+                  ].map((c) => (
+                    <label
+                      key={c.key}
+                      className="min-h-[46px] px-3 bg-black/45 border border-white/15 flex items-center justify-between gap-2 text-xs text-[#e0e8de] cursor-pointer"
+                    >
+                      <span>{c.label}</span>
+                      <input
+                        type="color"
+                        value={c.value}
+                        onChange={(e) => onChange({ [c.key]: e.target.value })}
+                        className="w-8 h-7 bg-transparent border-0 cursor-pointer"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </section>
+
+              <section className="space-y-2 pt-1 border-t border-white/10">
+                <h2 className="text-[13px] font-bold text-[#f2eee0]">Başlık Tipi</h2>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'helmet', label: 'Kask' },
+                      { id: 'hat', label: 'Şapka' },
+                      { id: 'none', label: 'Yok' },
+                    ] as const
+                  ).map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => onChange({ headStyle: h.id })}
+                      className={`min-h-[44px] text-xs font-bold border whitespace-nowrap cursor-pointer ${
+                        config.headStyle === h.id
+                          ? 'bg-[#466344] border-[#8cc284] text-white'
+                          : 'bg-black/45 border-white/15 text-[#9aa898]'
+                      }`}
+                    >
+                      {h.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="space-y-2 pt-1 border-t border-white/10">
+                <h2 className="text-[13px] font-bold text-[#f2eee0]">Saç Stili</h2>
+                <div className="grid grid-cols-3 [@media(min-width:560px)]:grid-cols-5 gap-1.5">
+                  {HAIR_STYLES.map((hs) => (
+                    <button
+                      key={hs.value}
+                      type="button"
+                      onClick={() => onChange({ hairStyle: hs.value })}
+                      className={`min-h-[44px] text-xs font-bold border whitespace-nowrap cursor-pointer ${
+                        currentHairStyle === hs.value
+                          ? 'bg-[#b85d19] border-[#f4b876] text-white'
+                          : 'bg-black/45 border-white/15 text-[#9aa898]'
+                      }`}
+                    >
+                      {hs.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="space-y-2 pt-1 border-t border-white/10">
+                <h2 className="text-[13px] font-bold text-[#f2eee0]">Zincir / Künye</h2>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {CHAIN_STYLES.map((cs) => (
+                    <button
+                      key={cs.value}
+                      type="button"
+                      onClick={() => onChange({ chainStyle: cs.value })}
+                      className={`min-h-[44px] text-xs font-bold border whitespace-nowrap cursor-pointer ${
+                        currentChainStyle === cs.value
+                          ? 'bg-[#5c4a24] border-[#e0c665] text-[#fff0b3]'
+                          : 'bg-black/45 border-white/15 text-[#9aa898]'
+                      }`}
+                    >
+                      {cs.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {tab === 'options' && (
+            <div className="space-y-4">
+              <section className="space-y-2">
+                <h2 className="text-[13px] font-bold text-[#f2eee0]">Ses</h2>
+                <div className="bg-black/35 border border-white/10 divide-y divide-white/10">
+                  {renderToggleRow(
+                    'Ses Efektleri',
+                    'Yüklü .wav / .ogg oyun seslerini çal',
+                    config.soundEnabled,
+                    () => onChange({ soundEnabled: !config.soundEnabled })
+                  )}
+                  <div className="px-3 py-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#f2eee0] font-semibold">Ses Seviyesi</span>
+                      <span className="font-mono-hud tabular-nums text-[#ffe8a3]">%{currentSoundVolume}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={currentSoundVolume}
+                      onChange={(e) => onChange({ soundVolume: Number(e.target.value) })}
+                      className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                    />
                   </div>
-                  <div className="text-xs text-[#d4dcd2]">
+                </div>
+              </section>
+
+              <section className="space-y-2 pt-1 border-t border-white/10">
+                <h2 className="text-[13px] font-bold text-[#f2eee0]">Görünüm</h2>
+                <div className="bg-black/35 border border-white/10 divide-y divide-white/10">
+                  {renderToggleRow(
+                    'Mini Harita',
+                    'Oyun sırasında köşede küçük haritayı göster',
+                    config.showMinimap,
+                    () => onChange({ showMinimap: !config.showMinimap })
+                  )}
+                  {config.showMinimap && (
+                    <>
+                      <div className="px-3 py-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-[#f2eee0] font-semibold">Mini Harita Saydamlığı</span>
+                          <span className="font-mono-hud tabular-nums text-[#ffe8a3]">%{currentMinimapAlpha}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={20}
+                          max={100}
+                          step={5}
+                          value={currentMinimapAlpha}
+                          onChange={(e) => onChange({ minimapAlpha: Number(e.target.value) })}
+                          className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                        />
+                      </div>
+                      <div className="px-3 py-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-[#f2eee0] font-semibold">Mini Harita Ölçeği</span>
+                          <span className="font-mono-hud tabular-nums text-[#ffe8a3]">%{currentMinimapScale}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={50}
+                          max={150}
+                          step={10}
+                          value={currentMinimapScale}
+                          onChange={(e) => onChange({ minimapScale: Number(e.target.value) })}
+                          className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                        />
+                      </div>
+                    </>
+                  )}
+                  <div className="px-3 py-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#f2eee0] font-semibold">Kamera Yakınlaştırma</span>
+                      <span className="font-mono-hud tabular-nums text-[#ffe8a3]">
+                        {currentCameraZoom === 0 ? 'Normal' : -currentCameraZoom > 0 ? `+${Math.round(-currentCameraZoom * 100)}%` : `${Math.round(-currentCameraZoom * 100)}%`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.25}
+                      max={0.2}
+                      step={0.05}
+                      value={-currentCameraZoom}
+                      onChange={(e) => onChange({ cameraZoom: Number((-Number(e.target.value)).toFixed(2)) })}
+                      className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                    />
+                  </div>
+                  {renderToggleRow(
+                    'Oyuncu İsimleri',
+                    'Takım arkadaşlarının isimlerini başlarında göster',
+                    config.showNames,
+                    () => onChange({ showNames: !config.showNames })
+                  )}
+                  {renderToggleRow(
+                    'Öldürme Listesi',
+                    'Sağ üstteki öldürme kayıtlarını göster',
+                    config.showKillFeed !== false,
+                    () => onChange({ showKillFeed: config.showKillFeed === false })
+                  )}
+                  {renderToggleRow(
+                    'Ekran Dışı Göstergeler',
+                    'Bayrak ve takım arkadaşı yön oklarını göster',
+                    config.showPlayerIndicator !== false,
+                    () => onChange({ showPlayerIndicator: config.showPlayerIndicator === false })
+                  )}
+                  {renderToggleRow(
+                    'Sniper Çizgisi',
+                    'Nişan hattında kılavuz çizgisi göster',
+                    Boolean(config.sniperLine),
+                    () => onChange({ sniperLine: !config.sniperLine }),
+                    'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                  )}
+                  {renderToggleRow(
+                    'Ekran Sarsıntısı',
+                    'Ateş ederken kamerayı sars',
+                    Boolean(config.screenShake),
+                    () => onChange({ screenShake: !config.screenShake }),
+                    'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {tab === 'files' && (
+            <div className="space-y-4">
+              <section className="space-y-3 bg-black/40 border border-white/15 p-3.5">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-bold text-[#f2eee0]">Yerel Oyun Dosyaları</h2>
+                  <p className="text-xs text-[#a8b6a6] tabular-nums">
                     {assetSummary.totalFiles > 0
-                      ? `${assetSummary.totalFiles} dosya yüklü (${MAPS.length} harita, ${assetSummary.botCount} bot).`
+                      ? `${assetSummary.totalFiles} dosya · ${MAPS.length} harita · ${assetSummary.botCount} bot`
                       : 'Henüz yerel paket yüklenmedi.'}
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setFilesOpen(true)}
-                      className="soldat-btn-primary px-3 py-1.5 text-[11px] font-bold uppercase text-white cursor-pointer"
-                    >
-                      Game Files
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fileRef.current?.click()}
-                      className="px-3 py-1.5 bg-black/50 border border-[#f4c76c]/60 text-[11px] font-bold uppercase text-[#f4c76c] cursor-pointer"
-                    >
-                      Load .PMS / .SMOD
-                    </button>
-                  </div>
+                  </p>
                 </div>
-
-                <div className="bg-black/35 border border-white/10 p-3 space-y-1.5">
-                  <div className="text-[10px] uppercase tracking-widest text-[#9aa898]">
-                    Controls
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 text-[10px] text-[#b6c2b4]">
-                    <span>A/D: Move</span>
-                    <span>W/S/X: Jump/Crouch/Prone</span>
-                    <span>RMB/Shift: Jet</span>
-                    <span>LMB: Fire</span>
-                    <span>E/G: Grenade</span>
-                    <span>R: Reload</span>
-                    <span>Q: Switch</span>
-                    <span>F: Drop</span>
-                    <span>W+S: Drop Flag</span>
-                    <span>B: Weapons</span>
-                    <span>Tab: Scores</span>
-                    <span>ESC: Menu</span>
-                  </div>
-                  <div className="text-[10px] text-[#8d9c8c] pt-1">
-                    Mobile: Toggle PAD button in-game for left/right touch controls.
-                  </div>
+                <div className="grid grid-cols-1 [@media(min-width:480px)]:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFilesOpen(true)}
+                    className="soldat-btn-primary min-h-[48px] px-4 text-xs font-bold text-white cursor-pointer"
+                  >
+                    Oyun Dosyalarını Yönet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    className="min-h-[48px] px-4 bg-black/55 border border-[#f4c76c]/60 text-xs font-bold text-[#f4c76c] cursor-pointer"
+                  >
+                    .PMS / .SMOD Yükle
+                  </button>
                 </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Sticky Bottom Action Bar */}
-        <div className="p-2.5 sm:px-4 sm:py-3 border-t border-white/15 bg-black/55 flex items-center gap-2 shrink-0">
-          {MAPS.length === 0 ? (
-            <button
-              type="button"
-              onClick={() => setFilesOpen(true)}
-              className="soldat-btn-primary w-full py-2.5 text-xs sm:text-sm font-bold uppercase tracking-[0.12em] text-white cursor-pointer"
-            >
-              Önce .PMS / Oyun Dosyası Yükle
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onStart}
-              className="soldat-btn-primary w-full py-2.5 text-xs sm:text-sm font-bold uppercase tracking-[0.14em] text-white cursor-pointer"
-            >
-              Start Game
-            </button>
+                <p className="text-[11px] text-[#8f9d8e]">
+                  Tüm .smod, .zip, .pms, .bot ve ses dosyaları sadece cihazınızda saklanır.
+                </p>
+              </section>
+            </div>
           )}
         </div>
-      </div>
+      </main>
+
+      {/* Mobile Bottom Thumb Zone: Start CTA + 4-tab Nav */}
+      <footer className="border-t border-white/15 bg-black/75 shrink-0 pb-[env(safe-area-inset-bottom)]">
+        <div className="flex flex-col [@media(max-height:520px)]:flex-row-reverse [@media(max-height:520px)]:items-stretch">
+          <div className="px-3 pt-2 pb-1.5 [@media(max-height:520px)]:p-1.5 [@media(max-height:520px)]:w-[190px] [@media(max-height:520px)]:shrink-0 [@media(max-height:520px)]:flex [@media(max-height:520px)]:items-center">
+            {MAPS.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => setFilesOpen(true)}
+                className="soldat-btn-primary w-full min-h-[48px] [@media(max-height:520px)]:min-h-[42px] px-3 text-sm font-bold tracking-[0.04em] text-white whitespace-nowrap cursor-pointer"
+              >
+                Dosya Yükle
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onStart}
+                className="soldat-btn-primary w-full min-h-[48px] [@media(max-height:520px)]:min-h-[42px] px-3 text-sm font-bold tracking-[0.06em] text-white whitespace-nowrap cursor-pointer"
+              >
+                Oyunu Başlat
+              </button>
+            )}
+          </div>
+
+          <nav
+            aria-label="Ana menü"
+            className="grid grid-cols-4 border-t border-white/10 [@media(max-height:520px)]:border-t-0 [@media(max-height:520px)]:flex-1"
+          >
+            {navItems.map((item) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`min-h-[54px] [@media(max-height:520px)]:min-h-[50px] px-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#e07d2a]/18 text-[#ffe8a3] border-t-2 [@media(max-height:520px)]:border-t-0 [@media(max-height:520px)]:border-b-2 border-[#e07d2a]'
+                      : 'text-[#9aa898] border-t-2 [@media(max-height:520px)]:border-t-0 [@media(max-height:520px)]:border-b-2 border-transparent'
+                  }`}
+                >
+                  <TabIcon id={item.id} active={active} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </footer>
 
       {filesOpen && (
         <GameFilesModal

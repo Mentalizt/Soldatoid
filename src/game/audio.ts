@@ -8,6 +8,7 @@ import type { WeaponId } from './types';
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private enabled = true;
+  private volume = 1;
   private masterGain: GainNode | null = null;
   private lastJetTick = 0;
   private grenadeEffectTimer = 0;
@@ -41,7 +42,14 @@ class SoundEngine {
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(enabled ? 0.45 : 0, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(enabled ? 0.45 * this.volume : 0, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  public setVolume(vol01: number): void {
+    this.volume = Math.min(1, Math.max(0, vol01));
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.enabled ? 0.45 * this.volume : 0, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -113,7 +121,7 @@ class SoundEngine {
       if (!AC) return;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.enabled ? 0.45 : 0;
+      this.masterGain.gain.value = this.enabled ? 0.45 * this.volume : 0;
       this.masterGain.connect(this.ctx.destination);
       for (const key of this.rawSoundBytes.keys()) {
         void this.decodeKey(key);

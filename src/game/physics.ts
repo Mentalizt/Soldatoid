@@ -1,4 +1,5 @@
-import { getPoaAnimation } from './assetPack';
+import { getPoaAnimation, getPoObject } from './assetPack';
+import { scalePoPoints } from './poParser';
 import {
   BACKGROUND_NORMAL,
   BACKGROUND_POLY_NONE,
@@ -397,21 +398,33 @@ const DEFAULT_GOSTEK_REST: Vec2[] = [
 ];
 
 export function createGostekSkeleton(x: number, y: number, facing: 1 | -1 = 1): ParticleSystemState {
+  const customPo = getPoObject('gostek');
+  const scaledPo = customPo && customPo.pointCount >= 24 ? scalePoPoints(customPo, 3) : null;
+  const restPts = scaledPo ?? DEFAULT_GOSTEK_REST;
   const ps = createParticleSystem(24, GOSTEK_GRAVITY_MULT, 0.99, GOSTEK_VDAMPING, 1);
   // Inactive constraint padded at index 0 so Pascal constraint indices 1..30 match 1:1
   ps.constraints.push({ active: false, partA: 1, partB: 1, restLength: 1 });
   for (let i = 1; i <= 24; i++) {
-    ps.pos[i] = { x: x + facing * DEFAULT_GOSTEK_REST[i].x, y: y + DEFAULT_GOSTEK_REST[i].y };
+    const pt = restPts[i] ?? DEFAULT_GOSTEK_REST[i];
+    ps.pos[i] = { x: x + facing * pt.x, y: y + pt.y };
     ps.oldPos[i] = { x: ps.pos[i].x, y: ps.pos[i].y };
   }
   // Sprites.pas:551,554 writes Pos[25] inside the fixed particle array
   ps.pos[25] = { ...ps.pos[5] };
   ps.oldPos[25] = { ...ps.oldPos[5] };
   const addC = (a: number, b: number) => {
-    const da = DEFAULT_GOSTEK_REST[a];
-    const db = DEFAULT_GOSTEK_REST[b];
+    const da = restPts[a] ?? DEFAULT_GOSTEK_REST[a];
+    const db = restPts[b] ?? DEFAULT_GOSTEK_REST[b];
     makeConstraint(ps, a, b, Math.hypot(db.x - da.x, db.y - da.y));
   };
+  if (customPo && scaledPo && customPo.constraints.length > 0) {
+    for (const c of customPo.constraints) {
+      if (c.a >= 1 && c.a <= 24 && c.b >= 1 && c.b <= 24) {
+        addC(c.a, c.b);
+      }
+    }
+    return ps;
+  }
   // Exact 30 constraints from opensoldat/base shared/objects/gostek.po (severable: 2, 4, 20, 21, 23)
   addC(2, 3); // 1
   addC(3, 6); // 2 (severable)
@@ -447,22 +460,30 @@ export function createGostekSkeleton(x: number, y: number, facing: 1 | -1 = 1): 
 }
 
 export function createFlagSkeleton(x: number, y: number, team: TeamId): ParticleSystemState {
+  const customPo = getPoObject('flag');
+  const scaledPo = customPo && customPo.pointCount >= 4 ? scalePoPoints(customPo, FLAG_SCALE) : null;
   const ps = createParticleSystem(4, FLAG_GRAVITY_MULT, 0.99, FLAG_VDAMPING, 1);
   // Exact LoadPOObject('objects/flag.po', 4.0): P.X = -X * 4 / 1.2, P.Y = -Z * 4
-  ps.pos[1] = { x: 0, y: 3 * FLAG_SCALE };
-  ps.pos[2] = { x: 0, y: -3 * FLAG_SCALE };
-  ps.pos[3] = { x: (-3 * FLAG_SCALE) / 1.2, y: -3 * FLAG_SCALE };
-  ps.pos[4] = { x: (-3 * FLAG_SCALE) / 1.2, y: 0 };
+  ps.pos[1] = scaledPo?.[1] ? { ...scaledPo[1] } : { x: 0, y: 3 * FLAG_SCALE };
+  ps.pos[2] = scaledPo?.[2] ? { ...scaledPo[2] } : { x: 0, y: -3 * FLAG_SCALE };
+  ps.pos[3] = scaledPo?.[3] ? { ...scaledPo[3] } : { x: (-3 * FLAG_SCALE) / 1.2, y: -3 * FLAG_SCALE };
+  ps.pos[4] = scaledPo?.[4] ? { ...scaledPo[4] } : { x: (-3 * FLAG_SCALE) / 1.2, y: 0 };
   if (team === 1) {
     // Things.pas:196-201: Alpha and Bravo flags face each other
     ps.pos[3].x = 12;
     ps.pos[4].x = 12;
   }
   for (let i = 1; i <= 4; i++) ps.oldPos[i] = { ...ps.pos[i] };
-  makeConstraint(ps, 1, 2);
-  makeConstraint(ps, 2, 3);
-  makeConstraint(ps, 3, 4);
-  makeConstraint(ps, 4, 1);
+  if (customPo && scaledPo && customPo.constraints.length > 0) {
+    for (const c of customPo.constraints) {
+      if (c.a >= 1 && c.a <= 4 && c.b >= 1 && c.b <= 4) makeConstraint(ps, c.a, c.b);
+    }
+  } else {
+    makeConstraint(ps, 1, 2);
+    makeConstraint(ps, 2, 3);
+    makeConstraint(ps, 3, 4);
+    makeConstraint(ps, 4, 1);
+  }
   moveSkeleton(ps, x, y, false);
   return ps;
 }
@@ -474,22 +495,30 @@ export function createBoxSkeleton(
 ): ParticleSystemState {
   // Exact Things.pas:395-470 & opensoldat/base shared/objects/kit.po scaled by KIT_SCALE (2.15)
   // kit.po: P1(0,0,0), P2(5,0,0), P3(5,0,4), P4(0,0,4); constraints (4,3),(3,2),(2,1),(1,4),(4,2),(3,1)
+  const customPo = getPoObject('kit');
+  const scaledPo = customPo && customPo.pointCount >= 4 ? scalePoPoints(customPo, KIT_SCALE) : null;
   const grav =
     kind === 'medkit' ? 1.05 : kind === 'grenades' || kind === 'clusters' ? 1.07 : 1.17;
   const ps = createParticleSystem(4, grav, 0.99, 0.989, 1);
   const w = (-5 * KIT_SCALE) / 1.2;
   const h = -4 * KIT_SCALE;
-  ps.pos[1] = { x: 0, y: 0 };
-  ps.pos[2] = { x: w, y: 0 };
-  ps.pos[3] = { x: w, y: h };
-  ps.pos[4] = { x: 0, y: h };
+  ps.pos[1] = scaledPo?.[1] ? { ...scaledPo[1] } : { x: 0, y: 0 };
+  ps.pos[2] = scaledPo?.[2] ? { ...scaledPo[2] } : { x: w, y: 0 };
+  ps.pos[3] = scaledPo?.[3] ? { ...scaledPo[3] } : { x: w, y: h };
+  ps.pos[4] = scaledPo?.[4] ? { ...scaledPo[4] } : { x: 0, y: h };
   for (let i = 1; i <= 4; i++) ps.oldPos[i] = { ...ps.pos[i] };
-  makeConstraint(ps, 4, 3);
-  makeConstraint(ps, 3, 2);
-  makeConstraint(ps, 2, 1);
-  makeConstraint(ps, 1, 4);
-  makeConstraint(ps, 4, 2);
-  makeConstraint(ps, 3, 1);
+  if (customPo && scaledPo && customPo.constraints.length > 0) {
+    for (const c of customPo.constraints) {
+      if (c.a >= 1 && c.a <= 4 && c.b >= 1 && c.b <= 4) makeConstraint(ps, c.a, c.b);
+    }
+  } else {
+    makeConstraint(ps, 4, 3);
+    makeConstraint(ps, 3, 2);
+    makeConstraint(ps, 2, 1);
+    makeConstraint(ps, 1, 4);
+    makeConstraint(ps, 4, 2);
+    makeConstraint(ps, 3, 1);
+  }
   moveSkeleton(ps, x, y, false);
   return ps;
 }
@@ -531,11 +560,13 @@ export function createRifleSkeleton(
   deadMeat = false
 ): ParticleSystemState {
   const spec = WEAPON_SKELETON_SPEC[weaponId] ?? WEAPON_SKELETON_SPEC.ak74;
+  const customPo = getPoObject('karabin');
+  const scaledPo = customPo && customPo.pointCount >= 2 ? scalePoPoints(customPo, spec.scale) : null;
   const ps = createParticleSystem(2, spec.grav, 0.99, spec.vDamp, 1);
   // Exact LoadPOObject('objects/karabin.po', Scale): P1=(0, 2*Scale), P2=(0, -2*Scale), 1 constraint (P2-P1)
   const half = 2 * spec.scale;
-  ps.pos[1] = { x: 0, y: half };
-  ps.pos[2] = { x: 0, y: -half };
+  ps.pos[1] = scaledPo?.[1] ? { ...scaledPo[1] } : { x: 0, y: half };
+  ps.pos[2] = scaledPo?.[2] ? { ...scaledPo[2] } : { x: 0, y: -half };
   if (weaponId === 'knife') {
     // Exact Things.pas:493-501: swap Pos[1] and Pos[2] then add random X jitter
     const tmp = ps.pos[2];
@@ -545,7 +576,13 @@ export function createRifleSkeleton(
     ps.pos[2].x -= Math.random();
   }
   for (let i = 1; i <= 2; i++) ps.oldPos[i] = { ...ps.pos[i] };
-  makeConstraint(ps, 2, 1);
+  if (customPo && scaledPo && customPo.constraints.length > 0) {
+    for (const c of customPo.constraints) {
+      if (c.a >= 1 && c.a <= 2 && c.b >= 1 && c.b <= 2) makeConstraint(ps, c.a, c.b);
+    }
+  } else {
+    makeConstraint(ps, 2, 1);
+  }
   moveSkeleton(ps, x, y, false);
 
   // Exact Things.pas:560-585 weapon throw velocity & angular spin impulse
@@ -781,19 +818,30 @@ export function updateGostekJoints(
 
   if (!nonAimAnim) {
     const sh = skeleton.pos[16];
+    const closeToShoulder = Math.hypot(sh.x - aimX, sh.y - aimY) < 12;
     const arm15 = bodyAnim.id === ANIM_ID.THROW ? -5 : -7;
-    let dx15 = skeleton.pos[15].x - aimX;
-    let dy15 = skeleton.pos[15].y - aimY;
-    const l15 = Math.hypot(dx15, dy15) || 1;
+    let dx15 = closeToShoulder ? sh.x - aimX : skeleton.pos[15].x - aimX;
+    let dy15 = closeToShoulder ? sh.y - aimY : skeleton.pos[15].y - aimY;
+    let l15 = Math.hypot(dx15, dy15);
+    if (l15 < 1e-4) {
+      dx15 = -facing;
+      dy15 = 0;
+      l15 = 1;
+    }
     dx15 /= l15;
     dy15 /= l15;
     skeleton.pos[15].x = sh.x + dx15 * arm15;
     skeleton.pos[15].y = sh.y + dy15 * arm15;
 
     const arm19 = bodyAnim.id === ANIM_ID.THROW ? -6 : -8;
-    let dx19 = skeleton.pos[19].x - aimX;
-    let dy19 = skeleton.pos[19].y - aimY;
-    const l19 = Math.hypot(dx19, dy19) || 1;
+    let dx19 = closeToShoulder ? sh.x - aimX : skeleton.pos[19].x - aimX;
+    let dy19 = closeToShoulder ? sh.y - 4 - aimY : skeleton.pos[19].y - aimY;
+    let l19 = Math.hypot(dx19, dy19);
+    if (l19 < 1e-4) {
+      dx19 = -facing;
+      dy19 = 0;
+      l19 = 1;
+    }
     dx19 /= l19;
     dy19 /= l19;
     skeleton.pos[19].x = sh.x + dx19 * arm19;

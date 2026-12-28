@@ -1,9 +1,10 @@
 import JSZip from 'jszip';
 import { sound } from './audio';
 import { parseBotFile, type ParsedBotProfile } from './botParser';
-import { clearCustomMaps, registerCustomMap, reorderMapsByList } from './maps';
+import { clearCustomMaps, MAPS, registerCustomMap, reorderMapsByList } from './maps';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile, type PoaAnimation } from './poaParser';
+import { parsePoFile, type PoObject } from './poParser';
 import { decodeTgaToCanvas, type TgaColorKey } from './tgaDecoder';
 import type { MapDef, WeaponDef, WeaponId } from './types';
 import { clearWeaponIniOverrides, setWeaponIniOverrides } from './weapons';
@@ -18,6 +19,7 @@ export type AssetCategory =
   | 'sound'
   | 'bot'
   | 'poa'
+  | 'po'
   | 'mapsList'
   | 'weaponsIni'
   | 'weaponsRealisticIni'
@@ -42,6 +44,7 @@ export interface AssetPackSummary {
   soundCount: number;
   botCount: number;
   poaCount: number;
+  poCount: number;
   hasWeaponsIni: boolean;
   hasWeaponsRealisticIni: boolean;
   hasModIni: boolean;
@@ -69,6 +72,7 @@ const KNOWN_ROOT_DIRS = [
   'interface-gfx/',
   'objects-gfx/',
   'textures/',
+  'objects/',
   'anims/',
   'sfx/',
   'bots/',
@@ -113,6 +117,7 @@ const INTERFACE_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement
 const SPARKS_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const OBJECTS_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const POA_CACHE = new Map<string, PoaAnimation>();
+const PO_CACHE = new Map<string, PoObject>();
 const BOT_PROFILES: ParsedBotProfile[] = [];
 const IMPORTED_MAPS: { id: string; name: string; fileName: string; polys: number }[] = [];
 const SOUND_KEYS = new Set<string>();
@@ -129,6 +134,7 @@ let mapsListOrder: string[] = [];
 let hasWeaponsIni = false;
 let hasWeaponsRealisticIni = false;
 let hasModIni = false;
+const ASSET_SIZES = new Map<string, number>();
 let totalBytes = 0;
 let listeners: Array<() => void> = [];
 let restoredOnce = false;
@@ -216,14 +222,29 @@ function stripExt(name: string): string {
   return name.replace(/\.[^.]+$/, '');
 }
 
+function findDirSegmentIndex(norm: string, dir: string): number {
+  let start = 0;
+  while (start < norm.length) {
+    const idx = norm.indexOf(dir, start);
+    if (idx === -1) return -1;
+    if (idx === 0 || norm[idx - 1] === '/') return idx;
+    start = idx + 1;
+  }
+  return -1;
+}
+
+function hasDirSegment(norm: string, dir: string): boolean {
+  return findDirSegmentIndex(norm, dir) !== -1;
+}
+
 /**
  * Normalizes any archive/folder path so it starts at the canonical OpenSoldat
  * subdirectory (e.g. "opensoldat/gostek-gfx/team2/klata.bmp" -> "gostek-gfx/team2/klata.bmp").
  */
 function normalizeAssetRelPath(rawPath: string): string {
-  const norm = rawPath.replace(/\\/g, '/').toLowerCase().replace(/^\/+/, '');
+  const norm = rawPath.replace(/\\/g, '/').toLowerCase().replace(/^(\.\/|\/)+/, '');
   for (const dir of KNOWN_ROOT_DIRS) {
-    const idx = norm.indexOf(dir);
+    const idx = findDirSegmentIndex(norm, dir);
     if (idx !== -1) {
       return norm.slice(idx);
     }
@@ -234,11 +255,12 @@ function normalizeAssetRelPath(rawPath: string): string {
 function classifyPath(rawPath: string): AssetCategory | null {
   const norm = rawPath.replace(/\\/g, '/').toLowerCase();
   const name = baseName(norm);
-  if (!name || name.startsWith('.') || norm.includes('__macosx/')) return null;
+  if (!name || name.startsWith('.') || hasDirSegment(norm, '__macosx/')) return null;
 
   if (name.endsWith('.pms')) return 'map';
   if (name.endsWith('.bot')) return 'bot';
   if (name.endsWith('.poa')) return 'poa';
+  if (name.endsWith('.po')) return 'po';
   if (name === 'mapslist.txt') return 'mapsList';
   if (name === 'weapons_realistic.ini') return 'weaponsRealisticIni';
   if (name === 'weapons.ini') return 'weaponsIni';
@@ -247,13 +269,13 @@ function classifyPath(rawPath: string): AssetCategory | null {
   if (/\.(wav|ogg|mp3)$/.test(name)) return 'sound';
 
   if (/\.(png|bmp|tga|jpg|jpeg|webp)$/.test(name)) {
-    if (norm.includes('gostek-gfx/')) return 'gostekGfx';
-    if (norm.includes('weapons-gfx/')) return 'weaponGfx';
-    if (norm.includes('scenery-gfx/')) return 'scenery';
-    if (norm.includes('sparks-gfx/')) return 'interfaceGfx';
-    if (norm.includes('interface-gfx/') || norm.includes('custom-interfaces/')) return 'interfaceGfx';
-    if (norm.includes('objects-gfx/') || norm.includes('textures/objects/')) return 'interfaceGfx';
-    if (norm.includes('textures/')) return 'texture';
+    if (hasDirSegment(norm, 'gostek-gfx/')) return 'gostekGfx';
+    if (hasDirSegment(norm, 'weapons-gfx/')) return 'weaponGfx';
+    if (hasDirSegment(norm, 'scenery-gfx/')) return 'scenery';
+    if (hasDirSegment(norm, 'sparks-gfx/')) return 'interfaceGfx';
+    if (hasDirSegment(norm, 'interface-gfx/') || hasDirSegment(norm, 'custom-interfaces/')) return 'interfaceGfx';
+    if (hasDirSegment(norm, 'objects-gfx/') || hasDirSegment(norm, 'textures/objects/')) return 'interfaceGfx';
+    if (hasDirSegment(norm, 'textures/')) return 'texture';
     return null;
   }
 
@@ -425,6 +447,7 @@ const INI_SECTION_MAP: Record<string, WeaponId> = {
   'ruger 77': 'ruger',
   'm79': 'm79',
   'barret m82a1': 'barrett',
+  'barrett m82a1': 'barrett',
   'fn minimi': 'm249',
   'xm214 minigun': 'minigun',
   'ussocom': 'colt',
@@ -446,8 +469,8 @@ export function parseWeaponsIni(text: string): Partial<Record<WeaponId, Partial<
   let currentId: WeaponId | null = null;
 
   for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith(';') || line.startsWith('#') || line.startsWith('//')) continue;
+    const line = stripInlineComment(rawLine);
+    if (!line) continue;
 
     if (line.startsWith('[') && line.endsWith(']')) {
       const section = line.slice(1, -1).trim().toLowerCase();
@@ -543,7 +566,15 @@ export function decodeIniText(buf: ArrayBuffer): string {
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     return new TextDecoder('utf-8').decode(bytes.subarray(3)).replace(/^\uFEFF/, '');
   }
-  return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '');
+  } catch {
+    try {
+      return new TextDecoder('windows-1252').decode(bytes).replace(/^\uFEFF/, '');
+    } catch {
+      return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+    }
+  }
 }
 
 function stripInlineComment(line: string): string {
@@ -569,7 +600,7 @@ function registerModIniData(rawPath: string, text: string): void {
   const parsed = parseModIni(text);
   const rawNorm = rawPath.replace(/\\/g, '/').toLowerCase().replace(/^(\.\/|\/)+/, '');
   let targetScaleMap: Map<string, number>;
-  if (rawNorm.includes('custom-interfaces/')) {
+  if (hasDirSegment(rawNorm, 'custom-interfaces/')) {
     targetScaleMap = SCALE_OVERRIDES_UI;
   } else if (
     rawNorm === 'mod.ini' ||
@@ -705,10 +736,16 @@ export function getImageScale(imagePath: string, rawPath?: string): number {
   const norm = normalizeScaleKey(imagePath);
   const rawNorm = rawPath ? normalizeScaleKey(rawPath) : '';
 
-  if (norm.startsWith('interface-gfx/') && SCALE_OVERRIDES_UI.size > 0) {
-    const subNorm = norm.slice('interface-gfx/'.length);
+  if (
+    SCALE_OVERRIDES_UI.size > 0 &&
+    (norm.startsWith('interface-gfx/') || norm.startsWith('custom-interfaces/'))
+  ) {
+    const subNorm = norm.startsWith('interface-gfx/')
+      ? norm.slice('interface-gfx/'.length)
+      : norm.replace(/^custom-interfaces\/[^/]+\//, '').replace(/^interface-gfx\//, '');
     const uiHit =
       lookupScaleKeyOrDir(SCALE_OVERRIDES_UI, norm) ??
+      lookupScaleKeyOrDir(SCALE_OVERRIDES_UI, `interface-gfx/${subNorm}`) ??
       lookupScaleKeyOrDir(SCALE_OVERRIDES_UI, subNorm) ??
       SCALE_OVERRIDES_UI.get('defaultscale');
     if (uiHit !== undefined) return uiHit;
@@ -761,7 +798,7 @@ export function getImageScaleForSprite(
   return getImageScale(relPath ?? fallbackPath, rawPath);
 }
 
-async function applyRecord(rec: StoredAssetRecord): Promise<MapDef | null> {
+async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; map?: MapDef | null }> {
   const relPath = normalizeAssetRelPath(rec.path);
   const stemPath = stripExt(relPath);
   const stem = stripExt(rec.name).toLowerCase();
@@ -776,147 +813,178 @@ async function applyRecord(rec: StoredAssetRecord): Promise<MapDef | null> {
         const meta = { id: res.map.id, name: res.map.name, fileName: rec.name, polys: res.polygonCount };
         if (existingIdx >= 0) IMPORTED_MAPS[existingIdx] = meta;
         else IMPORTED_MAPS.push(meta);
-        return res.map;
+        return { applied: true, map: res.map };
       } catch {
-        return null;
+        return { applied: false };
       }
     }
     case 'texture': {
       const colorKey = getColorKeyForPath(relPath, 'texture');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
-      if (img) {
-        // Never let lime-keyed textures/edges/* strips overwrite solid map textures in TEXTURE_CACHE
-        if (!relPath.startsWith('textures/edges/')) {
-          setCacheWithPngPriority(TEXTURE_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
-          setCacheWithPngPriority(TEXTURE_CACHE, stem, img, isPng, stemPath);
-        }
-        setPathImage(relPath, img, isPng, rec.path);
+      if (!img) return { applied: false };
+      // Never let lime-keyed textures/edges/* strips overwrite solid map textures in TEXTURE_CACHE
+      if (!relPath.startsWith('textures/edges/')) {
+        setCacheWithPngPriority(TEXTURE_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+        setCacheWithPngPriority(TEXTURE_CACHE, stem, img, isPng, stemPath);
       }
-      return null;
+      setPathImage(relPath, img, isPng, rec.path);
+      return { applied: true };
     }
     case 'scenery': {
       const img = await loadImageWithKeying(rec.data, rec.name, 'lime');
-      if (img) {
-        setCacheWithPngPriority(SCENERY_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
-        setCacheWithPngPriority(SCENERY_CACHE, stem, img, isPng, stemPath);
-        setPathImage(relPath, img, isPng, rec.path);
-      }
-      return null;
+      if (!img) return { applied: false };
+      setCacheWithPngPriority(SCENERY_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+      setCacheWithPngPriority(SCENERY_CACHE, stem, img, isPng, stemPath);
+      setPathImage(relPath, img, isPng, rec.path);
+      return { applied: true };
     }
     case 'weaponGfx': {
       const colorKey = getColorKeyForPath(relPath, 'weaponGfx');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
-      if (img) {
-        setCacheWithPngPriority(WEAPON_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
-        setCacheWithPngPriority(WEAPON_GFX_CACHE, stem, img, isPng, stemPath);
-        setPathImage(relPath, img, isPng, rec.path);
-      }
-      return null;
+      if (!img) return { applied: false };
+      setCacheWithPngPriority(WEAPON_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+      setCacheWithPngPriority(WEAPON_GFX_CACHE, stem, img, isPng, stemPath);
+      setPathImage(relPath, img, isPng, rec.path);
+      return { applied: true };
     }
     case 'gostekGfx': {
       const colorKey = getColorKeyForPath(relPath, 'gostekGfx');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
-      if (img) {
-        // Keep base gostek-gfx/ sprites separate from team2/ and ranny/ subdirectories
-        const isBaseGostek = !stemPath.includes('/team2/') && !stemPath.includes('/ranny/');
-        if (isBaseGostek) {
-          setCacheWithPngPriority(GOSTEK_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
-          setCacheWithPngPriority(GOSTEK_GFX_CACHE, stem, img, isPng, stemPath);
-        }
-        setPathImage(relPath, img, isPng, rec.path);
+      if (!img) return { applied: false };
+      // Keep base gostek-gfx/ sprites separate from team2/ and ranny/ subdirectories
+      const isBaseGostek = !stemPath.includes('/team2/') && !stemPath.includes('/ranny/');
+      if (isBaseGostek) {
+        setCacheWithPngPriority(GOSTEK_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+        setCacheWithPngPriority(GOSTEK_GFX_CACHE, stem, img, isPng, stemPath);
       }
-      return null;
+      setPathImage(relPath, img, isPng, rec.path);
+      return { applied: true };
     }
     case 'interfaceGfx': {
       const colorKey = getColorKeyForPath(relPath, 'interfaceGfx');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
-      if (img) {
-        if (relPath.startsWith('sparks-gfx/')) {
-          setCacheWithPngPriority(SPARKS_GFX_CACHE, stemPath.replace(/^sparks-gfx\//, ''), img, isPng, stemPath);
-        } else if (relPath.startsWith('objects-gfx/') || relPath.startsWith('textures/objects/')) {
-          setCacheWithPngPriority(OBJECTS_GFX_CACHE, stemPath, img, isPng, stemPath);
-        } else if (relPath.startsWith('custom-interfaces/')) {
-          const subPath = relPath.replace(/^custom-interfaces\/[^/]+\//, '');
-          const subStem = stripExt(subPath);
-          if (subStem) {
-            setCacheWithPngPriority(INTERFACE_GFX_CACHE, subStem, img, isPng, stemPath);
-          }
-          setCacheWithPngPriority(INTERFACE_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
-          setCacheWithPngPriority(INTERFACE_GFX_CACHE, stem, img, isPng, stemPath);
-        } else if (relPath.startsWith('interface-gfx/guns/')) {
-          setCacheWithPngPriority(INTERFACE_GFX_CACHE, `guns/${stem}`, img, isPng, stemPath);
-        } else {
+      if (!img) return { applied: false };
+      if (relPath.startsWith('sparks-gfx/')) {
+        setCacheWithPngPriority(SPARKS_GFX_CACHE, stemPath.replace(/^sparks-gfx\//, ''), img, isPng, stemPath);
+      } else if (relPath.startsWith('objects-gfx/') || relPath.startsWith('textures/objects/')) {
+        setCacheWithPngPriority(OBJECTS_GFX_CACHE, stemPath, img, isPng, stemPath);
+      } else if (relPath.startsWith('custom-interfaces/')) {
+        const subPath = relPath
+          .replace(/^custom-interfaces\/[^/]+\//, '')
+          .replace(/^interface-gfx\//, '');
+        const subStem = stripExt(subPath);
+        if (subStem) {
+          setCacheWithPngPriority(INTERFACE_GFX_CACHE, subStem, img, isPng, stemPath);
+        }
+        if (!subStem.includes('/')) {
           setCacheWithPngPriority(INTERFACE_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
           setCacheWithPngPriority(INTERFACE_GFX_CACHE, stem, img, isPng, stemPath);
         }
-        setPathImage(relPath, img, isPng, rec.path);
+      } else if (relPath.startsWith('interface-gfx/guns/')) {
+        setCacheWithPngPriority(INTERFACE_GFX_CACHE, `guns/${stem}`, img, isPng, stemPath);
+      } else {
+        setCacheWithPngPriority(INTERFACE_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+        setCacheWithPngPriority(INTERFACE_GFX_CACHE, stem, img, isPng, stemPath);
       }
-      return null;
+      setPathImage(relPath, img, isPng, rec.path);
+      return { applied: true };
     }
     case 'sound': {
+      if (rec.data.byteLength === 0) return { applied: false };
       sound.registerCustomSound(stem, rec.data);
       SOUND_KEYS.add(stem);
-      return null;
+      return { applied: true };
     }
     case 'bot': {
-      const text = new TextDecoder().decode(rec.data);
+      const text = decodeIniText(rec.data);
       const profile = parseBotFile(text, rec.name);
       const idx = BOT_PROFILES.findIndex((b) => b.name.toLowerCase() === profile.name.toLowerCase());
       if (idx >= 0) BOT_PROFILES[idx] = profile;
       else BOT_PROFILES.push(profile);
-      return null;
+      return { applied: true };
     }
     case 'poa': {
-      const text = new TextDecoder().decode(rec.data);
+      const text = decodeIniText(rec.data);
       const anim = parsePoaFile(text, rec.name);
-      if (anim) POA_CACHE.set(anim.name, anim);
-      return null;
+      if (!anim) return { applied: false };
+      POA_CACHE.set(anim.name, anim);
+      return { applied: true };
+    }
+    case 'po': {
+      const text = decodeIniText(rec.data);
+      const obj = parsePoFile(text, rec.name);
+      if (!obj) return { applied: false };
+      PO_CACHE.set(obj.name, obj);
+      return { applied: true };
     }
     case 'mapsList': {
-      const text = new TextDecoder().decode(rec.data);
+      const text = decodeIniText(rec.data);
       mapsListOrder = text
         .split(/\r?\n/)
         .map((l) => l.trim())
-        .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith(';'));
-      return null;
+        .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith(';') && !l.startsWith('//'))
+        .map((l) => l.replace(/\.pms$/i, '').trim())
+        .filter((l) => l.length > 0);
+      return { applied: mapsListOrder.length > 0 };
     }
     case 'weaponsIni': {
       const text = decodeIniText(rec.data);
       const parsed = parseWeaponsIni(text);
-      if (Object.keys(parsed).length > 0) {
-        setWeaponIniOverrides(parsed, undefined);
-        hasWeaponsIni = true;
-      }
-      return null;
+      if (Object.keys(parsed).length === 0) return { applied: false };
+      setWeaponIniOverrides(parsed, undefined);
+      hasWeaponsIni = true;
+      return { applied: true };
     }
     case 'weaponsRealisticIni': {
       const text = decodeIniText(rec.data);
       const parsed = parseWeaponsIni(text);
-      if (Object.keys(parsed).length > 0) {
-        setWeaponIniOverrides(undefined, parsed);
-        hasWeaponsRealisticIni = true;
-      }
-      return null;
+      if (Object.keys(parsed).length === 0) return { applied: false };
+      setWeaponIniOverrides(undefined, parsed);
+      hasWeaponsRealisticIni = true;
+      return { applied: true };
     }
     case 'modIni': {
       const text = decodeIniText(rec.data);
       registerModIniData(rec.path, text);
-      return null;
+      return { applied: true };
     }
   }
+}
+
+function recordAssetSize(pathKey: string, size: number): void {
+  const prev = ASSET_SIZES.get(pathKey) ?? 0;
+  ASSET_SIZES.set(pathKey, size);
+  totalBytes += size - prev;
+}
+
+function getEntryPriority(rawPath: string): number {
+  return hasDirSegment(rawPath.replace(/\\/g, '/').toLowerCase(), 'custom-interfaces/') ? 1 : 0;
+}
+
+function syncImportedMapsOrder(): void {
+  if (IMPORTED_MAPS.length <= 1 || MAPS.length <= 1) return;
+  const rank = new Map<string, number>();
+  MAPS.forEach((m, idx) => rank.set(m.id, idx));
+  IMPORTED_MAPS.sort((a, b) => (rank.get(a.id) ?? 99999) - (rank.get(b.id) ?? 99999));
 }
 
 export async function restoreAssetPack(): Promise<AssetPackSummary> {
   if (restoredOnce) return getAssetSummary();
   restoredOnce = true;
   const rows = await dbGetAll();
+  rows.sort((a, b) => getEntryPriority(a.path) - getEntryPriority(b.path));
+  ASSET_SIZES.clear();
   totalBytes = 0;
   for (const rec of rows) {
-    totalBytes += rec.size;
-    await applyRecord(rec);
+    const res = await applyRecord(rec);
+    if (res.applied) {
+      const normPath = rec.path.replace(/\\/g, '/').toLowerCase();
+      recordAssetSize(normPath, rec.size);
+    }
   }
   if (mapsListOrder.length > 0) {
     reorderMapsByList(mapsListOrder);
+    syncImportedMapsOrder();
   }
   if (rows.length > 0) notify();
   return getAssetSummary();
@@ -940,7 +1008,22 @@ export async function importGameFiles(
     if (lower.endsWith('.smod') || lower.endsWith('.zip')) {
       onProgress?.({ done: 0, total: files.length, current: `${f.name} açılıyor...` });
       try {
-        const zip = await JSZip.loadAsync(await f.arrayBuffer());
+        const buf = await f.arrayBuffer();
+        const sig = new Uint8Array(buf, 0, Math.min(6, buf.byteLength));
+        if (
+          sig.length === 6 &&
+          sig[0] === 0x37 &&
+          sig[1] === 0x7a &&
+          sig[2] === 0xbc &&
+          sig[3] === 0xaf &&
+          sig[4] === 0x27 &&
+          sig[5] === 0x1c
+        ) {
+          throw new Error(
+            `${f.name} bir 7-Zip (.7z) arşivi. Lütfen içeriğini çıkarıp .smod/.zip (ZIP formatı) veya klasör olarak yükleyin.`
+          );
+        }
+        const zip = await JSZip.loadAsync(buf);
         zip.forEach((zipPath, entry) => {
           if (entry.dir) return;
           const cat = classifyPath(zipPath);
@@ -951,9 +1034,18 @@ export async function importGameFiles(
             read: () => entry.async('arraybuffer'),
           });
         });
-      } catch {
-        skipped++;
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('7-Zip')) {
+          throw err;
+        }
+        throw new Error(
+          `${f.name} okunamadı. Dosyanın geçerli bir .smod / .zip (ZIP formatı) arşivi olduğundan emin olun.`
+        );
       }
+    } else if (lower.endsWith('.7z')) {
+      throw new Error(
+        `${f.name} bir 7-Zip (.7z) arşivi. Lütfen içeriğini çıkarıp .smod/.zip (ZIP formatı) veya klasör olarak yükleyin.`
+      );
     } else {
       const cat = classifyPath(rel);
       if (!cat) {
@@ -968,6 +1060,10 @@ export async function importGameFiles(
     }
   }
 
+  // Apply default interface-gfx before custom-interfaces so UI themes always override defaults
+  entries.sort((a, b) => getEntryPriority(a.path) - getEntryPriority(b.path));
+
+  const seenPaths = new Map<string, number>();
   const total = entries.length;
   for (let i = 0; i < total; i++) {
     const entry = entries[i];
@@ -979,17 +1075,28 @@ export async function importGameFiles(
     onProgress?.({ done: i + 1, total, current: entry.name });
     try {
       const data = await entry.read();
+      const normPath = entry.path.replace(/\\/g, '/').toLowerCase();
       const rec: StoredAssetRecord = {
-        path: entry.path.replace(/\\/g, '/').toLowerCase(),
+        path: normPath,
         name: entry.name,
         category: cat,
         data,
         size: data.byteLength,
       };
-      const map = await applyRecord(rec);
-      if (map && !firstMapId) firstMapId = map.id;
-      recordsToSave.push(rec);
-      totalBytes += rec.size;
+      const res = await applyRecord(rec);
+      if (!res.applied) {
+        skipped++;
+        continue;
+      }
+      if (res.map && !firstMapId) firstMapId = res.map.id;
+      const prevIdx = seenPaths.get(normPath);
+      if (prevIdx !== undefined) {
+        recordsToSave[prevIdx] = rec;
+      } else {
+        seenPaths.set(normPath, recordsToSave.length);
+        recordsToSave.push(rec);
+      }
+      recordAssetSize(normPath, rec.size);
       imported++;
     } catch {
       skipped++;
@@ -998,6 +1105,10 @@ export async function importGameFiles(
 
   if (mapsListOrder.length > 0) {
     reorderMapsByList(mapsListOrder);
+    syncImportedMapsOrder();
+    if (firstMapId && MAPS.length > 0) {
+      firstMapId = MAPS[0].id;
+    }
   }
 
   if (recordsToSave.length > 0) {
@@ -1019,6 +1130,7 @@ export async function clearAssetPack(): Promise<void> {
   SPARKS_GFX_CACHE.clear();
   OBJECTS_GFX_CACHE.clear();
   POA_CACHE.clear();
+  PO_CACHE.clear();
   BOT_PROFILES.length = 0;
   IMPORTED_MAPS.length = 0;
   SOUND_KEYS.clear();
@@ -1030,6 +1142,7 @@ export async function clearAssetPack(): Promise<void> {
   hasWeaponsIni = false;
   hasWeaponsRealisticIni = false;
   hasModIni = false;
+  ASSET_SIZES.clear();
   totalBytes = 0;
   while (OBJECT_URLS.length > 0) {
     const u = OBJECT_URLS.pop();
@@ -1072,6 +1185,7 @@ export function getAssetSummary(): AssetPackSummary {
       SOUND_KEYS.size +
       BOT_PROFILES.length +
       POA_CACHE.size +
+      PO_CACHE.size +
       (hasWeaponsIni ? 1 : 0) +
       (hasWeaponsRealisticIni ? 1 : 0) +
       (hasModIni ? 1 : 0),
@@ -1084,6 +1198,7 @@ export function getAssetSummary(): AssetPackSummary {
     soundCount: SOUND_KEYS.size,
     botCount: BOT_PROFILES.length,
     poaCount: POA_CACHE.size,
+    poCount: PO_CACHE.size,
     hasWeaponsIni,
     hasWeaponsRealisticIni,
     hasModIni,
@@ -1111,10 +1226,30 @@ export function getPoaAnimation(names: string | string[]): PoaAnimation | null {
   return null;
 }
 
+export function getPoObject(name: string): PoObject | null {
+  const key = name.replace(/\.po$/i, '').toLowerCase();
+  return PO_CACHE.get(key) ?? null;
+}
+
+export function setPoObjectForTest(obj: PoObject): void {
+  PO_CACHE.set(obj.name.toLowerCase(), obj);
+}
+
+export function clearPoObjectsForTest(): void {
+  PO_CACHE.clear();
+}
+
 export function getTextureImage(name?: string): HTMLImageElement | HTMLCanvasElement | null {
   if (!name || TEXTURE_CACHE.size === 0) return null;
-  const key = name.toLowerCase();
-  return TEXTURE_CACHE.get(key) ?? TEXTURE_CACHE.get(stripExt(key)) ?? null;
+  const key = name.replace(/\\/g, '/').toLowerCase();
+  const base = baseName(key);
+  return (
+    TEXTURE_CACHE.get(key) ??
+    TEXTURE_CACHE.get(stripExt(key)) ??
+    TEXTURE_CACHE.get(base) ??
+    TEXTURE_CACHE.get(stripExt(base)) ??
+    null
+  );
 }
 
 export function getTexturePattern(
@@ -1122,7 +1257,7 @@ export function getTexturePattern(
   name?: string
 ): CanvasPattern | null {
   if (!name || TEXTURE_CACHE.size === 0) return null;
-  const key = name.toLowerCase();
+  const key = baseName(name.replace(/\\/g, '/').toLowerCase());
   if (PATTERN_CACHE.has(key)) return PATTERN_CACHE.get(key) ?? null;
 
   const img = getTextureImage(name);
@@ -1142,8 +1277,15 @@ export function getTexturePattern(
 
 export function getSceneryImage(name: string): HTMLImageElement | HTMLCanvasElement | null {
   if (!name || SCENERY_CACHE.size === 0) return null;
-  const key = name.toLowerCase();
-  return SCENERY_CACHE.get(key) ?? SCENERY_CACHE.get(stripExt(key)) ?? null;
+  const key = name.replace(/\\/g, '/').toLowerCase();
+  const base = baseName(key);
+  return (
+    SCENERY_CACHE.get(key) ??
+    SCENERY_CACHE.get(stripExt(key)) ??
+    SCENERY_CACHE.get(base) ??
+    SCENERY_CACHE.get(stripExt(base)) ??
+    null
+  );
 }
 
 // Gostek sprites with no left-facing '2' variant in shared/gfx.inc.in
@@ -1415,7 +1557,7 @@ export function getWeaponClipSprite(id: WeaponId, facing: 1 | -1): HTMLImageElem
   if (WEAPON_GFX_CACHE.size === 0) return null;
   const stem = WEAPON_CLIP_KEYS[id];
   if (!stem) return null;
-  const candidates = facing === -1 ? [`${stem}2`, stem] : [stem];
+  const candidates = facing === -1 ? [`${stem}2`, `${stem}-2`, stem] : [stem];
   for (const k of candidates) {
     const found = WEAPON_GFX_CACHE.get(k);
     if (found) return found;
@@ -1460,6 +1602,13 @@ const WEAPON_SHELL_KEYS: Partial<Record<WeaponId, string>> = {
   colt: 'colt-shell',
 };
 
+export function getWeaponBulletStem(id: WeaponId): string {
+  const stem = WEAPON_BULLET_KEYS[id];
+  if (stem && WEAPON_GFX_CACHE.has(stem)) return `weapons-gfx/${stem}`;
+  if (WEAPON_GFX_CACHE.has('colt-bullet')) return 'weapons-gfx/colt-bullet';
+  return 'weapons-gfx/bullet';
+}
+
 export function getWeaponBulletSprite(id: WeaponId): HTMLImageElement | HTMLCanvasElement | null {
   if (WEAPON_GFX_CACHE.size === 0) return null;
   const stem = WEAPON_BULLET_KEYS[id];
@@ -1490,6 +1639,14 @@ export function getWeaponShellSprite(id?: WeaponId): HTMLImageElement | HTMLCanv
     }
   }
   return WEAPON_GFX_CACHE.get('shell') ?? null;
+}
+
+export function setWeaponSpriteForTest(key: string, img: HTMLImageElement | HTMLCanvasElement): void {
+  WEAPON_GFX_CACHE.set(key.toLowerCase(), img);
+}
+
+export function clearWeaponSpritesForTest(): void {
+  WEAPON_GFX_CACHE.clear();
 }
 
 export function classifyAssetPathForTest(rawPath: string): AssetCategory | null {

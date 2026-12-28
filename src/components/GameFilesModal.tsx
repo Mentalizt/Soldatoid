@@ -48,7 +48,7 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
       setProgress(null);
       if (res.imported === 0) {
         setStatus({
-          text: 'Desteklenen OpenSoldat dosyası bulunamadı (.smod, .zip, .pms, .ini, .poa, .bot, .png, .bmp, .tga, .wav, .ogg).',
+          text: 'Desteklenen OpenSoldat dosyası bulunamadı (.smod, .zip, .pms, .ini, .poa, .po, .bot, .png, .bmp, .tga, .wav, .ogg).',
           isError: true,
         });
       } else {
@@ -161,7 +161,7 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
               ref={filesRef}
               type="file"
               multiple
-              accept=".smod,.zip,.pms,.ini,.bot,.poa,.txt,.png,.bmp,.tga,.jpg,.jpeg,.webp,.wav,.ogg,.mp3"
+              accept=".smod,.zip,.pms,.ini,.bot,.poa,.po,.txt,.png,.bmp,.tga,.jpg,.jpeg,.webp,.wav,.ogg,.mp3"
               onChange={(e) => {
                 if (e.target.files) void handleImport(e.target.files);
                 e.target.value = '';
@@ -191,7 +191,7 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
               </button>
             </div>
             <p className="mt-2 text-[9px] sm:text-[10px] text-[#8d9c8c] font-mono-hud">
-              .pms · textures/ · scenery-gfx/ · weapons-gfx/ · gostek-gfx/ · interface-gfx/ · anims/*.poa · sfx/ · bots/*.bot · weapons.ini
+              .pms · textures/ · scenery-gfx/ · weapons-gfx/ · gostek-gfx/ · interface-gfx/ · anims/*.poa · objects/*.po · sfx/ · bots/*.bot · weapons.ini
             </p>
           </div>
 
@@ -229,7 +229,7 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
           )}
 
           {/* Loaded Asset Summary Grid */}
-          <div className="grid grid-cols-5 gap-1 text-center font-mono-hud">
+          <div className="grid grid-cols-5 sm:grid-cols-6 gap-1 text-center font-mono-hud">
             <StatCell label="Harita" value={summary.maps.length} />
             <StatCell label="Doku" value={summary.textureCount} />
             <StatCell label="Scenery" value={summary.sceneryCount} />
@@ -237,6 +237,7 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
             <StatCell label="Gostek" value={summary.gostekGfxCount} />
             <StatCell label="UI" value={summary.interfaceGfxCount} />
             <StatCell label="POA" value={summary.poaCount} />
+            <StatCell label="PO" value={summary.poCount} />
             <StatCell label="Ses" value={summary.soundCount} />
             <StatCell label="Bot" value={summary.botCount} />
             <StatCell

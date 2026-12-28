@@ -336,7 +336,19 @@ export const App: React.FC = () => {
         acc -= TICK_DT;
       }
 
-      renderGame(ctx, engine, engine.viewport.width, engine.viewport.height, inputRef.current.mouseX, inputRef.current.mouseY);
+      const interpAlpha =
+        engine.phase === 'paused' || engine.phase === 'ended'
+          ? 1
+          : Math.min(1, Math.max(0, acc / TICK_DT));
+      renderGame(
+        ctx,
+        engine,
+        engine.viewport.width,
+        engine.viewport.height,
+        inputRef.current.mouseX,
+        inputRef.current.mouseY,
+        interpAlpha
+      );
       rafId = requestAnimationFrame(frame);
     };
 
@@ -419,6 +431,7 @@ export const App: React.FC = () => {
         <HudOverlay
           hud={hud}
           soundEnabled={config.soundEnabled}
+          showKillFeed={config.showKillFeed !== false}
           touchEnabled={touchEnabled}
           chatOpen={chatOpen}
           chatInitialValue={chatInitial}
