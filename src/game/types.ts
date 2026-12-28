@@ -94,7 +94,6 @@ export interface MapPoly {
   points: Vec2[];
   type: PolyType;
   fill: string;
-  shade?: string;
   vertexColors?: [string, string, string];
   uvs?: [Vec2, Vec2, Vec2];
   normals?: Vec2[];
@@ -219,6 +218,7 @@ export interface Player {
   team: TeamId;
   alive: boolean;
   respawnTimer: number;
+  deadTime?: number;
 
   // Appearance
   shirtColor: string;
@@ -255,9 +255,13 @@ export interface Player {
   jetting: boolean;
   runCycle: number;
   muzzleFlash: number;
+  fired?: number;
+  hasCigar?: 0 | 5 | 10;
+  idleTime?: number;
+  idleRandom?: number;
   binkAccum: number;
-  hitFlash: number;
   invulnTimer: number;
+  visible?: number;
   onFireTimer: number;
   onFireOwner: number;
   bleeding: boolean;
@@ -332,7 +336,6 @@ export interface Player {
   captures: number;
   multikillCount: number;
   multikillTimer: number;
-  ping: number;
 
   // Bot AI state (shared/AI.pas)
   bot: {
@@ -418,11 +421,35 @@ export interface Particle {
   maxLife: number;
   gravity: number;
   drag: number;
-  kind: 'blood' | 'spark' | 'smoke' | 'fire' | 'shell' | 'clip' | 'debris' | 'jet' | 'shockwave' | 'flash' | 'gib' | 'text' | 'ring';
+  kind: 'blood' | 'spark' | 'smoke' | 'fire' | 'shell' | 'clip' | 'debris' | 'jet' | 'flash' | 'gib';
+  sparkKind?:
+    | 'odprysk'
+    | 'odlamek1'
+    | 'odlamek2'
+    | 'odlamek3'
+    | 'odlamek4'
+    | 'pin'
+    | 'cygaro'
+    | 'stuff'
+    | 'skrawek'
+    | 'splat'
+    | 'spawnspark'
+    | 'plomyk'
+    | 'blacksmoke'
+    | 'lilsmoke'
+    | 'bigsmoke'
+    | 'bigsmoke2'
+    | 'minismoke'
+    | 'puff'
+    | 'lilfire'
+    | 'smoke'
+    | 'helmet'
+    | 'hat';
   bounces?: number;
   rot?: number;
   vrot?: number;
   text?: string;
+  weaponId?: WeaponId;
 }
 
 export interface BloodDecal {
@@ -493,6 +520,8 @@ export interface DroppedWeapon {
   vx: number;
   vy: number;
   rot: number;
+  facing?: 1 | -1;
+  showClip?: boolean;
   life: number;
   staticType?: boolean;
   collideCount?: number;
@@ -656,6 +685,7 @@ export interface HudSnapshot {
     deaths: number;
   };
   htfTimerSec: number;
+  sniperLine?: boolean;
   wmChecksum: string;
   scoreboard: {
     id: number;
@@ -664,7 +694,6 @@ export interface HudSnapshot {
     kills: number;
     deaths: number;
     captures: number;
-    ping: number;
     isBot: boolean;
     isMe: boolean;
     alive: boolean;

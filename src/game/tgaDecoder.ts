@@ -3,7 +3,11 @@
  * scenery-gfx, gostek-gfx, weapons-gfx, and interface-gfx.
  * Supports uncompressed & RLE image types (true-color 16/24/32-bit and 8-bit grayscale).
  */
-export function decodeTgaToCanvas(buffer: ArrayBuffer, applyLimeColorKey = false): HTMLCanvasElement | null {
+export type TgaColorKey = boolean | 'none' | 'lime' | 'black';
+
+export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = false): HTMLCanvasElement | null {
+  const keyMode: 'none' | 'lime' | 'black' =
+    colorKey === true ? 'lime' : colorKey === false ? 'none' : colorKey;
   if (buffer.byteLength < 18) return null;
   const bytes = new Uint8Array(buffer);
   const idLength = bytes[0];
@@ -62,7 +66,9 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, applyLimeColorKey = false
       r = g = b = bytes[srcOff];
     }
 
-    if (applyLimeColorKey && r < 14 && g > 240 && b < 14) {
+    if (keyMode === 'lime' && r < 14 && g > 240 && b < 14) {
+      a = 0;
+    } else if (keyMode === 'black' && r < 10 && g < 10 && b < 10) {
       a = 0;
     }
 

@@ -10,10 +10,33 @@ class SoundEngine {
   private enabled = true;
   private masterGain: GainNode | null = null;
   private lastJetTick = 0;
+  private grenadeEffectTimer = 0;
 
   private rawSoundBytes = new Map<string, ArrayBuffer>();
   private decodedSounds = new Map<string, AudioBuffer>();
   private decodingKeys = new Set<string>();
+
+  public setGrenadeEffectTimer(timer: number): void {
+    this.grenadeEffectTimer = Math.max(0, timer);
+  }
+
+  public getGrenadeEffectTimer(): number {
+    return this.grenadeEffectTimer;
+  }
+
+  /**
+   * Exact client/Sound.pas:465-469 attenuation dampening when ear-ringing is active.
+   * Input attenuation = clamp(1 - Dist, 0, 1); SFX_HUM bypasses dampening.
+   */
+  public applyGrenadeEffect(attenuation: number, isHum = false): number {
+    const att = Math.min(1, Math.max(0, attenuation));
+    if (att <= 0) return 0;
+    if (this.grenadeEffectTimer <= 0 || isHum) return att;
+    let distRatio = 1 - att;
+    distRatio = distRatio + (1 - distRatio) * Math.sqrt(this.grenadeEffectTimer / 280);
+    if (distRatio > 1) return 0;
+    return Math.max(0, 1 - distRatio);
+  }
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -54,10 +77,12 @@ class SoundEngine {
     }
   }
 
-  private playCustom(candidates: string[], volume: number, rate = 1): boolean {
+  private playCustom(candidates: string[], volume: number, rate = 1, isHum = false): boolean {
     if (!this.enabled || !this.ctx || !this.masterGain || this.ctx.state !== 'running') {
       return false;
     }
+    const effectiveVol = this.applyGrenadeEffect(Math.min(1, Math.max(0, volume)), isHum);
+    if (effectiveVol <= 0) return false;
     for (const c of candidates) {
       const key = c.toLowerCase();
       const buf = this.decodedSounds.get(key);
@@ -66,7 +91,7 @@ class SoundEngine {
         src.buffer = buf;
         if (rate !== 1) src.playbackRate.value = rate;
         const gain = this.ctx.createGain();
-        gain.gain.value = Math.min(1.4, Math.max(0, volume));
+        gain.gain.value = Math.min(1.4, Math.max(0, effectiveVol));
         src.connect(gain);
         gain.connect(this.masterGain);
         src.start();
@@ -531,6 +556,30 @@ class SoundEngine {
     const vol = Math.min(1, 1 - Math.max(0, att));
     if (vol <= 0) return;
     this.playCustom([kind === 'm79' ? 'dist-m79' : 'dist-grenade'], vol * 0.7);
+  }
+
+  public playHum(): void {
+    this.playCustom(['hum'], 0.85, 1, true);
+  }
+
+  public playMatch(attenuation = 1): void {
+    if (attenuation <= 0) return;
+    this.playCustom(['match'], Math.min(1, attenuation) * 0.55);
+  }
+
+  public playSmoke(attenuation = 1): void {
+    if (attenuation <= 0) return;
+    this.playCustom(['smoke'], Math.min(1, attenuation) * 0.5);
+  }
+
+  public playSpit(attenuation = 1): void {
+    if (attenuation <= 0) return;
+    this.playCustom(['spit'], Math.min(1, attenuation) * 0.5);
+  }
+
+  public playStuff(attenuation = 1): void {
+    if (attenuation <= 0) return;
+    this.playCustom(['stuff'], Math.min(1, attenuation) * 0.5);
   }
 }
 

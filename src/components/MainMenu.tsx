@@ -112,17 +112,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         {/* Top Banner Header */}
         <div className="px-3 py-2 sm:px-6 sm:py-3.5 border-b border-white/10 flex items-center justify-between bg-black/35 shrink-0">
           <div>
-            <div className="flex items-baseline gap-2">
-              <h1 className="text-xl sm:text-3xl font-bold tracking-[0.08em] text-[#f2eee0]">
-                OPEN<span className="text-[#e07d2a]">SOLDAT</span>
-              </h1>
-              <span className="font-mono-hud text-[9px] sm:text-[11px] px-1 py-0.5 rounded bg-white/10 text-[#b7c4b4]">
-                1.8.0
-              </span>
-            </div>
-            <p className="hidden sm:block text-xs text-[#9aa898] tracking-wide mt-0.5">
-              2D Side-View Tactical Arena Shooter
-            </p>
+            <h1 className="text-xl sm:text-3xl font-bold tracking-[0.08em] text-[#f2eee0]">
+              OPEN<span className="text-[#e07d2a]">SOLDAT</span>
+            </h1>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
@@ -555,7 +547,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               onClick={onStart}
               className="soldat-btn-primary w-full sm:flex-1 py-2 sm:py-3 rounded font-bold tracking-[0.14em] text-xs sm:text-sm text-white uppercase cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              {MAPS.length === 0 ? 'Önce .PMS Harita Yükle' : 'Join Game'}
+              {MAPS.length === 0 ? 'Önce .PMS Harita Yükle' : 'Start Game'}
             </button>
           </div>
 

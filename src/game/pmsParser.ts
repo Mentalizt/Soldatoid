@@ -24,18 +24,24 @@ function bgraToCss(bgra: number, forceAlpha?: number): string {
   return `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`;
 }
 
-function averageColor(c1: number, c2: number, c3: number): { fill: string; shade: string } {
+function averageColor(c1: number, c2: number, c3: number): string {
   const r = Math.round((((c1 >>> 16) & 0xff) + ((c2 >>> 16) & 0xff) + ((c3 >>> 16) & 0xff)) / 3);
   const g = Math.round((((c1 >>> 8) & 0xff) + ((c2 >>> 8) & 0xff) + ((c3 >>> 8) & 0xff)) / 3);
   const b = Math.round(((c1 & 0xff) + (c2 & 0xff) + (c3 & 0xff)) / 3);
-  const sr = Math.max(0, Math.round(r * 0.72));
-  const sg = Math.max(0, Math.round(g * 0.72));
-  const sb = Math.max(0, Math.round(b * 0.72));
-  return {
-    fill: `rgb(${r}, ${g}, ${b})`,
-    shade: `rgb(${sr}, ${sg}, ${sb})`,
-  };
+  const a = (((c1 >>> 24) & 0xff) + ((c2 >>> 24) & 0xff) + ((c3 >>> 24) & 0xff)) / (3 * 255);
+  if (a >= 0.99) {
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`;
 }
+
+// Exact shared/PolyMap.pas:20-29 & shared/Waypoints.pas limits
+const MAX_POLYS = 5000;
+const MAX_SECTOR = 25;
+const MAX_PROPS = 500;
+const MAX_SPAWNPOINTS = 255;
+const MAX_COLLIDERS = 128;
+const MAX_WAYPOINTS = 5000;
 
 function mapPolyType(code: number): PolyType {
   switch (code) {
@@ -152,7 +158,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
   // 2. Polygons (TMapPolygon = 3*28 + 3*12 + 1 = 121 bytes each)
   const polyCount = view.getInt32(off, true);
   off += 4;
-  if (polyCount < 0 || polyCount > 20000 || off + polyCount * 121 > buffer.byteLength) {
+  if (polyCount < 0 || polyCount > MAX_POLYS || off + polyCount * 121 > buffer.byteLength) {
     throw new Error('Corrupt or truncated polygon section in .PMS file.');
   }
 
@@ -162,7 +168,6 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     uvs: [Vec2, Vec2, Vec2];
     type: PolyType;
     fill: string;
-    shade: string;
     vertexColors: [string, string, string];
     bounciness?: number;
   }
@@ -216,7 +221,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     off += 1;
 
     const pType = mapPolyType(polyTypeCode);
-    const { fill, shade } = averageColor(colors[0], colors[1], colors[2]);
+    const fill = averageColor(colors[0], colors[1], colors[2]);
 
     rawPolys.push({
       pts,
@@ -224,11 +229,10 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
       uvs: [uvs[0], uvs[1], uvs[2]],
       type: pType,
       fill,
-      shade,
       vertexColors: [
-        bgraToCss(colors[0], 1),
-        bgraToCss(colors[1], 1),
-        bgraToCss(colors[2], 1),
+        bgraToCss(colors[0]),
+        bgraToCss(colors[1]),
+        bgraToCss(colors[2]),
       ],
       bounciness: pType === 'bouncy' ? (Number.isFinite(p3Len) ? p3Len : 0) : undefined,
     });
@@ -250,10 +254,11 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
       numSectors = view.getInt32(off, true);
       off += 4;
       const totalSectors = (numSectors * 2 + 1) * (numSectors * 2 + 1);
-      if (numSectors >= 0 && numSectors <= 80 && totalSectors <= 30000) {
+      if (numSectors >= 0 && numSectors <= MAX_SECTOR && totalSectors <= 30000) {
         for (let s = 0; s < totalSectors; s++) {
           if (off + 2 > buffer.byteLength) break;
           const cnt = view.getUint16(off, true);
+          if (cnt > MAX_POLYS) break;
           off += 2 + cnt * 2;
         }
       }
@@ -277,7 +282,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     if (off + 4 <= buffer.byteLength) {
       const propCount = view.getInt32(off, true);
       off += 4;
-      if (propCount >= 0 && propCount <= 20000) {
+      if (propCount >= 0 && propCount <= MAX_PROPS) {
         for (let p = 0; p < propCount; p++) {
           if (off + 44 > buffer.byteLength) break;
           const active = view.getUint8(off) !== 0;
@@ -293,7 +298,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
           const colVal = view.getUint32(off + 36, true);
           const level = view.getUint8(off + 40);
           off += 44;
-          if (active && style >= 1) {
+          if (active && style >= 1 && level <= 2) {
             rawProps.push({
               style,
               width: pWidth,
@@ -305,7 +310,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
               scaleY: Number.isFinite(sy) && sy !== 0 ? sy : 1,
               alpha: Math.max(0, Math.min(1, alphaByte / 255)),
               color: bgraToCss(colVal, 1),
-              level: Math.min(2, level),
+              level,
             });
           }
         }
@@ -317,7 +322,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     if (off + 4 <= buffer.byteLength) {
       const sceneryCount = view.getInt32(off, true);
       off += 4;
-      if (sceneryCount >= 0 && sceneryCount <= 10000) {
+      if (sceneryCount >= 0 && sceneryCount <= MAX_PROPS) {
         for (let sc = 0; sc < sceneryCount; sc++) {
           if (off + 55 > buffer.byteLength) break;
           const rec = readShortString(view, off, 50);
@@ -350,7 +355,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     if (off + 4 <= buffer.byteLength) {
       const colliderCount = view.getInt32(off, true);
       off += 4;
-      if (colliderCount >= 0 && colliderCount <= 5000) {
+      if (colliderCount >= 0 && colliderCount <= MAX_COLLIDERS) {
         for (let c = 0; c < colliderCount; c++) {
           if (off + 16 > buffer.byteLength) break;
           const active = view.getUint8(off) !== 0;
@@ -369,7 +374,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     if (off + 4 <= buffer.byteLength) {
       const spawnCount = view.getInt32(off, true);
       off += 4;
-      if (spawnCount >= 0 && spawnCount <= 5000) {
+      if (spawnCount >= 0 && spawnCount <= MAX_SPAWNPOINTS) {
         for (let sp = 0; sp < spawnCount; sp++) {
           if (off + 16 > buffer.byteLength) break;
           const active = view.getUint8(off) !== 0;
@@ -392,7 +397,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     if (off + 4 <= buffer.byteLength) {
       const wpCount = view.getInt32(off, true);
       off += 4;
-      if (wpCount > 0 && wpCount <= 5000 && off + wpCount * 112 <= buffer.byteLength) {
+      if (wpCount > 0 && wpCount <= MAX_WAYPOINTS && off + wpCount * 112 <= buffer.byteLength) {
         for (let w = 0; w < wpCount; w++) {
           const active = view.getUint8(off) !== 0;
           const id = view.getInt32(off + 4, true);
@@ -439,7 +444,6 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     normals: rp.normals,
     type: rp.type,
     fill: rp.fill,
-    shade: rp.shade,
     vertexColors: rp.vertexColors,
     uvs: rp.uvs,
     bounciness: rp.bounciness,

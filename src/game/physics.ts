@@ -4,6 +4,7 @@ import {
   BACKGROUND_POLY_NONE,
   BACKGROUND_POLY_UNKNOWN,
   BACKGROUND_TRANSITION,
+  BOTS_DIFFICULTY,
   CROUCHMOVESURFACECOEFX,
   CROUCHMOVESURFACECOEFY,
   CROUCHRUNSPEED,
@@ -808,6 +809,7 @@ export function updateGostekJoints(
  */
 export function getPlayerMoveAcc(
   p: {
+    isBot?: boolean;
     jetting: boolean;
     jetFuel: number;
     onGroundPermanent?: boolean;
@@ -820,6 +822,7 @@ export function getPlayerMoveAcc(
   moveAccVal: number
 ): number {
   if (moveAccVal <= 0) return 0;
+  if (p.isBot && BOTS_DIFFICULTY < 50) return 0;
   const legsId = p.legsAnimId ?? (p.prone ? ANIM_ID.PRONE : p.crouching ? ANIM_ID.CROUCH : ANIM_ID.STAND);
   const legsFrame =
     p.legsAnimFrame ?? (p.prone ? getAnimNumFrames(ANIM_ID.PRONE) : p.crouching ? getAnimNumFrames(ANIM_ID.CROUCH) : 1);

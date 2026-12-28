@@ -1,7 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseWeaponsIni, setLoadedBotsForTest } from './assetPack';
+import {
+  applyModIniForTest,
+  classifyAssetPathForTest,
+  clearModIniOverrides,
+  decodeIniText,
+  getAssetSummary,
+  getGostekCenterOverride,
+  getGostekSpriteKeyForFacing,
+  getImageScale,
+  getWeaponClipStem,
+  getWeaponShellStem,
+  getWeaponSpriteKeyForFacing,
+  normalizeAssetRelPathForTest,
+  parseModIni,
+  parseWeaponsIni,
+  setLoadedBotsForTest,
+} from './assetPack';
+import { sound } from './audio';
 import { parseBotFile } from './botParser';
+import { GOSTEK_ID, GOSTEK_SPRITES } from './gostekData';
 import { computeMoveStickInput, type MoveDir } from './touchLogic';
 import {
   ALPHA_MESSAGE_COLOR,
@@ -17,6 +35,7 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_HEALTH,
   DEFAULT_HEALTH_COOLDOWN,
+  DEFAULT_IDLETIME,
   DEFAULT_INTEREST_TIME,
   DEFAULT_MAX_GRENADES,
   DEFAULT_RESPAWN_TIME,
@@ -25,7 +44,9 @@ import {
   FLAG_TIMEOUT,
   FRAGGRENADE_EXPLOSION_RADIUS,
   GRAVITY,
+  GRENADEEFFECT_DIST,
   GRENADE_SURFACECOEF,
+  LONGER_IDLETIME,
   GUNRESISTTIME,
   HTF_SEC_POINT,
   INF_REDAWARD,
@@ -57,8 +78,15 @@ import {
   WEAPON_NOCOLLISION_SELF,
 } from './constants';
 import { SoldatEngine, type InputState } from './engine';
-import { ANIM_ID, checkThingMapCollision, createBoxSkeleton, createRifleSkeleton } from './physics';
-import { polyBlocksBullet, polyBlocksPlayer, raycastPolys, segmentCircleHit, testCirclePoly } from './geometry';
+import { ANIM_ID, checkThingMapCollision, createBoxSkeleton, createGostekSkeleton, createRifleSkeleton } from './physics';
+import {
+  hasLineOfSight,
+  polyBlocksBullet,
+  polyBlocksPlayer,
+  raycastPolys,
+  segmentCircleHit,
+  testCirclePoly,
+} from './geometry';
 import { clearCustomMaps, EMPTY_MAP, MAPS, registerCustomMap } from './maps';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile } from './poaParser';
@@ -1132,7 +1160,7 @@ test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x 
   assert.ok(engine.particles.length > prevParticles, 'M2 timeout must spawn flak explosion particles');
 
   // Bonus pickup blocked during spawn protection (Things.pas:1716-1719) & heals to maxHealth (Things.pas:2121)
-  engine.pickups = [{ id: 1, kind: 'berserker', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  engine.pickups = [{ id: 1, kind: 'berserker', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   me.invulnTimer = 30;
   me.health = 50;
   me.bonus = 'none';
@@ -1146,7 +1174,7 @@ test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x 
   // Cvar.pas:942-946: vest/clusters are gated by bonusesEnabled
   engine.config.bonusesEnabled = false;
   me.vest = 0;
-  engine.pickups = [{ id: 2, kind: 'vest', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  engine.pickups = [{ id: 2, kind: 'vest', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   engine.step(makeEmptyInput());
   assert.equal(me.vest, 0, 'Vest pickup must be disabled when bonusesEnabled is false');
 
@@ -1271,7 +1299,7 @@ test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x 
   assert.ok(bouncedNade.vy < 0, `Fragnade must reverse upward after ClosestPerpendicular bounce, got vy=${bouncedNade.vy}`);
 
   // Things.pas:1553-1602, 2006-2018 & Cvar.pas:986: medkit respawns immediately & enforces sv_healthcooldown
-  engine.pickups = [{ id: 5, kind: 'medkit', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  engine.pickups = [{ id: 5, kind: 'medkit', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   me.health = 50;
   engine.step(makeEmptyInput());
   assert.equal(me.health, me.maxHealth, 'Medkit heals to maxHealth');
@@ -2049,7 +2077,7 @@ test('OpenSoldat develop sync: PMS collider radius/1.7, unclamped bounciness, se
   me.primary = { ...me.primary, id: 'barrett', ammo: 10, maxAmmo: 10 };
   me.secondary = { ...me.secondary, id: 'eagle', ammo: 7, maxAmmo: 7 };
   eng.config.bonusesEnabled = true;
-  eng.pickups = [{ id: 10, kind: 'flamegod', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.pickups = [{ id: 10, kind: 'flamegod', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   eng.step(empty);
   assert.equal(me.bonus, 'flamegod');
   assert.equal(me.primary.id, 'flamer');
@@ -2543,7 +2571,7 @@ test('OpenSoldat 1:1 Round 7: Ruger full reload, CheckOutOfBounds, grenade rayca
   me.x = 300;
   me.y = 490;
   me.vest = 0;
-  eng.pickups = [{ id: 88, kind: 'vest', x: me.x, y: me.y - 16, spawnX: me.x, spawnY: me.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.pickups = [{ id: 88, kind: 'vest', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   eng.step(empty);
   assert.equal(me.vest, 100, 'Vest pickup restores full vest');
   assert.equal(eng.pickups.length, 0, 'Bonus kit must be consumed (no instant respawn)');
@@ -2836,7 +2864,7 @@ test('full audit parity: Thing poly 23 & ownerTeam, jetColor defaults, Rambo bow
   me.activeSlot = 'primary';
   me.primary = eng.makeSlot('ak74');
   me.bodyAnimId = ANIM_ID.STAND;
-  eng.pickups = [{ id: 991, kind: 'bow', x: 400, y: 480, spawnX: 400, spawnY: 480, active: true, respawnTimer: 0 }];
+  eng.pickups = [{ id: 991, kind: 'bow', x: 400, y: 492, spawnX: 400, spawnY: 492, active: true, respawnTimer: 0 }];
   eng.step(empty);
   assert.equal(me.holdingBow, false, 'Armed player must NOT pick up Rambo bow');
   me.primary = eng.makeSlot('noweapon');
@@ -2946,7 +2974,7 @@ test('OpenSoldat parity: INF survival uneven penalty, dropped weapon CHANGE guar
   rMe.primary = ramboEng.makeSlot('noweapon');
   rMe.bodyAnimId = ANIM_ID.STAND;
   rMe.holdingBow = false;
-  ramboEng.pickups = [{ id: 8001, kind: 'bow', x: 400, y: 480, spawnX: 400, spawnY: 480, active: true, respawnTimer: 0, timeOut: FLAG_TIMEOUT - 50, bobOffset: 0 }];
+  ramboEng.pickups = [{ id: 8001, kind: 'bow', x: 400, y: 492, spawnX: 400, spawnY: 492, active: true, respawnTimer: 0, timeOut: FLAG_TIMEOUT - 50, bobOffset: 0 }];
   ramboEng.step(empty);
   assert.equal(rMe.holdingBow, false, 'Must NOT pick up Rambo bow before 100-tick cooldown');
   ramboEng.pickups[0].timeOut = FLAG_TIMEOUT - 101;
@@ -3198,13 +3226,13 @@ test('OpenSoldat deep re-scan parity: PMS box counts, spawn filters, BigMessage 
   me2.grenades = 0;
   const empty = makeEmptyInput();
 
-  eng.pickups = [{ id: 101, kind: 'clusters', x: me2.x, y: me2.y - 16, spawnX: me2.x, spawnY: me2.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.pickups = [{ id: 101, kind: 'clusters', x: me2.x, y: me2.y, spawnX: me2.x, spawnY: me2.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   eng.step(empty);
   assert.equal(eng.getHudSnapshot().bigMessage?.text, 'Cluster grenades!');
   assert.equal(eng.getHudSnapshot().bigMessage?.color, CAPTURE_MESSAGE_COLOR);
   assert.equal(eng.getHudSnapshot().bigMessage?.timer, CAPTUREMESSAGEWAIT);
 
-  eng.pickups = [{ id: 102, kind: 'berserker', x: me2.x, y: me2.y - 16, spawnX: me2.x, spawnY: me2.y - 16, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.pickups = [{ id: 102, kind: 'berserker', x: me2.x, y: me2.y, spawnX: me2.x, spawnY: me2.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   eng.step(empty);
   assert.equal(eng.getHudSnapshot().bigMessage?.text, 'Berserker Mode!');
   assert.equal(eng.getHudSnapshot().bigMessage?.color, BONUS_MESSAGE_COLOR);
@@ -4146,4 +4174,867 @@ test('OpenSoldat parity: bot fires mounted M2, ragdoll onFire emits flames, snow
   clearCustomMaps();
 });
 
+test('OpenSoldat parity: hasLineOfSight, Realistic Fog of War visible counter & cursorText, and no invented hitFlash', () => {
+  const sightMap: MapDef = {
+    id: 'realistic_los_map',
+    name: 'RealisticLOS',
+    subtitle: 'Test',
+    modes: ['dm', 'tm'],
+    width: 1600,
+    height: 800,
+    theme: { skyTop: '#111', skyBottom: '#222', weather: 'none' },
+    polys: [
+      {
+        type: 'normal',
+        fill: '#333',
+        points: [
+          { x: 0, y: 500 },
+          { x: 1600, y: 500 },
+          { x: 1600, y: 780 },
+          { x: 0, y: 780 },
+        ],
+      },
+      // Solid divider wall at x=500..520
+      {
+        type: 'normal',
+        fill: '#444',
+        points: [
+          { x: 500, y: 380 },
+          { x: 520, y: 380 },
+          { x: 520, y: 500 },
+          { x: 500, y: 500 },
+        ],
+      },
+      // onlyPlayers / background polys do NOT block PolyMap.RayCast(..., Player=false, Bullet=false)
+      {
+        type: 'onlyPlayers',
+        fill: '#555',
+        points: [
+          { x: 240, y: 400 },
+          { x: 260, y: 400 },
+          { x: 260, y: 500 },
+          { x: 240, y: 500 },
+        ],
+      },
+    ],
+    spawns: [
+      { x: 200, y: 492, team: 0 },
+      { x: 350, y: 492, team: 0 },
+      { x: 200, y: 492, team: 1 },
+      { x: 600, y: 492, team: 2 },
+    ],
+    flagSpawns: {},
+    pickups: [],
+    killY: 790,
+  };
+  registerCustomMap(sightMap);
+
+  // 1. PolyMap.RayCast(Player=false, Bullet=false) sight test
+  assert.equal(hasLineOfSight(200, 470, 350, 470, sightMap.polys, 1001), true, 'onlyPlayers poly must not block sight');
+  assert.equal(hasLineOfSight(200, 470, 600, 470, sightMap.polys, 1001), false, 'normal wall must block sight');
+  assert.equal(hasLineOfSight(200, 470, 1300, 470, sightMap.polys, 1001), false, 'distance > 1001 must fail sight');
+
+  // 2. Realistic mode Fog of War & no invented hitFlash
+  setLoadedBotsForTest([
+    {
+      name: 'FogBot',
+      shirtColor: '#445566',
+      pantsColor: '#223344',
+      skinColor: DEFAULT_SKINCOLOR,
+      hairColor: '#111111',
+      jetColor: '#00008b',
+      headStyle: 'none',
+      hairStyle: 0,
+      chainStyle: 0,
+      favPrimary: 'ak74',
+      favSecondary: 'knife',
+      accuracy: 20,
+      grenadeFreq: 1000,
+      camper: 0,
+      chatFreq: 0,
+      deadKill: false,
+      friend: '',
+      onStartUse: 0,
+      chatKill: '',
+      chatDead: '',
+      chatLowHealth: '',
+      chatSeeEnemy: '',
+      chatWinning: '',
+    },
+  ]);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'realistic_los_map', realistic: true, mode: 'dm', botCount: 1 },
+    () => {}
+  );
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'realistic_los_map', realistic: true, mode: 'dm', botCount: 1 });
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  assert.equal('hitFlash' in me, false, 'Player must not have invented hitFlash property');
+
+  // Look right toward bot at x=350 (clear LOS through onlyPlayers poly)
+  me.x = 200;
+  me.y = 492;
+  me.aimAngle = 0;
+  bot.x = 350;
+  bot.y = 492;
+  bot.visible = 0;
+  const rightMouseX = eng.viewport.width / 2 + 200;
+  const midMouseY = eng.viewport.height / 2;
+  eng.step({
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    prone: false,
+    jet: false,
+    fire: false,
+    fireJustPressed: false,
+    grenade: false,
+    grenadeJustReleased: false,
+    reload: false,
+    switchWeapon: false,
+    dropWeapon: false,
+    mouseX: rightMouseX,
+    mouseY: midMouseY,
+    jumpJustPressed: false,
+  });
+  assert.equal(me.visible, 45, 'Local player must always have visible=45');
+  assert.equal(bot.visible, 45, 'Enemy in 180-deg FOV and clear LOS must be visible=45');
+
+  // Turn away (aim left) and move mouse over bot; visible decays from 45 -> 40 and cursorText hides <= 40
+  me.aimAngle = Math.PI;
+  const leftMouseX = eng.viewport.width / 2 - 200;
+  bot.x = 600; // behind wall too so neither FOV nor wall passes
+  for (let i = 0; i < 5; i++) {
+    eng.step({
+      left: false,
+      right: false,
+      up: false,
+      down: false,
+      prone: false,
+      jet: false,
+      fire: false,
+      fireJustPressed: false,
+      grenade: false,
+      grenadeJustReleased: false,
+      reload: false,
+      switchWeapon: false,
+      dropWeapon: false,
+      mouseX: leftMouseX,
+      mouseY: midMouseY,
+      jumpJustPressed: false,
+    });
+  }
+  assert.equal(bot.visible, 40, 'Enemy out of sight must decay visible by 1 per tick (45 -> 40)');
+
+  // Verify cursorText hides enemy at visible === 40 in realistic mode
+  const screenBotX = eng.viewport.width / 2 + (bot.x - eng.camera.x) * eng.camera.zoom;
+  const screenBotY = eng.viewport.height / 2 + (bot.y - eng.camera.y) * eng.camera.zoom;
+  (eng as unknown as { updateCursorText: (inp: InputState) => void }).updateCursorText({
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    prone: false,
+    jet: false,
+    fire: false,
+    fireJustPressed: false,
+    grenade: false,
+    grenadeJustReleased: false,
+    reload: false,
+    switchWeapon: false,
+    dropWeapon: false,
+    mouseX: screenBotX,
+    mouseY: screenBotY,
+    jumpJustPressed: false,
+  });
+  assert.equal(eng.cursorText, '', 'Cursor hover text must hide when realistic visible <= 40');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('PMS parser preserves per-vertex and averaged BGRA alpha', () => {
+  // Exact v11 header: 4 + 39 + 25 + 4 + 4 + 4 + 1 + 1 + 1 + 1 + 4 + 4 = 92 bytes
+  const headerSize = 92;
+  const polySize = 3 * 28 + 3 * 12 + 1; // 121 bytes
+  const buf = new ArrayBuffer(headerSize + polySize);
+  const view = new DataView(buf);
+  let off = 0;
+  view.setInt32(off, 11, true); off += 4; // version
+  view.setUint8(off, 4); off += 1;
+  for (let i = 0; i < 4; i++) view.setUint8(off + i, 'TEST'.charCodeAt(i));
+  off += 38;
+  view.setUint8(off, 0); off += 1 + 24; // texture
+  view.setUint32(off, 0xff112233, true); off += 4; // bgColorTop
+  view.setUint32(off, 0xff445566, true); off += 4; // bgColorBottom
+  view.setInt32(off, 100, true); off += 4; // jetAmount
+  off += 4; // grenades, medikits, weather, steps
+  view.setInt32(off, 1, true); off += 4; // randID
+  view.setInt32(off, 1, true); off += 4; // polyCount = 1
+
+  // 3 vertices with BGRA colors having alphas 128 (~0.50), 0 (0.00), 255 (1.00) -> avg alpha ~0.50
+  const verts = [
+    { x: 0, y: 0, color: 0x80ff0000 },
+    { x: 100, y: 0, color: 0x0000ff00 },
+    { x: 50, y: 80, color: 0xff0000ff },
+  ];
+  for (const v of verts) {
+    view.setFloat32(off, v.x, true);
+    view.setFloat32(off + 4, v.y, true);
+    view.setUint32(off + 16, v.color, true);
+    off += 28;
+  }
+  off += 36; // perpendiculars
+  view.setUint8(off, 0); // normal poly
+
+  const res = parsePmsFile(buf, 'alpha_test.pms');
+  assert.equal(res.polygonCount, 1);
+  const poly = res.map.polys[0];
+  assert.equal(poly.vertexColors?.[0], 'rgba(255, 0, 0, 0.50)');
+  assert.equal(poly.vertexColors?.[1], 'rgba(0, 255, 0, 0.00)');
+  assert.equal(poly.vertexColors?.[2], 'rgb(0, 0, 255)');
+  assert.equal(poly.fill, 'rgba(85, 85, 85, 0.50)');
+});
+
+test('assetPack mod.ini parser, scale fallback chain, and facing sprite keys match OpenSoldat', () => {
+  clearModIniOverrides();
+  const ini = `
+; comment
+[GOSTEK]
+Cigar_CenterX=12.5
+Cigar_CenterY=-4.0
+
+[SCALE]
+defaultscale=1.5
+weapons-gfx=2
+weapons-gfx/ak74.png=0.75
+`;
+  const parsed = parseModIni(ini);
+  assert.deepEqual(parsed.gostekCenters.cigar, { cx: 12.5, cy: -4 });
+  assert.equal(parsed.scales['defaultscale'], 1.5);
+  assert.equal(parsed.scales['weapons-gfx'], 2);
+  assert.equal(parsed.scales['weapons-gfx/ak74.png'], 0.75);
+
+  applyModIniForTest(ini);
+  assert.deepEqual(getGostekCenterOverride('Cigar'), { cx: 12.5, cy: -4 });
+  assert.equal(getImageScale('weapons-gfx/ak74.png'), 0.75);
+  assert.equal(getImageScale('weapons-gfx/mp5.png'), 2);
+  assert.equal(getImageScale('gostek-gfx/klata.png'), 1.5);
+  clearModIniOverrides();
+  assert.equal(getImageScale('weapons-gfx/ak74.png'), 1);
+
+  // Weapons use '-2' when facing left EXCEPT knife2 and chainsaw2 (no hyphen)
+  assert.deepEqual(getWeaponSpriteKeyForFacing('ak74', 1), ['ak74']);
+  assert.deepEqual(getWeaponSpriteKeyForFacing('ak74', -1), ['ak74-2', 'ak74']);
+  assert.deepEqual(getWeaponSpriteKeyForFacing('barrett', -1), ['barretm82-2', 'barretm82']);
+  assert.deepEqual(getWeaponSpriteKeyForFacing('knife', -1), ['knife2', 'knife']);
+  assert.deepEqual(getWeaponSpriteKeyForFacing('chainsaw', -1), ['chainsaw2', 'chainsaw']);
+  assert.deepEqual(getWeaponSpriteKeyForFacing('fragnade', -1), ['frag-grenade']);
+
+  // Gostek uses '2' suffix when facing left EXCEPT lancuch, zlotylancuch, dred
+  assert.deepEqual(getGostekSpriteKeyForFacing('klata', false), ['klata']);
+  assert.deepEqual(getGostekSpriteKeyForFacing('klata', true), ['klata2', 'klata']);
+  assert.deepEqual(getGostekSpriteKeyForFacing('lancuch', true), ['lancuch']);
+  assert.deepEqual(getGostekSpriteKeyForFacing('zlotylancuch', true), ['zlotylancuch']);
+  assert.deepEqual(getGostekSpriteKeyForFacing('dred', true), ['dred']);
+});
+
+test('audio applyGrenadeEffect follows Sound.pas:465-469 curve and bypasses SFX_HUM', () => {
+  sound.setGrenadeEffectTimer(0);
+  assert.equal(sound.applyGrenadeEffect(0.8), 0.8);
+
+  sound.setGrenadeEffectTimer(280);
+  // When timer == 280, sqrt(280/280) = 1 -> distRatio becomes 1 -> output is 0
+  assert.equal(sound.applyGrenadeEffect(0.8), 0);
+  // SFX_HUM bypasses dampening completely
+  assert.equal(sound.applyGrenadeEffect(0.8, true), 0.8);
+
+  sound.setGrenadeEffectTimer(70); // sqrt(70/280) = 0.5
+  // att=0.6 -> distRatio=0.4 -> 0.4 + 0.6*0.5 = 0.7 -> returned 0.3
+  assert.ok(Math.abs(sound.applyGrenadeEffect(0.6) - 0.3) < 1e-9);
+  sound.setGrenadeEffectTimer(0);
+});
+
+test('engine grenadeEffectTimer, 1-tick fired flag, cigar idle machine, and sniperline commands', () => {
+  const flatMap: MapDef = {
+    ...EMPTY_MAP,
+    id: 'parity_test_map',
+    name: 'Parity Test',
+    width: 1200,
+    height: 700,
+    polys: [
+      {
+        points: [
+          { x: 0, y: 500 },
+          { x: 1200, y: 500 },
+          { x: 1200, y: 700 },
+        ],
+        normals: [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: -0.7, y: 0.7 }],
+        type: 'normal',
+        fill: '#555555',
+      },
+      {
+        points: [
+          { x: 0, y: 500 },
+          { x: 1200, y: 700 },
+          { x: 0, y: 700 },
+        ],
+        normals: [{ x: 0.7, y: -0.7 }, { x: 0, y: 1 }, { x: -1, y: 0 }],
+        type: 'normal',
+        fill: '#555555',
+      },
+    ],
+    spawns: [{ x: 300, y: 480, team: 0 }],
+    pickups: [],
+    scenery: [],
+    stationaryGuns: [],
+    waypoints: [],
+  };
+  registerCustomMap(flatMap);
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'parity_test_map', mode: 'dm', botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'parity_test_map', mode: 'dm', botCount: 0 });
+  const me = eng.getMyPlayer()!;
+
+  // 1. /sv_sniperline and /ui_sniperline gate hud.sniperLine
+  assert.equal(eng.getHudSnapshot().sniperLine, false);
+  eng.sendChatOrCommand('/sv_sniperline 1');
+  assert.equal(eng.getHudSnapshot().sniperLine, false);
+  eng.sendChatOrCommand('/ui_sniperline 1');
+  assert.equal(eng.getHudSnapshot().sniperLine, true);
+  eng.sendChatOrCommand('/ui_sniperline 0');
+  assert.equal(eng.getHudSnapshot().sniperLine, false);
+
+  // 2. grenadeEffectTimer triggers on explosion < GRENADEEFFECT_DIST and decays each tick
+  me.x = 300;
+  me.y = 480;
+  eng.grenadeEffectTimer = 0;
+  (eng as unknown as {
+    explode: (x: number, y: number, r: number, d: number, ownerId: number, kind?: string) => void;
+  }).explode(300, 480 - 16 - (GRENADEEFFECT_DIST + 10), 60, 0, me.id, 'fragnade');
+  assert.equal(eng.grenadeEffectTimer, 0, 'Far explosion must not trigger grenadeEffectTimer');
+
+  (eng as unknown as {
+    explode: (x: number, y: number, r: number, d: number, ownerId: number, kind?: string) => void;
+  }).explode(300, 480 - 16 - 5, 60, 0, me.id, 'fragnade');
+  assert.equal(eng.grenadeEffectTimer, 320, 'Near explosion must set grenadeEffectTimer = 320');
+  assert.equal(sound.getGrenadeEffectTimer(), 320);
+
+  eng.step(makeEmptyInput());
+  assert.equal(eng.grenadeEffectTimer, 319);
+  assert.equal(sound.getGrenadeEffectTimer(), 319);
+
+  // 3. p.fired resets to 0 on the next tick
+  me.fired = 1;
+  eng.step(makeEmptyInput());
+  assert.equal(me.fired, 0);
+
+  // 4. hasCigar state machine: 0 -> 5 -> 10 (LONGER_IDLETIME) -> 0 (DEFAULT_IDLETIME) & interrupt reset
+  me.bodyAnimId = ANIM_ID.CIGAR;
+  me.bodyAnimFrame = 26;
+  me.hasCigar = 0;
+  (eng as unknown as { updatePlayerCombat: (p: typeof me, ctrl: InputState) => void }).updatePlayerCombat(
+    me,
+    makeEmptyInput()
+  );
+  assert.equal(me.hasCigar, 5);
+
+  // Interrupting between step 2 and lighting resets hasCigar back to 0
+  me.bodyAnimId = ANIM_ID.STAND;
+  (eng as unknown as { updatePlayerCombat: (p: typeof me, ctrl: InputState) => void }).updatePlayerCombat(
+    me,
+    makeEmptyInput()
+  );
+  assert.equal(me.hasCigar, 0);
+
+  // Completing the sequence sets hasCigar=10 and LONGER_IDLETIME
+  me.bodyAnimId = ANIM_ID.CIGAR;
+  me.bodyAnimFrame = 26;
+  me.hasCigar = 5;
+  (eng as unknown as { updatePlayerCombat: (p: typeof me, ctrl: InputState) => void }).updatePlayerCombat(
+    me,
+    makeEmptyInput()
+  );
+  assert.equal(me.hasCigar, 10);
+  assert.equal(me.idleTime, LONGER_IDLETIME);
+
+  me.bodyAnimId = ANIM_ID.SMOKE;
+  me.bodyAnimFrame = 38;
+  (eng as unknown as { updatePlayerCombat: (p: typeof me, ctrl: InputState) => void }).updatePlayerCombat(
+    me,
+    makeEmptyInput()
+  );
+  assert.equal(me.hasCigar, 0);
+  assert.equal(me.idleTime, DEFAULT_IDLETIME);
+
+  sound.setGrenadeEffectTimer(0);
+  clearCustomMaps();
+});
+
+test('GOSTEK_SPRITES 131-entry parity, feet-to-kit pickup collision, bot teammate shadowing fix, and pos[15] mouse aim', () => {
+  // 1. Exact OpenSoldat GostekGraphics.inc table (131 entries, 0..130)
+  assert.equal(GOSTEK_SPRITES.length, 131);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.CHEST].p1, 10);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.CHEST].p2, 11);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.HEAD].p1, 9);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.HEAD].p2, 12);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.PRIMARY_AK74].p1, 16);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.PRIMARY_AK74].p2, 15);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.LEFT_HAND].p1, 15);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.LEFT_HAND].p2, 19);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.RIGHT_HAND].p1, 16);
+  assert.equal(GOSTEK_SPRITES[GOSTEK_ID.RIGHT_HAND].p2, 20);
+
+  clearCustomMaps();
+  const arena = makeFlatTestMap('gostek_pickup_ai_test');
+  registerCustomMap(arena);
+  setLoadedBotsForTest([
+    parseBotFile('[BOT]\nName=MateBot\nColor1=$00FF0000\nColor2=$0000FF00\nAccuracy=10\n', 'MateBot.bot'),
+    parseBotFile('[BOT]\nName=EnemyBot\nColor1=$000000FF\nColor2=$0000FF00\nAccuracy=10\n', 'EnemyBot.bot'),
+  ]);
+
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'gostek_pickup_ai_test', mode: 'tm', playerTeam: 1, botCount: 2 }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'gostek_pickup_ai_test', mode: 'tm', playerTeam: 1, botCount: 2, primaryWeapon: 'ak74' });
+  const me = eng.getMyPlayer()!;
+  const botA = eng.players.find((p) => p.name === 'MateBot')!;
+  const botB = eng.players.find((p) => p.name === 'EnemyBot')!;
+
+  // Put me and botA on Team 1, botB on Team 2
+  me.team = 1;
+  botA.team = 1;
+  botB.team = 2;
+  me.invulnTimer = 0;
+  botA.invulnTimer = 0;
+  botB.invulnTimer = 0;
+
+  // 2. Pickup collision probes player feet (p.x, p.y) vs kit midpoint (Things.pas:1657-1699)
+  me.x = 400;
+  me.y = 496;
+  me.health = 50;
+  botA.x = 900;
+  botB.x = 1000;
+  eng.pickups = [
+    {
+      id: 700,
+      kind: 'medkit',
+      x: 400,
+      y: 500, // 4px below feet -> within KIT_RADIUS (12) of p.y, whereas p.y - 16 would be 20px away and MISS
+      spawnX: 400,
+      spawnY: 500,
+      active: true,
+      respawnTimer: 0,
+      bobOffset: 0,
+    },
+  ];
+  (eng as unknown as { updatePickups: () => void }).updatePickups();
+  assert.equal(me.health, me.maxHealth, 'Floor medkit within KIT_RADIUS of player feet must be picked up');
+
+  // Closest eligible player wins, skipping invulnerable player for bonus kits (Things.pas:1716-1719)
+  eng.config.bonusesEnabled = true;
+  me.bonus = 'none';
+  me.invulnTimer = 30;
+  botA.x = 405;
+  botA.y = 496;
+  botA.bonus = 'none';
+  botA.invulnTimer = 0;
+  eng.pickups = [
+    {
+      id: 701,
+      kind: 'berserker',
+      x: 401,
+      y: 498,
+      spawnX: 401,
+      spawnY: 498,
+      active: true,
+      respawnTimer: 0,
+      bobOffset: 0,
+    },
+  ];
+  (eng as unknown as { updatePickups: () => void }).updatePickups();
+  assert.equal(me.bonus, 'none', 'Invulnerable player must be skipped for bonus kit pickup');
+  assert.equal(botA.bonus, 'berserker', 'Eligible nearby player must pick up berserker kit');
+
+  // 3. Teammate-shadowing regression: closer teammate (me) must NOT hide farther enemy (botB)
+  botA.x = 300;
+  botA.y = 496;
+  botA.alive = true;
+  botA.invulnTimer = 0;
+  me.x = 360;
+  me.y = 496;
+  me.alive = true;
+  me.invulnTimer = 0;
+  botB.x = 500;
+  botB.y = 496;
+  botB.alive = true;
+  botB.invulnTimer = 0;
+  botA.bot.targetId = -1;
+  (eng as unknown as { computeBotInput: (p: typeof botA) => InputState }).computeBotInput(botA);
+  assert.equal(botA.bot.targetId, botB.id, 'Closer teammate must not shadow farther visible enemy');
+
+  // 4. applyMouseAim aims from p.skeleton.pos[15] (Sprites.pas:4917)
+  if (me.skeleton && me.skeleton.pos[15]) {
+    me.skeleton.pos[15].x = 320;
+    me.skeleton.pos[15].y = 440;
+    eng.camera.x = 320;
+    eng.camera.y = 440;
+    eng.camera.zoom = 1;
+    (eng as unknown as { viewport: { width: number; height: number } }).viewport = { width: 0, height: 0 };
+    const applyAim = (eng as unknown as { applyMouseAim: (p: typeof me, sx: number, sy: number) => void }).applyMouseAim.bind(eng);
+    // Place cursor directly right of pos[15] -> world (420, 440)
+    applyAim(me, 100, 0);
+    assert.ok(Math.abs(me.aimAngle - 0) < 0.001, `Expected aimAngle ~0 from pos[15], got ${me.aimAngle}`);
+    // Move pos[15] up by 100px while cursor stays at world (420, 440) -> angle should point downward (+PI/4)
+    me.skeleton.pos[15].y = 340;
+    applyAim(me, 100, 0);
+    assert.ok(Math.abs(me.aimAngle - Math.PI / 4) < 0.01, `Expected aimAngle ~PI/4 from shifted pos[15], got ${me.aimAngle}`);
+  }
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('getImageScale handles extensions, trailing slashes, parent dir inheritance, DefaultScale, and grenade kit skips cluster holder', () => {
+  clearModIniOverrides();
+  applyModIniForTest([
+    '[SCALE]',
+    'DefaultScale=2',
+    'gostek-gfx/=4',
+    'gostek-gfx/klata.png=3',
+    'weapons-gfx/ak74.bmp=2.5',
+    'weapons-gfx/m2=1.5',
+  ].join('\n'));
+
+  // Exact match with extension and stem query matching extension key
+  assert.equal(getImageScale('gostek-gfx/klata.png'), 3);
+  assert.equal(getImageScale('gostek-gfx/klata'), 3);
+  assert.equal(getImageScale('weapons-gfx/ak74'), 2.5);
+  assert.equal(getImageScale('weapons-gfx/ak74.bmp'), 2.5);
+  // Stem key matched by extension path
+  assert.equal(getImageScale('weapons-gfx/m2.png'), 1.5);
+  // Trailing slash stripped on directory key + parent dir inheritance (team2/ranny)
+  assert.equal(getImageScale('gostek-gfx/team2/ranny/klata2.png'), 4);
+  // Fallback to DefaultScale
+  assert.equal(getImageScale('sparks-gfx/smoke1.png'), 2);
+  clearModIniOverrides();
+  assert.equal(getImageScale('gostek-gfx/klata.png'), 1);
+
+  // Things.pas:1714-1715: cluster holder with grenades > 0 must NOT block nearby teammate from picking up grenade kit
+  clearCustomMaps();
+  const arena = makeFlatTestMap('nade_kit_cluster_skip');
+  registerCustomMap(arena);
+  setLoadedBotsForTest([
+    parseBotFile('[BOT]\nName=MateBot\nColor1=$00FF0000\nColor2=$0000FF00\nAccuracy=10\n', 'MateBot.bot'),
+  ]);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'nade_kit_cluster_skip', mode: 'tm', playerTeam: 1, botCount: 1 }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'nade_kit_cluster_skip', mode: 'tm', playerTeam: 1, botCount: 1 });
+  const me = eng.getMyPlayer()!;
+  const mate = eng.players.find((p) => p.name === 'MateBot')!;
+  me.team = 1;
+  mate.team = 1;
+  me.x = 400;
+  me.y = 496;
+  me.hasClusters = true;
+  me.grenades = 1;
+  me.maxGrenades = 2;
+  mate.x = 406;
+  mate.y = 496;
+  mate.hasClusters = false;
+  mate.grenades = 0;
+  mate.maxGrenades = 2;
+  eng.pickups = [
+    {
+      id: 801,
+      kind: 'grenades',
+      x: 400,
+      y: 498,
+      spawnX: 400,
+      spawnY: 498,
+      active: true,
+      respawnTimer: 0,
+      bobOffset: 0,
+    },
+  ];
+  (eng as unknown as { updatePickups: () => void }).updatePickups();
+  assert.equal(me.grenades, 1, 'Cluster holder with grenades > 0 must not take or block grenade kit');
+  assert.equal(mate.grenades, 2, 'Nearby teammate without clusters must receive grenade kit');
+  assert.equal(eng.pickups[0].active, true, 'Grenade kit respawns immediately per Things.pas:2034');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
+
+test('mod.ini cross-extension matching, BOM/UTF-16/inline comments, strict per-mod scoping, and hasModIni summary', () => {
+  clearModIniOverrides();
+  assert.equal(getAssetSummary().hasModIni, false);
+
+  // UTF-8 BOM + inline comment on [SCALE] header + leading ./ + inline value comment
+  const utf8Bom = new Uint8Array([
+    0xef, 0xbb, 0xbf,
+    ...new TextEncoder().encode(
+      '[SCALE] ; HD pack\r\n' +
+      './gostek-gfx/klata.bmp=2.5 ; chest\r\n' +
+      'weapons-gfx/ak74.tga=2 # rifle\r\n' +
+      'gostek-gfx=2 // folder fallback\r\n'
+    ),
+  ]);
+  const decodedUtf8 = decodeIniText(utf8Bom.buffer);
+  applyModIniForTest(decodedUtf8, 'base/mod.ini');
+  assert.equal(getAssetSummary().hasModIni, true);
+  assert.equal(getImageScale('gostek-gfx/klata.png'), 2.5, 'Cross-extension .bmp key must match loaded .png');
+  assert.equal(getImageScale('weapons-gfx/ak74.png'), 2, 'Cross-extension .tga key must match loaded .png');
+  assert.equal(getImageScale('gostek-gfx/team2/stopa.png'), 2, 'Parent dir inheritance must work for team2');
+
+  // UTF-16LE BOM decoding (Windows Notepad saved mod.ini)
+  const utf16Text = '[SCALE]\r\nweapons-gfx/m2.bmp=3\r\n';
+  const utf16Buf = new ArrayBuffer(2 + utf16Text.length * 2);
+  const utf16View = new DataView(utf16Buf);
+  utf16View.setUint16(0, 0xfeff, true);
+  for (let i = 0; i < utf16Text.length; i++) {
+    utf16View.setUint16(2 + i * 2, utf16Text.charCodeAt(i), true);
+  }
+  const decodedUtf16 = decodeIniText(utf16Buf);
+  assert.equal(parseModIni(decodedUtf16).scales['weapons-gfx/m2.bmp'], 3);
+
+  // Separate mod folder with DefaultScale=1 must NOT shadow root mod.ini for images outside that folder
+  applyModIniForTest('[SCALE]\nDefaultScale=1\ngostek-gfx/klata.png=4\n', 'other-mod/mod.ini');
+  assert.equal(
+    getImageScale('gostek-gfx/klata.png', 'base/gostek-gfx/klata.png'),
+    2.5,
+    'other-mod/mod.ini must not override base/ images'
+  );
+  assert.equal(
+    getImageScale('gostek-gfx/glowa.png', 'base/gostek-gfx/glowa.png'),
+    2,
+    'other-mod DefaultScale=1 must not clobber root gostek-gfx=2'
+  );
+  assert.equal(
+    getImageScale('gostek-gfx/klata.png', 'other-mod/gostek-gfx/klata.png'),
+    4,
+    'Images inside other-mod/ must receive other-mod/mod.ini scale'
+  );
+
+  // custom-interfaces/ mod.ini only applies to interface-gfx/
+  applyModIniForTest('[SCALE]\ncursor.png=2\nDefaultScale=3\n', 'custom-interfaces/hd/mod.ini');
+  assert.equal(getImageScale('interface-gfx/cursor.png'), 2);
+  assert.equal(getImageScale('interface-gfx/arrow.png'), 3);
+  assert.equal(
+    getImageScale('gostek-gfx/klata.png', 'base/gostek-gfx/klata.png'),
+    2.5,
+    'custom-interfaces/mod.ini must not affect gostek sprites'
+  );
+
+  assert.ok(getAssetSummary().scaleOverrideCount >= 5);
+  clearModIniOverrides();
+  assert.equal(getAssetSummary().hasModIni, false);
+  assert.equal(getAssetSummary().scaleOverrideCount, 0);
+  assert.equal(getImageScale('gostek-gfx/klata.png'), 1);
+
+  // Single top-level wrapper folder (e.g. "opensoldat/mod.ini" via folder upload) acts as root fallback
+  applyModIniForTest('[SCALE]\ngostek-gfx=2\nweapons-gfx=2\n', 'opensoldat/mod.ini');
+  assert.equal(getImageScale('gostek-gfx/klata.png', 'opensoldat/gostek-gfx/klata.png'), 2);
+  assert.equal(getImageScale('weapons-gfx/ak74.png', 'extra/weapons-gfx/ak74.png'), 2);
+  // Adding explicit base/mod.ini prevents extra folders from inheriting another folder
+  applyModIniForTest('[SCALE]\nDefaultScale=1\n', 'base/mod.ini');
+  applyModIniForTest('[SCALE]\ngostek-gfx=3\n', 'second-mod/mod.ini');
+  assert.equal(getImageScale('gostek-gfx/klata.png', 'extra/gostek-gfx/klata.png'), 1);
+  clearModIniOverrides();
+});
+
+test('OpenSoldat full audit parity: custom-interfaces, shell/clip stems, M2 breech, grenade pin, pickup pre-filter/timeout, bot 651px LOS & deadTime < 180', () => {
+  clearCustomMaps();
+
+  // 1. custom-interfaces path normalization & classification + exact clip/shell stems
+  assert.equal(
+    normalizeAssetRelPathForTest('OpenSoldat/custom-interfaces/Modern/guns/3.png'),
+    'custom-interfaces/modern/guns/3.png'
+  );
+  assert.equal(
+    classifyAssetPathForTest('custom-interfaces/Modern/guns/3.png'),
+    'interfaceGfx'
+  );
+  assert.equal(getWeaponClipStem('ak74'), 'weapons-gfx/ak74-clip');
+  assert.equal(getWeaponClipStem('eagle'), 'weapons-gfx/deserteagle-clip');
+  assert.equal(getWeaponShellStem('spas12'), 'weapons-gfx/shell');
+  assert.equal(getWeaponShellStem('barrett'), 'weapons-gfx/shell');
+  assert.equal(getWeaponShellStem('m2'), 'weapons-gfx/shell');
+
+  const arena: MapDef = {
+    ...makeFlatTestMap('audit_parity_final'),
+    stationaryGuns: [{ x: 500, y: 496 }],
+    flagSpawns: { rambo: { x: 720, y: 460 } },
+  };
+  registerCustomMap(arena);
+
+  const sniperBot = parseBotFile(
+    `[BOT]\nName=DeadKiller\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nShoot_Dead=1\nAccuracy=10\n`,
+    'DeadKiller.bot'
+  );
+  setLoadedBotsForTest([sniperBot]);
+
+  const eng = new SoldatEngine(
+    {
+      ...DEFAULT_CONFIG,
+      mapId: 'audit_parity_final',
+      mode: 'dm',
+      bonusesEnabled: true,
+      stationaryGunsEnabled: true,
+      botCount: 1,
+    },
+    () => {}
+  );
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  const bot = eng.players.find((p) => p.isBot)!;
+  me.invulnTimer = 0;
+  bot.invulnTimer = 0;
+
+  // 2. Grenade pullout emits pin debris at THROW frame 15
+  eng.particles = [];
+  me.grenades = 2;
+  me.grenadeCanThrow = true;
+  let sawPin = false;
+  for (let t = 0; t < 35; t++) {
+    eng.step({ ...makeEmptyInput(), grenade: true });
+    if (eng.particles.some((pt) => pt.kind === 'debris' && pt.sparkKind === 'pin')) {
+      sawPin = true;
+      break;
+    }
+  }
+  assert.ok(sawPin, 'Grenade pullout at THROW frame 15 must emit pin debris spark');
+  me.bodyAnimId = ANIM_ID.STAND;
+  me.bodyAnimFrame = 1;
+  me.grenadeCanThrow = true;
+
+  // 3. M2 spawns bullet at breech (gun.x + 4, gun.y - 24) and emits lilsmoke muzzle spark
+  const gun = eng.stationaryGuns[0];
+  gun.operatorId = me.id;
+  gun.fireTimer = 0;
+  gun.heat = 0;
+  me.mountedGunId = gun.id;
+  me.x = gun.x;
+  me.y = gun.y;
+  me.legsAnimId = ANIM_ID.STAND;
+  me.aimAngle = 0;
+  eng.bullets = [];
+  eng.particles = [];
+  const m2Def = getWeaponDef('m2', false);
+  eng.ticks = m2Def.fireInterval - 1; // step() increments ticks to fireInterval
+  eng.step({ ...makeEmptyInput(), fire: true, fireJustPressed: true });
+  const m2Bul = eng.bullets.find((b) => b.style === 'm2');
+  assert.ok(m2Bul, 'Mounted M2 must fire bullet');
+  assert.equal(m2Bul!.startX, gun.x + 4, 'M2 bullet startX must be gun.x + 4 per Things.pas:2266');
+  assert.equal(m2Bul!.startY, gun.y - 24, 'M2 bullet startY must anchor at turret pivot');
+  assert.ok(
+    eng.particles.some((pt) => pt.kind === 'smoke' && pt.sparkKind === 'lilsmoke'),
+    'M2 shot must emit lilsmoke muzzle spark'
+  );
+  gun.operatorId = null;
+  me.mountedGunId = null;
+
+  // 4. Pickup eligibility pre-filtering: ineligible full-HP player closer than eligible wounded player must not block pickup
+  eng.bullets = [];
+  me.x = 600;
+  me.y = 496;
+  me.vx = 0;
+  me.vy = 0;
+  me.skeleton = createGostekSkeleton(me.x, me.y, 1);
+  me.health = me.maxHealth;
+  bot.x = 610;
+  bot.y = 496;
+  bot.vx = 0;
+  bot.vy = 0;
+  bot.skeleton = createGostekSkeleton(bot.x, bot.y, 1);
+  bot.health = 50;
+  bot.alive = true;
+  eng.pickups = [
+    {
+      id: 9001,
+      kind: 'medkit',
+      x: 602,
+      y: 492,
+      spawnX: 602,
+      spawnY: 492,
+      active: true,
+      respawnTimer: 0,
+      bobOffset: 0,
+    },
+  ];
+  eng.step(makeEmptyInput());
+  assert.equal(bot.health, bot.maxHealth, 'Wounded player must collect medkit even if full-HP player is closer');
+
+  // 5. Bonus kit expires when timeOut hits 0; bow respawns when timeOut hits 0
+  eng.pickups = [
+    {
+      id: 9002,
+      kind: 'vest',
+      x: 200,
+      y: 492,
+      spawnX: 200,
+      spawnY: 492,
+      active: true,
+      respawnTimer: 0,
+      timeOut: 1,
+      bobOffset: 0,
+    },
+    {
+      id: 9003,
+      kind: 'bow',
+      x: 240,
+      y: 492,
+      spawnX: 720,
+      spawnY: 460,
+      active: true,
+      respawnTimer: 0,
+      timeOut: 1,
+      bobOffset: 0,
+    },
+  ];
+  me.x = 400;
+  me.y = 496;
+  me.skeleton = createGostekSkeleton(me.x, me.y, 1);
+  bot.x = 400;
+  bot.y = 496;
+  bot.skeleton = createGostekSkeleton(bot.x, bot.y, 1);
+  eng.step(makeEmptyInput());
+  assert.equal(eng.pickups.some((p) => p.id === 9002), false, 'Bonus kit must expire when timeOut reaches 0');
+  const respawnedBow = eng.pickups.find((p) => p.id === 9003);
+  assert.ok(respawnedBow, 'Bow must respawn instead of disappearing when timeOut reaches 0');
+  assert.equal(respawnedBow!.spawnX, 720, 'Respawned bow spawnX must return to Rambo flagSpawn.x');
+  assert.ok(Math.abs(respawnedBow!.x - 720) < 5, 'Respawned bow must be centered near Rambo flagSpawn.x');
+  assert.equal(respawnedBow!.timeOut, FLAG_TIMEOUT, 'Respawned bow must reset timeOut to FLAG_TIMEOUT');
+
+  // 6. Bot AI 651px sight distance limit and deadKill deadTime < 180 window
+  bot.alive = true;
+  bot.health = bot.maxHealth;
+  bot.primary = eng.makeSlot('ak74');
+  bot.activeSlot = 'primary';
+  bot.x = 100;
+  bot.y = 496;
+  bot.skeleton = createGostekSkeleton(bot.x, bot.y, 1);
+  me.alive = true;
+  me.x = 800; // 700px > 651px
+  me.y = 496;
+  me.skeleton = createGostekSkeleton(me.x, me.y, 1);
+  const farCtrl = (eng as unknown as { computeBotInput: (p: typeof bot) => InputState }).computeBotInput(bot);
+  assert.equal(farCtrl.fire, false, 'Bot must not spot targets beyond 651px OpenSoldat AI sight radius');
+
+  me.x = 300; // 200px <= 651px
+  me.skeleton = createGostekSkeleton(me.x, me.y, 1);
+  me.alive = false;
+  me.respawnTimer = 240;
+  me.deadTime = 200; // >= 180
+  const oldCorpseCtrl = (eng as unknown as { computeBotInput: (p: typeof bot) => InputState }).computeBotInput(bot);
+  assert.equal(oldCorpseCtrl.fire, false, 'deadKill bot must stop shooting corpse once deadTime >= 180');
+
+  me.deadTime = 60; // < 180
+  const freshCorpseCtrl = (eng as unknown as { computeBotInput: (p: typeof bot) => InputState }).computeBotInput(bot);
+  assert.equal(freshCorpseCtrl.fire, true, 'deadKill bot shoots corpse while deadTime < 180');
+
+  setLoadedBotsForTest([]);
+  clearCustomMaps();
+});
 

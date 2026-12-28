@@ -1,5 +1,5 @@
 import React from 'react';
-import { getWeaponSprite } from '../game/assetPack';
+import { getInterfaceGunSprite } from '../game/assetPack';
 import { TEAM_COLORS } from '../game/constants';
 import type { HudSnapshot } from '../game/types';
 import { SpriteIcon } from './SpriteIcon';
@@ -162,11 +162,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </>
             )}
           </div>
-          {hud.survival && (
-            <div className="px-1.5 py-0.5 sm:px-2 sm:py-1 rounded bg-[#5c3e12]/80 border border-[#f4c76c]/50 font-mono-hud text-[9px] sm:text-[10px] font-bold uppercase text-[#ffe8a3]">
-              R{hud.survivalRound}
-            </div>
-          )}
         </div>
       </div>
 
@@ -179,13 +174,19 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 key={msg.id}
                 className="px-2 py-0.5 rounded bg-black/55 text-[11px] font-mono-hud text-[#eef2ea]"
               >
-                <span
-                  className="font-bold mr-1.5"
-                  style={{ color: msg.isSystem ? '#ffda78' : TEAM_COLORS[msg.team].light }}
-                >
-                  {msg.isSystem ? '[CMD]' : `${msg.author}:`}
-                </span>
-                <span>{msg.text}</span>
+                {msg.isSystem ? (
+                  <span style={{ color: '#ffda78' }}>{msg.text}</span>
+                ) : (
+                  <>
+                    <span
+                      className="font-bold mr-1.5"
+                      style={{ color: TEAM_COLORS[msg.team].light }}
+                    >
+                      {msg.author}:
+                    </span>
+                    <span>{msg.text}</span>
+                  </>
+                )}
               </div>
             ))}
           </div>
@@ -284,8 +285,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           }`}
         >
           {hud.player.bonus !== 'none' && (
-            <div className="px-2.5 py-1 rounded bg-black/70 border border-[#ffbd3a]/60 font-mono-hud text-[11px] font-bold uppercase text-[#ffd873]">
-              {hud.player.bonus} · {hud.player.bonusTimer}s
+            <div className="px-2.5 py-1 rounded bg-black/70 border border-[#ffbd3a]/60 font-mono-hud text-[11px] font-bold text-[#ffd873]">
+              {hud.player.bonus === 'flamegod'
+                ? `Flame God - ${hud.player.bonusTimer}s`
+                : hud.player.bonus === 'predator'
+                  ? `Predator - ${hud.player.bonusTimer}s`
+                  : `Berserker - ${hud.player.bonusTimer}s`}
             </div>
           )}
           {hud.player.carryingFlag !== 0 && (
@@ -393,7 +398,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <>
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 min-w-0">
-                  <SpriteIcon sprite={getWeaponSprite(hud.player.weaponId)} width={24} height={12} className="shrink-0" />
+                  <SpriteIcon sprite={getInterfaceGunSprite(hud.player.weaponId)} width={24} height={12} className="shrink-0" />
                   <span className="text-xs font-bold uppercase tracking-wider text-[#f2eee0] truncate">
                     {hud.player.weaponName}
                   </span>
@@ -452,8 +457,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   <th className="py-1.5 px-4 text-left">Player</th>
                   {showCaps && <th className="py-1.5 px-2 text-center">Pts</th>}
                   <th className="py-1.5 px-2 text-center">Kills</th>
-                  <th className="py-1.5 px-2 text-center">Deaths</th>
-                  <th className="py-1.5 px-3 text-right">Ping</th>
+                  <th className="py-1.5 px-4 text-right">Deaths</th>
                 </tr>
               </thead>
               <tbody>
@@ -478,10 +482,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       </td>
                     )}
                     <td className="py-1.5 px-2 text-center font-bold">{row.kills}</td>
-                    <td className="py-1.5 px-2 text-center text-[#9aa898]">{row.deaths}</td>
-                    <td className="py-1.5 px-3 text-right text-[#8d9c8c]">
-                      {row.isBot ? 'BOT' : `${row.ping}ms`}
-                    </td>
+                    <td className="py-1.5 px-4 text-right text-[#9aa898]">{row.deaths}</td>
                   </tr>
                 ))}
               </tbody>
@@ -535,9 +536,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               >
                 Exit to Menu
               </button>
-              <div className="pt-2 border-t border-white/10 text-center font-mono-hud text-[10px] text-[#7f8d7f]">
-                WM Checksum: {hud.wmChecksum}
-              </div>
             </div>
           </div>
         </div>

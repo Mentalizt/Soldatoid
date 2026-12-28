@@ -108,6 +108,10 @@ export const SURVIVAL_RESPAWNTIME = 300; // SECOND * 5
 export const DEFAULT_MAX_GRENADES = 2; // sv_maxgrenades default
 export const MULTIKILL_INTERVAL = 180; // MULTIKILLINTERVAL
 export const SOUND_MAXDIST = 750;
+export const GRENADEEFFECT_DIST = 38;
+export const BULLETALPHA = 110;
+export const DEFAULT_IDLETIME = 60 * 8;
+export const LONGER_IDLETIME = 60 * 30;
 export const BULLETTRAIL = 13;
 export const M79TRAIL = 6;
 export const FLAG_TIMEOUT = 1500; // SECOND * 25
@@ -153,6 +157,12 @@ export const DIST_STOP_PRONE = 25;
 export const WAYPOINTSEEKRADIUS = 21;
 export const WAYPOINT_TIMEOUT_SMALL = 320;
 export const WAYPOINT_TIMEOUT_BIG = 480;
+
+// shared/Constants.pas:273-276 sprite scale restriction bounds
+export const WEP_RESTRICT_WIDTH = 64;
+export const WEP_RESTRICT_HEIGHT = 64;
+export const GOS_RESTRICT_WIDTH = 16;
+export const GOS_RESTRICT_HEIGHT = 16;
 
 // shared/Weapons.pas:132-137 NoCollision bitflags
 export const WEAPON_NOCOLLISION_ENEMY = 1 << 0;

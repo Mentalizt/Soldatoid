@@ -25,7 +25,6 @@ import {
   CAPTURE_MESSAGE_COLOR,
   CAPTURECTFMESSAGEWAIT,
   CAPTUREMESSAGEWAIT,
-  CHARLIE_MESSAGE_COLOR,
   CLUSTER_GRENADES,
   CLUSTERBONUS_RANDOM,
   CLUSTERGRENADE_EXPLOSION_RADIUS,
@@ -35,13 +34,13 @@ import {
   DEFAULT_HEALTH,
   DEFAULT_HEALTH_COOLDOWN,
   DEFAULT_HEIGHT,
+  DEFAULT_IDLETIME,
   DEFAULT_INTEREST_TIME,
   DEFAULT_MAX_GRENADES,
   DEFAULT_RESPAWN_TIME,
   DEFAULT_SKINCOLOR,
   DEFAULT_VEST,
   DEFAULTAIMDIST,
-  DELTA_MESSAGE_COLOR,
   DIE_MESSAGE_COLOR,
   DIST_AWAY,
   DIST_CLOSE,
@@ -63,6 +62,7 @@ import {
   FLAMERBONUS_RANDOM,
   FRAGGRENADE_EXPLOSION_RADIUS,
   GRAVITY,
+  GRENADEEFFECT_DIST,
   GRENADE_SURFACECOEF,
   GRENADE_TIMEOUT,
   GUN_RADIUS,
@@ -75,6 +75,7 @@ import {
   KILL_MESSAGE_COLOR,
   KILLMESSAGEWAIT,
   KIT_RADIUS,
+  LONGER_IDLETIME,
   M2BULLET_TIMEOUT,
   M2GUN_OVERAIM,
   M2GUN_OVERHEAT,
@@ -99,7 +100,6 @@ import {
   SPRITE_RADIUS,
   STAT_RADIUS,
   SURVIVAL_RESPAWNTIME,
-  TEAM_COLORS,
   TEAM_SHIRT_ALPHA,
   TEAM_SHIRT_BRAVO,
   TEAM_SHIRT_CHARLIE,
@@ -124,6 +124,7 @@ import {
   closestPerpendicular,
   dist,
   findGroundY,
+  hasLineOfSight,
   isPointSolid,
   lerp,
   pointInPoly,
@@ -247,6 +248,9 @@ export class SoldatEngine {
   public touchMode = false;
   public winnerText = '';
   public winnerTeam: TeamId = 0;
+  public grenadeEffectTimer = 0;
+  public svSniperLine = false;
+  public uiSniperLine = false;
 
   private nextId = 100;
   private onHudUpdate: (snap: HudSnapshot) => void;
@@ -460,6 +464,8 @@ export class SoldatEngine {
     this.htfTimer = HTF_SEC_POINT;
     this.infDefenseTimer = HTF_SEC_POINT;
     this.healthCooldowns.clear();
+    this.grenadeEffectTimer = 0;
+    sound.setGrenadeEffectTimer(0);
     this.svBonusFrequency = this.config.bonusesEnabled ? 3 : 0;
 
     // Stationary M2 Heavy Machine Guns (OBJECT_STATIONARY_GUN = 27; Cvar.pas:948 sv_stationaryguns defaults to False)
@@ -789,9 +795,13 @@ export class SoldatEngine {
       jetting: false,
       runCycle: 0,
       muzzleFlash: 0,
+      fired: 0,
+      hasCigar: 0,
+      idleTime: DEFAULT_IDLETIME,
+      idleRandom: -1,
       binkAccum: 0,
-      hitFlash: 0,
       invulnTimer: ceaseFire,
+      visible: this.config.realistic ? 0 : 45,
       onFireTimer: 0,
       onFireOwner: 0,
       bleeding: false,
@@ -859,7 +869,6 @@ export class SoldatEngine {
       captures: 0,
       multikillCount: 0,
       multikillTimer: 0,
-      ping: 0,
       bot: {
         targetId: -1,
         thinkTimer: Math.floor(Math.random() * 20),
@@ -953,6 +962,7 @@ export class SoldatEngine {
     p.thingCollisions = [];
     p.alive = true;
     p.respawnTimer = 0;
+    p.deadTime = 0;
     p.maxHealth = this.config.realistic ? REALISTIC_HEALTH : DEFAULT_HEALTH;
     p.health = p.maxHealth;
     p.vest = 0;
@@ -991,6 +1001,11 @@ export class SoldatEngine {
     p.onFireTimer = 0;
     p.bleeding = false;
     p.invulnTimer = this.config.survival ? DEFAULT_CEASEFIRE_TIME * 3 : DEFAULT_CEASEFIRE_TIME;
+    p.visible = this.config.realistic ? 0 : 45;
+    p.fired = 0;
+    p.hasCigar = 0;
+    p.idleTime = DEFAULT_IDLETIME;
+    p.idleRandom = -1;
     this.healthCooldowns.delete(p.id);
     p.holdingBow = false;
     p.hasKnife = true;
@@ -1014,7 +1029,7 @@ export class SoldatEngine {
     const groundBelow = raycastPolys(p.x, p.y, p.x, p.y + PARA_DISTANCE, this.map.polys, false, p.team, false);
     p.hasParachute = !groundBelow || dist(p.x, p.y, groundBelow.x, groundBelow.y) > PARA_DISTANCE - 10;
 
-    // Spawn puff
+    // Spawn puff (Sparks.pas:317, 429)
     for (let i = 0; i < 10; i++) {
       const a = Math.random() * Math.PI * 2;
       this.particles.push({
@@ -1023,13 +1038,15 @@ export class SoldatEngine {
         vx: Math.cos(a) * (1 + Math.random() * 2),
         vy: Math.sin(a) * (1 + Math.random() * 2) - 0.5,
         size: 4 + Math.random() * 4,
-        color: '#d8e0d8',
-        alpha: 0.45,
+        color: p.shirtColor,
+        alpha: 0.65,
         life: 0,
         maxLife: 18 + Math.random() * 14,
         gravity: -0.02,
         drag: 0.92,
         kind: 'smoke',
+        sparkKind: 'spawnspark',
+        rot: Math.random() * Math.PI * 2,
       });
     }
     if (this.phase === 'playing') {
@@ -1052,6 +1069,11 @@ export class SoldatEngine {
     }
 
     this.ticks++;
+
+    if (this.grenadeEffectTimer > 0) {
+      this.grenadeEffectTimer = Math.max(0, this.grenadeEffectTimer - 1);
+      sound.setGrenadeEffectTimer(this.grenadeEffectTimer);
+    }
 
     if (this.bigMessage) {
       this.bigMessage.timer--;
@@ -1102,6 +1124,7 @@ export class SoldatEngine {
 
     for (const p of this.players) {
       if (!p.alive) {
+        p.deadTime = (p.deadTime ?? 0) + 1;
         if (!this.config.survival) {
           p.respawnTimer--;
           if (p.respawnTimer <= 0) {
@@ -1114,8 +1137,8 @@ export class SoldatEngine {
       if (p.invulnTimer > 0) p.invulnTimer--;
       const hc = this.healthCooldowns.get(p.id) ?? 0;
       if (hc > 0) this.healthCooldowns.set(p.id, hc - 1);
-      if (p.hitFlash > 0) p.hitFlash--;
       if (p.muzzleFlash > 0) p.muzzleFlash--;
+      p.fired = 0;
       // UpdateFrame.pas:238: Dec(HitSprayCounter) each tick
       if (p.binkAccum > 0) p.binkAccum = Math.max(0, p.binkAccum - 1);
       if (p.rollCooldown > 0) p.rollCooldown--;
@@ -1208,6 +1231,7 @@ export class SoldatEngine {
     this.updateDroppedWeapons();
     this.updateRagdolls();
     this.updateParticles();
+    this.updateRealisticVisibility();
     this.updateWeather();
     this.updateCursorText(input);
     this.updateCamera(input);
@@ -1291,8 +1315,9 @@ export class SoldatEngine {
     const worldX = this.camera.x + (screenX - this.viewport.width / 2) / this.camera.zoom;
     const worldY = this.camera.y + (screenY - this.viewport.height / 2) / this.camera.zoom;
     const shoulderY = p.y - (p.prone ? 10 : p.crouching ? 20 : 25);
-    p.aimAngle = Math.atan2(worldY - shoulderY, worldX - p.x);
-    p.aimDist = dist(p.x, shoulderY, worldX, worldY);
+    const origin = p.skeleton?.pos[15] ?? { x: p.x, y: shoulderY };
+    p.aimAngle = Math.atan2(worldY - origin.y, worldX - origin.x);
+    p.aimDist = dist(origin.x, origin.y, worldX, worldY);
     p.facing = Math.cos(p.aimAngle) >= 0 ? 1 : -1;
   }
 
@@ -1405,7 +1430,7 @@ export class SoldatEngine {
         onDeadly: (polyType) => {
           if (!p.alive) return;
           const amount = polyType === 'bloodyDeadly' ? 450 + p.health : 50 + p.health;
-          this.applyDamage(p, amount, 0, 'knife', 'chest', physState.x, physState.y - 10, true);
+          this.applyDamage(p, amount, 0, 'knife', 'head', physState.x, physState.y - 10, true);
         },
         onHurt: (amount, isLava, pos, polyType) => {
           if (!p.alive) return;
@@ -1414,7 +1439,7 @@ export class SoldatEngine {
             sound.playSpecialPoly(polyType === 'lava' ? 'lava' : 'arg', this.getAttenuation(p.x, p.y));
             p.health -= amount;
             if (p.health < 1) {
-              this.applyDamage(p, 10, 0, 'flamer', 'legs', pos.x, pos.y - 4, false);
+              this.applyDamage(p, 10, 0, 'flamer', 'head', pos.x, pos.y - 4, false);
             }
           }
           if (isLava) {
@@ -1483,13 +1508,13 @@ export class SoldatEngine {
           const m79Def = getWeaponDef('m79', this.config.realistic);
           this.explode(pos.x, pos.y, M79GRENADE_EXPLOSION_RADIUS, m79Def.hitMultiply, p.id, 'm79', false);
           if (p.alive) {
-            this.applyDamage(p, 4000, 0, 'm79', 'chest', pos.x, pos.y, true);
+            this.applyDamage(p, 4000, 0, 'm79', 'head', pos.x, pos.y, true);
           }
         },
         onRealisticFallDamage: (velY, pos) => {
           if (!p.alive || p.invulnTimer > 0 || appliedPolyEffects.has('fall')) return;
           appliedPolyEffects.add('fall');
-          this.applyDamage(p, velY * 5, 0, 'knife', 'legs', pos.x, pos.y - 4, false);
+          this.applyDamage(p, velY * 5, 0, 'knife', 'head', pos.x, pos.y - 4, false);
         },
         onBounce: () => {
           sound.playBounce(this.getAttenuation(p.x, p.y));
@@ -1585,8 +1610,9 @@ export class SoldatEngine {
     }
 
     if (!p.skeleton) p.skeleton = createGostekSkeleton(p.x, p.y, p.facing);
-    const aimWorldX = p.x + Math.cos(p.aimAngle) * (p.aimDist || 100);
-    const aimWorldY = p.y - 18 + Math.sin(p.aimAngle) * (p.aimDist || 100);
+    const aimAnchor = p.skeleton.pos[15] ?? { x: p.x, y: p.y - 18 };
+    const aimWorldX = aimAnchor.x + Math.cos(p.aimAngle) * (p.aimDist || 100);
+    const aimWorldY = aimAnchor.y + Math.sin(p.aimAngle) * (p.aimDist || 100);
     updateGostekJoints(
       p.skeleton,
       p.x,
@@ -1811,6 +1837,24 @@ export class SoldatEngine {
     }
     if (p.bodyAnimId === ANIM_ID.THROW && (p.bodyAnimFrame ?? 1) === 15 && p.grenades > 0 && p.invulnTimer <= 0) {
       sound.playGrenadePullout(this.getAttenuation(p.x, p.y));
+      const pinPos = p.skeleton?.pos[15] ?? p.skeleton?.pos[16] ?? { x: p.x, y: p.y - 18 };
+      this.particles.push({
+        x: pinPos.x,
+        y: pinPos.y,
+        vx: -p.facing * (0.4 + Math.random() * 0.6),
+        vy: -1.4 - Math.random() * 0.8,
+        size: 2.2,
+        color: '#c8cdd2',
+        alpha: 1,
+        life: 0,
+        maxLife: 60,
+        gravity: GRAVITY * 1.1,
+        drag: 0.99,
+        kind: 'debris',
+        sparkKind: 'pin',
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.35,
+      });
     }
     if (p.bodyAnimId === ANIM_ID.THROW && (!ctrl.grenade || (p.bodyAnimFrame ?? 1) >= 36)) {
       const frame = p.bodyAnimFrame ?? 1;
@@ -2223,14 +2267,16 @@ export class SoldatEngine {
       }
     }
 
-    // Control.pas:827-843: SPAS-12 pumps out red shell at SHOTGUN frame 24
+    // Control.pas:827-843: SPAS-12 pumps out red shell at SHOTGUN frame 24 from Skeleton.Pos[15]
     if (curEff === 'spas12' && p.bodyAnimId === ANIM_ID.SHOTGUN && (p.bodyAnimFrame ?? 1) === 24) {
-      const p16 = p.skeleton?.pos[16] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: p.y - 18 + Math.sin(p.aimAngle) * 8 };
+      const p15 = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: p.y - 18 + Math.sin(p.aimAngle) * 8 };
+      const svx = p.vx * 0.65 - p.facing * (0.9 + Math.random() * 0.8);
+      const svy = p.vy * 0.65 - (2.2 + Math.random() * 1.1);
       this.particles.push({
-        x: p16.x,
-        y: p16.y,
-        vx: p.vx * 0.65 - p.facing * (0.9 + Math.random() * 0.8),
-        vy: p.vy * 0.65 - (2.2 + Math.random() * 1.1),
+        x: p15.x + 2 - p.facing * 0.015 * svx,
+        y: p15.y - 2 - p.facing * 0.015 * svy,
+        vx: svx,
+        vy: svy,
         size: 3.5,
         color: '#b82525',
         alpha: 1,
@@ -2239,6 +2285,7 @@ export class SoldatEngine {
         gravity: GRAVITY * 1.15,
         drag: 0.99,
         kind: 'shell',
+        weaponId: curEff,
         bounces: 0,
         rot: Math.random() * Math.PI,
         vrot: (Math.random() - 0.5) * 0.45,
@@ -2249,13 +2296,15 @@ export class SoldatEngine {
     // Control.pas:845-862 & Control.pas:2029-2036 Body reload ClipOut shell/clip ejection + ClipIn / SlideBack transitions
     const { clipOutTime, clipInTime } = this.getClipTimes(curDef);
     if (curSlot.reloadTimer > 0 && curSlot.reloadTimer === clipOutTime) {
-      const clipOrigin = p.skeleton?.pos[16] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: p.y - 18 + Math.sin(p.aimAngle) * 8 };
+      const clipOrigin = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: p.y - 18 + Math.sin(p.aimAngle) * 8 };
       if (curEff === 'm79') {
+        const mvx = p.vx * 0.65 - p.facing * (0.6 + Math.random() * 0.7);
+        const mvy = p.vy * 0.65 - (1.8 + Math.random() * 0.9);
         this.particles.push({
-          x: clipOrigin.x,
-          y: clipOrigin.y,
-          vx: p.vx * 0.65 - p.facing * (0.6 + Math.random() * 0.7),
-          vy: p.vy * 0.65 - (1.8 + Math.random() * 0.9),
+          x: clipOrigin.x + 2 - p.facing * 0.015 * mvx,
+          y: clipOrigin.y - 2 - p.facing * 0.015 * mvy,
+          vx: mvx,
+          vy: mvy,
           size: 2.8,
           color: '#e0b84c',
           alpha: 1,
@@ -2264,6 +2313,7 @@ export class SoldatEngine {
           gravity: GRAVITY * 1.15,
           drag: 0.99,
           kind: 'shell',
+          weaponId: curEff,
           bounces: 0,
           rot: Math.random() * Math.PI,
           vrot: (Math.random() - 0.5) * 0.4,
@@ -2279,11 +2329,13 @@ export class SoldatEngine {
       ) {
         const clipCount = curEff === 'eagle' ? 2 : 1;
         for (let ci = 0; ci < clipCount; ci++) {
+          const cvx = p.vx * 0.65 - p.facing * (0.4 + Math.random() * 0.8);
+          const cvy = p.vy * 0.65 - (0.8 + Math.random() * 0.8);
           this.particles.push({
-            x: clipOrigin.x + (ci === 1 ? -p.facing * 3 : 0),
-            y: clipOrigin.y,
-            vx: p.vx * 0.65 - p.facing * (0.4 + Math.random() * 0.8),
-            vy: p.vy * 0.65 - (0.8 + Math.random() * 0.8),
+            x: clipOrigin.x + 2 - p.facing * 0.015 * cvx + (ci === 1 ? -p.facing * 3 : 0),
+            y: clipOrigin.y - 2 - p.facing * 0.015 * cvy,
+            vx: cvx,
+            vy: cvy,
             size: 2.6,
             color: '#2e3338',
             alpha: 1,
@@ -2292,6 +2344,7 @@ export class SoldatEngine {
             gravity: GRAVITY * 1.15,
             drag: 0.99,
             kind: 'clip',
+            weaponId: curEff,
             bounces: 0,
             rot: Math.random() * Math.PI,
             vrot: (Math.random() - 0.5) * 0.3,
@@ -2309,6 +2362,91 @@ export class SoldatEngine {
     }
     if (curSlot.reloadTimer > 0 && clipInTime > 0 && curSlot.reloadTimer === clipInTime) {
       this.applyBodyAnim(p, ANIM_ID.SLIDE_BACK, 1);
+    }
+
+    // Control.pas:970-1185 HasCigar & Smoke idle state machine
+    if (p.bodyAnimId === ANIM_ID.CIGAR) {
+      const cf = p.bodyAnimFrame ?? 1;
+      const cig = p.hasCigar ?? 0;
+      if (cf === 37 && cig === 5) {
+        this.applyBodyAnim(p, ANIM_ID.STAND, 1);
+        this.applyBodyAnim(p, ANIM_ID.CIGAR, 1);
+      } else if (cf === 9 && cig === 5) {
+        sound.playMatch(this.getAttenuation(p.x, p.y));
+        p.bodyAnimFrame = cf + 1;
+      } else if (cf === 26) {
+        if (cig === 5) {
+          p.hasCigar = 10;
+          const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
+          this.particles.push({
+            x: headPos.x + p.facing * 4,
+            y: headPos.y,
+            vx: 0,
+            vy: -0.7,
+            size: 3.5,
+            color: '#d8dcd8',
+            alpha: 0.65,
+            life: 0,
+            maxLife: 45,
+            gravity: -0.01,
+            drag: 0.98,
+            kind: 'smoke',
+          });
+          sound.playSmoke(this.getAttenuation(p.x, p.y));
+          p.bodyAnimFrame = cf + 1;
+          p.idleTime = LONGER_IDLETIME;
+        } else if (cig === 0) {
+          p.hasCigar = 5;
+          p.bodyAnimFrame = cf + 1;
+        }
+      }
+    } else if (p.bodyAnimId === ANIM_ID.SMOKE) {
+      const sf = p.bodyAnimFrame ?? 1;
+      if (sf === 17 || sf === 37) {
+        const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
+        this.particles.push({
+          x: headPos.x + p.facing * 4,
+          y: headPos.y,
+          vx: 0,
+          vy: -0.7,
+          size: 3.5,
+          color: '#d8dcd8',
+          alpha: 0.65,
+          life: 0,
+          maxLife: 45,
+          gravity: -0.01,
+          drag: 0.98,
+          kind: 'smoke',
+        });
+        sound.playSmoke(this.getAttenuation(p.x, p.y));
+        p.bodyAnimFrame = sf + 1;
+      } else if (sf === 38) {
+        p.hasCigar = 0;
+        p.bodyAnimFrame = sf + 1;
+        p.idleTime = DEFAULT_IDLETIME;
+        p.idleRandom = -1;
+        const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
+        this.particles.push({
+          x: headPos.x + p.facing * 4,
+          y: headPos.y,
+          vx: p.facing * 0.8,
+          vy: -0.9,
+          size: 2.4,
+          color: '#7e5a3c',
+          alpha: 1,
+          life: 0,
+          maxLife: 75,
+          gravity: GRAVITY * 1.05,
+          drag: 0.99,
+          kind: 'debris',
+          sparkKind: 'cygaro',
+          rot: 0,
+          vrot: (Math.random() - 0.5) * 0.25,
+        });
+      }
+    } else if (p.hasCigar === 5) {
+      // Interrupted between Cigar step 2 and step 5 -> reset unlit cigar state
+      p.hasCigar = 0;
     }
 
     // Control.pas:2117-2178 Idle stand / crouch aim / prone body animation sync
@@ -2333,7 +2471,15 @@ export class SoldatEngine {
       bId === ANIM_ID.PRONE ||
       bId === ANIM_ID.GET_UP ||
       bId === ANIM_ID.PRONE_MOVE ||
-      bId === ANIM_ID.MELEE;
+      bId === ANIM_ID.MELEE ||
+      bId === ANIM_ID.CIGAR ||
+      bId === ANIM_ID.SMOKE ||
+      bId === ANIM_ID.WIPE ||
+      bId === ANIM_ID.TAKE_OFF ||
+      bId === ANIM_ID.VICTORY ||
+      bId === ANIM_ID.PISS ||
+      bId === ANIM_ID.MERCY ||
+      bId === ANIM_ID.OWN;
     const shouldResetBody =
       curSlot.ammo > 0 &&
       (!isAnimProtected ||
@@ -2387,6 +2533,8 @@ export class SoldatEngine {
       staticType: false,
       collideCount: 0,
       collideWithBullets: true,
+      facing: p.facing,
+      showClip: slot.ammo > 0,
       skeleton: sk,
     });
     if (slot.id === 'knife') p.hasKnife = false;
@@ -2542,7 +2690,9 @@ export class SoldatEngine {
       });
     }
 
-    p.muzzleFlash = def.bulletStyle === 'knife' || def.bulletStyle === 'punch' ? 0 : 4;
+    const isMeleeShot = def.bulletStyle === 'knife' || def.bulletStyle === 'punch';
+    p.muzzleFlash = isMeleeShot ? 0 : 4;
+    p.fired = isMeleeShot ? 0 : 1;
 
     // Exact Sprites.pas:4314-4563 weapon fire body animations
     const curBodyId = p.bodyAnimId ?? ANIM_ID.STAND;
@@ -2619,7 +2769,7 @@ export class SoldatEngine {
       p.vy -= baseVy * ky;
     }
 
-    // Eject shell casing (SPAS-12 ejects later at ANIM_ID.SHOTGUN frame 24)
+    // Eject shell casing from Skeleton.Pos[15] (Sprites.pas:4298-4299; SPAS-12 ejects at SHOTGUN frame 24)
     if (
       def.id !== 'spas12' &&
       def.bulletStyle !== 'law' &&
@@ -2630,11 +2780,14 @@ export class SoldatEngine {
       def.bulletStyle !== 'arrow' &&
       def.bulletStyle !== 'flamearrow'
     ) {
+      const shellOrigin = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: shoulderY + Math.sin(p.aimAngle) * 8 };
+      const svx = -p.facing * (1.2 + Math.random() * 1.4);
+      const svy = -2.6 - Math.random() * 1.6;
       this.particles.push({
-        x: p.x + Math.cos(p.aimAngle) * 8,
-        y: shoulderY + Math.sin(p.aimAngle) * 8,
-        vx: -p.facing * (1.2 + Math.random() * 1.4),
-        vy: -2.6 - Math.random() * 1.6,
+        x: shellOrigin.x + 2 - p.facing * 0.015 * svx,
+        y: shellOrigin.y - 2 - p.facing * 0.015 * svy,
+        vx: svx,
+        vy: svy,
         size: def.id === 'barrett' ? 3.2 : 2.5,
         color: '#e0b84c',
         alpha: 1,
@@ -2643,6 +2796,7 @@ export class SoldatEngine {
         gravity: GRAVITY * 1.15,
         drag: 0.99,
         kind: 'shell',
+        weaponId: def.id,
         bounces: 0,
         rot: Math.random() * Math.PI,
         vrot: (Math.random() - 0.5) * 0.45,
@@ -3725,6 +3879,7 @@ export class SoldatEngine {
                 gravity: GRAVITY * 0.9,
                 drag: 0.92,
                 kind: 'spark',
+                sparkKind: 'odprysk',
               });
             }
             b.vx = rvx;
@@ -3779,6 +3934,7 @@ export class SoldatEngine {
               gravity: GRAVITY * 0.9,
               drag: 0.92,
               kind: 'spark',
+              sparkKind: 'odprysk',
             });
           }
         }
@@ -3862,6 +4018,19 @@ export class SoldatEngine {
     if (explDistRatio > 0.5) {
       sound.playDistExplosion(explKind, explDistRatio);
     }
+    // Exact Bullets.pas:2650-2656 ear-ringing trigger
+    const meForHum = this.getMyPlayer();
+    if (
+      this.phase === 'playing' &&
+      meForHum &&
+      meForHum.health > -50 &&
+      dist(x, y, meForHum.x, meForHum.y - 16) < GRENADEEFFECT_DIST
+    ) {
+      this.grenadeEffectTimer = 320;
+      sound.setGrenadeEffectTimer(320);
+      sound.playHum();
+    }
+
     // Exact Sparks.pas:154-166 explosion wobble impulse
     if (this.phase === 'playing' && dist(this.camera.x, this.camera.y, x, y) < 600) {
       const wobble = Math.max(1, Math.floor(radius / 12));
@@ -3870,17 +4039,15 @@ export class SoldatEngine {
     }
 
     this.particles.push({
-      x, y, vx: 0, vy: 0, size: radius, color: '#ffbd59', alpha: 0.9,
-      life: 0, maxLife: 18, gravity: 0, drag: 1, kind: 'shockwave',
-    });
-    this.particles.push({
       x, y, vx: 0, vy: 0, size: radius * 0.65, color: '#fff3cc', alpha: 1,
       life: 0, maxLife: 8, gravity: 0, drag: 1, kind: 'flash',
     });
 
+    const odlamekKinds = ['odlamek1', 'odlamek2', 'odlamek3', 'odlamek4'] as const;
     for (let i = 0; i < 20; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 1.5 + Math.random() * 5.2;
+      const isSmoke = i % 3 === 2;
       this.particles.push({
         x: x + Math.cos(a) * 6,
         y: y + Math.sin(a) * 6,
@@ -3888,12 +4055,14 @@ export class SoldatEngine {
         vy: Math.sin(a) * spd - 1.2,
         size: 8 + Math.random() * 14,
         color: i % 3 === 0 ? '#ffe066' : i % 3 === 1 ? '#ff6f1a' : '#2f2c28',
-        alpha: i % 3 === 2 ? 0.72 : 0.95,
+        alpha: isSmoke ? 0.72 : 0.95,
         life: 0,
-        maxLife: i % 3 === 2 ? 38 + Math.random() * 24 : 18 + Math.random() * 14,
-        gravity: i % 3 === 2 ? -0.04 : 0.05,
+        maxLife: isSmoke ? 38 + Math.random() * 24 : 18 + Math.random() * 14,
+        gravity: isSmoke ? -0.04 : 0.05,
         drag: 0.91,
-        kind: i % 3 === 2 ? 'smoke' : 'fire',
+        kind: isSmoke ? 'smoke' : 'fire',
+        sparkKind: isSmoke ? (i % 6 === 2 ? 'bigsmoke' : 'blacksmoke') : (i % 2 === 0 ? 'plomyk' : 'lilfire'),
+        rot: Math.random() * Math.PI * 2,
       });
     }
 
@@ -3910,6 +4079,9 @@ export class SoldatEngine {
         gravity: GRAVITY * 1.15,
         drag: 0.97,
         kind: 'debris',
+        sparkKind: odlamekKinds[i % odlamekKinds.length],
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.35,
       });
     }
 
@@ -4135,7 +4307,6 @@ export class SoldatEngine {
     }
 
     victim.health -= dmg;
-    victim.hitFlash = 6;
 
     // Exact Sprites.pas:3388-3396: helmet fall off skipped while holding BOW / BOW2 or HeadCap = 0
     if (zone === 'head' && victim.helmetOn && victim.headStyle !== 'none' && !victim.holdingBow && victim.health < HELMET_FALL_HEALTH) {
@@ -4156,6 +4327,7 @@ export class SoldatEngine {
                   ? TEAM_SHIRT_DELTA
                   : victim.shirtColor,
         alpha: 1, life: 0, maxLife: 90, gravity: GRAVITY * 1.1, drag: 0.99, kind: 'debris',
+        sparkKind: victim.headStyle === 'hat' ? 'hat' : 'helmet',
         rot: 0, vrot: (Math.random() - 0.5) * 0.3,
       });
     }
@@ -4221,6 +4393,7 @@ export class SoldatEngine {
     impactY = 0
   ): void {
     victim.alive = false;
+    victim.deadTime = 0;
     victim.deaths++;
     victim.respawnTimer = this.config.survival ? SURVIVAL_RESPAWNTIME : DEFAULT_RESPAWN_TIME;
 
@@ -4314,6 +4487,8 @@ export class SoldatEngine {
         staticType: false,
         collideCount: 0,
         collideWithBullets: true,
+        facing: victim.facing,
+        showClip: heldSlot.ammo > 0,
         skeleton: dropSk,
       });
     }
@@ -4410,19 +4585,29 @@ export class SoldatEngine {
     for (let i = 0; i < (brutal ? 26 : 14); i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 2 + Math.random() * (brutal ? 7.5 : 4.5);
+      const isGib = brutal && i < 5;
+      const gibKind = isGib ? (i % 2 === 0 ? 'stuff' : 'skrawek') : undefined;
       this.particles.push({
         x: victim.x,
         y: victim.y - 18,
         vx: Math.cos(a) * spd,
         vy: Math.sin(a) * spd - 2.2,
         size: 2.5 + Math.random() * (brutal ? 4.5 : 2.8),
-        color: i % 4 === 0 ? '#6e0808' : '#cf1616',
+        color:
+          gibKind === 'skrawek'
+            ? (i === 1 ? victim.shirtColor : victim.pantsColor)
+            : i % 4 === 0
+              ? '#6e0808'
+              : '#cf1616',
         alpha: 0.96,
         life: 0,
         maxLife: 45 + Math.random() * 25,
         gravity: GRAVITY * 1.1,
         drag: 0.97,
-        kind: brutal && i < 5 ? 'gib' : 'blood',
+        kind: isGib ? 'gib' : 'blood',
+        sparkKind: gibKind,
+        rot: Math.random() * Math.PI * 2,
+        vrot: isGib ? (Math.random() - 0.5) * 0.35 : undefined,
       });
     }
     if (headshot && brutal) {
@@ -4618,14 +4803,52 @@ export class SoldatEngine {
   }
 
   private updatePickups(): void {
+    const anyHoldingBow = this.players.some((pl) => pl.alive && pl.holdingBow);
+    const expiredIds = new Set<number>();
+
     for (const item of this.pickups) {
       if (!item.active) {
         item.respawnTimer--;
         if (item.respawnTimer <= 0) item.active = true;
         continue;
       }
+
+      // Exact Things.pas:998-1010: remove stray ground bow if an alive player holds the bow
+      if (item.kind === 'bow' && anyHoldingBow) {
+        expiredIds.add(item.id);
+        continue;
+      }
+
       if (item.timeOut !== undefined && item.timeOut > 0) {
         item.timeOut--;
+        if (item.timeOut === 0) {
+          if (item.kind === 'bow') {
+            const rPos = this.map.flagSpawns.rambo ?? { x: item.spawnX ?? item.x, y: item.spawnY ?? item.y };
+            const rY = findGroundY(rPos.x, rPos.y - 30, this.map.polys) - 18;
+            item.x = rPos.x;
+            item.y = rY;
+            item.spawnX = rPos.x;
+            item.spawnY = rY;
+            item.timeOut = FLAG_TIMEOUT;
+            item.interest = BOW_INTEREST_TIME;
+            item.staticType = false;
+            item.collideCount = 0;
+            item.bgStatus = BACKGROUND_TRANSITION;
+            item.bgPolyIdx = BACKGROUND_POLY_UNKNOWN;
+            item.bgTestResult = false;
+            item.skeleton = createRifleSkeleton(rPos.x, rY, 'bow', 0, 0, 1, 0, true);
+          } else if (
+            item.kind === 'vest' ||
+            item.kind === 'clusters' ||
+            item.kind === 'berserker' ||
+            item.kind === 'predator' ||
+            item.kind === 'flamegod'
+          ) {
+            // Exact Things.pas:1068-1069: timed bonus kits expire at TimeOut = 0
+            expiredIds.add(item.id);
+            continue;
+          }
+        }
       }
 
       if (item.skeleton) {
@@ -4662,8 +4885,22 @@ export class SoldatEngine {
         }
       }
 
+      // Exact Things.pas:1657-1725: pre-filter all eligibility conditions BEFORE selecting closest eligible player
+      const pickupRadius = item.kind === 'bow' ? BOW_RADIUS : KIT_RADIUS;
+      const sk = item.skeleton;
+      const kp1 = sk && sk.pos.length > 2 ? sk.pos[1] : { x: item.x, y: item.y };
+      const kp2 = sk && sk.pos.length > 2 ? sk.pos[2] : { x: item.x, y: item.y };
+      const kMid = { x: (kp1.x + kp2.x) * 0.5, y: (kp1.y + kp2.y) * 0.5 };
+      let closestDist = 9999999;
+      let closestPlayer: Player | undefined;
       for (const p of this.players) {
         if (!p.alive) continue;
+        if (
+          p.invulnTimer > 0 &&
+          (item.kind === 'berserker' || item.kind === 'predator' || item.kind === 'flamegod')
+        ) {
+          continue; // Things.pas:1716-1719 (medkit/grenades/bow allowed during CeaseFireCounter > 0)
+        }
         if (
           !this.config.bonusesEnabled &&
           (item.kind === 'berserker' ||
@@ -4674,85 +4911,96 @@ export class SoldatEngine {
         ) {
           continue;
         }
-        // Exact Things.pas:380,390-468: BOW_RADIUS = 20, KIT_RADIUS = 12
-        const pickupRadius = item.kind === 'bow' ? BOW_RADIUS : KIT_RADIUS;
-        if (dist(p.x, p.y - 16, item.x, item.y) > pickupRadius) continue;
+        if (item.kind === 'medkit' && (p.health >= p.maxHealth || (this.healthCooldowns.get(p.id) ?? 0) > 0)) continue;
+        if (
+          item.kind === 'grenades' &&
+          (p.grenades >= p.maxGrenades || (p.hasClusters && p.grenades > 0))
+        ) {
+          continue;
+        }
+        if (item.kind === 'clusters' && p.hasClusters && p.grenades > 0) continue;
+        if (item.kind === 'vest' && p.vest >= p.maxVest) continue;
+        if (
+          (item.kind === 'berserker' || item.kind === 'predator' || item.kind === 'flamegod') &&
+          p.bonus !== 'none'
+        ) {
+          continue;
+        }
+        if (item.kind === 'flamegod' && p.holdingBow) continue;
+        if (item.kind === 'bow') {
+          const heldSlot = this.getActiveSlot(p);
+          const effHeldId: WeaponId = heldSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : heldSlot.id;
+          if (effHeldId !== 'noweapon' || (p.bodyAnimId ?? ANIM_ID.STAND) === ANIM_ID.CHANGE) continue;
+          if ((item.timeOut ?? 0) >= FLAG_TIMEOUT - 100) continue;
+        }
 
+        let d = dist(kMid.x, kMid.y, p.x, p.y);
+        if (d >= pickupRadius) d = dist(kp1.x, kp1.y, p.x, p.y);
+        if (d >= pickupRadius) d = dist(kp2.x, kp2.y, p.x, p.y);
+        if (d < pickupRadius && d < closestDist) {
+          closestDist = d;
+          closestPlayer = p;
+        }
+      }
+
+      if (closestPlayer) {
+        const p = closestPlayer;
         let consumed = false;
         switch (item.kind) {
           case 'medkit':
             // Exact Things.pas:1712-1713, 2006-2018 & Cvar.pas:986: sv_healthcooldown (120 ticks)
-            if (p.health < p.maxHealth && (this.healthCooldowns.get(p.id) ?? 0) <= 0) {
-              p.health = p.maxHealth;
-              this.healthCooldowns.set(p.id, DEFAULT_HEALTH_COOLDOWN);
-              consumed = true;
-            }
+            p.health = p.maxHealth;
+            this.healthCooldowns.set(p.id, DEFAULT_HEALTH_COOLDOWN);
+            consumed = true;
             break;
           case 'grenades':
             // Exact Things.pas:2026-2034
-            if (p.grenades < p.maxGrenades && (!p.hasClusters || p.grenades === 0)) {
-              p.hasClusters = false;
-              p.grenades = p.maxGrenades;
-              consumed = true;
-            }
+            p.hasClusters = false;
+            p.grenades = p.maxGrenades;
+            consumed = true;
             break;
           case 'clusters':
             // Exact Things.pas:2127-2131
-            if (!p.hasClusters || p.grenades === 0) {
-              p.grenades = CLUSTER_GRENADES;
-              p.hasClusters = true;
-              consumed = true;
-              if (p.id === this.myPlayerId) this.showBigMessage('Cluster grenades!', undefined, CAPTURE_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
-            }
+            p.grenades = CLUSTER_GRENADES;
+            p.hasClusters = true;
+            consumed = true;
+            if (p.id === this.myPlayerId) this.showBigMessage('Cluster grenades!', undefined, CAPTURE_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
             break;
           case 'vest':
-            if (p.vest < p.maxVest) {
-              p.vest = p.maxVest;
-              consumed = true;
-              if (p.id === this.myPlayerId) this.showBigMessage('Bulletproof Vest!', undefined, CAPTURE_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
-            }
+            p.vest = p.maxVest;
+            consumed = true;
+            if (p.id === this.myPlayerId) this.showBigMessage('Bulletproof Vest!', undefined, CAPTURE_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
             break;
           case 'berserker':
             // Exact Things.pas:1716-1719, 2110-2121
-            if (p.bonus === 'none' && p.invulnTimer <= 0) {
-              p.bonus = 'berserker';
-              p.bonusTimer = BERSERKERBONUSTIME;
-              p.health = p.maxHealth;
-              consumed = true;
-              if (p.id === this.myPlayerId) this.showBigMessage('Berserker Mode!', undefined, BONUS_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
-            }
+            p.bonus = 'berserker';
+            p.bonusTimer = BERSERKERBONUSTIME;
+            p.health = p.maxHealth;
+            consumed = true;
+            if (p.id === this.myPlayerId) this.showBigMessage('Berserker Mode!', undefined, BONUS_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
             break;
           case 'predator':
             // Exact Things.pas:1716-1719, 2079-2091
-            if (p.bonus === 'none' && p.invulnTimer <= 0) {
-              p.bonus = 'predator';
-              p.bonusTimer = PREDATORBONUSTIME;
-              p.health = p.maxHealth;
-              consumed = true;
-              if (p.id === this.myPlayerId) this.showBigMessage('Predator Mode!', undefined, BONUS_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
-            }
+            p.bonus = 'predator';
+            p.bonusTimer = PREDATORBONUSTIME;
+            p.health = p.maxHealth;
+            consumed = true;
+            if (p.id === this.myPlayerId) this.showBigMessage('Predator Mode!', undefined, BONUS_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
             break;
           case 'flamegod':
             // Exact Things.pas:1716-1719, 2041-2073: moves previous primary weapon into secondary, equips FLAMER in slot 1
-            if (p.bonus === 'none' && p.invulnTimer <= 0 && !p.holdingBow) {
-              if (p.primary.id !== 'flamer') {
-                p.secondary = { ...p.primary };
-              }
-              p.bonus = 'flamegod';
-              p.bonusTimer = FLAMERBONUSTIME;
-              p.primary = this.makeSlot('flamer');
-              p.activeSlot = 'primary';
-              p.health = p.maxHealth;
-              consumed = true;
-              if (p.id === this.myPlayerId) this.showBigMessage('Flame God Mode!', undefined, BONUS_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
+            if (p.primary.id !== 'flamer') {
+              p.secondary = { ...p.primary };
             }
+            p.bonus = 'flamegod';
+            p.bonusTimer = FLAMERBONUSTIME;
+            p.primary = this.makeSlot('flamer');
+            p.activeSlot = 'primary';
+            p.health = p.maxHealth;
+            consumed = true;
+            if (p.id === this.myPlayerId) this.showBigMessage('Flame God Mode!', undefined, BONUS_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
             break;
-          case 'bow': {
-            // Exact Things.pas:1709-1711, 1963-2004: requires bare hands, not in CHANGE anim, and TimeOut < FLAG_TIMEOUT - 100
-            const heldSlot = this.getActiveSlot(p);
-            const effHeldId: WeaponId = heldSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : heldSlot.id;
-            if (effHeldId !== 'noweapon' || (p.bodyAnimId ?? ANIM_ID.STAND) === ANIM_ID.CHANGE) break;
-            if ((item.timeOut ?? 0) >= FLAG_TIMEOUT - 100) break;
+          case 'bow':
             p.holdingBow = true;
             p.primary = this.makeSlot('bow');
             p.secondary = this.makeSlot('bow2');
@@ -4761,7 +5009,6 @@ export class SoldatEngine {
             consumed = true;
             this.showBigMessage(p.id === this.myPlayerId ? 'You got the Bow!' : `${p.name} got the Bow!`, undefined, CAPTURE_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
             break;
-          }
         }
 
         if (consumed) {
@@ -4796,12 +5043,15 @@ export class SoldatEngine {
             item.respawnTimer = 0;
           } else {
             // Exact Things.pas:2041-2131: bow and bonus kits are consumed on pickup (no instant respawn)
-            this.pickups = this.pickups.filter((pk) => pk.id !== item.id);
+            expiredIds.add(item.id);
           }
           sound.playPickup(item.kind, this.getAttenuation(p.x, p.y));
-          break;
         }
       }
+    }
+
+    if (expiredIds.size > 0) {
+      this.pickups = this.pickups.filter((pk) => !expiredIds.has(pk.id));
     }
   }
 
@@ -4825,6 +5075,7 @@ export class SoldatEngine {
         spawnY: by,
         active: true,
         respawnTimer: 0,
+        timeOut: FLAG_TIMEOUT,
         interest: DEFAULT_INTEREST_TIME,
         staticType: false,
         collideCount: 0,
@@ -4907,8 +5158,10 @@ export class SoldatEngine {
           gun.heat += 1;
           gun.overheated = gun.heat > M2GUN_OVERHEAT;
 
-          const mx = gun.x + Math.cos(gun.angle) * 32;
-          const my = gun.y - 24 + Math.sin(gun.angle) * 32;
+          const mx = gun.x + 4;
+          const my = gun.y - 24;
+          const dirX = Math.cos(gun.angle);
+          const dirY = Math.sin(gun.angle);
           this.bullets.push({
             id: this.nextId++,
             ownerId: op.id,
@@ -4924,8 +5177,8 @@ export class SoldatEngine {
             hitSpotX: mx,
             hitSpotY: my,
             degradeCount: 0,
-            vx: Math.cos(gun.angle) * def.speed + jitter,
-            vy: Math.sin(gun.angle) * def.speed + jitter,
+            vx: dirX * def.speed + jitter,
+            vy: dirY * def.speed + jitter,
             hitMultiply: def.hitMultiply,
             modHead: def.modHead,
             modChest: def.modChest,
@@ -4939,10 +5192,28 @@ export class SoldatEngine {
             bounces: 0,
             trail: [{ x: mx, y: my }],
           });
+          // Things.pas:2272-2274: M2 muzzle lilsmoke spark
           this.particles.push({
-            x: gun.x + Math.cos(gun.angle) * 4,
-            y: gun.y - 25,
-            vx: -Math.cos(gun.angle) * (1.2 + Math.random() * 1.5),
+            x: gun.x + dirX * 18,
+            y: gun.y - 24 + dirY * 18,
+            vx: dirX * 1.4,
+            vy: dirY * 1.4 - 0.3,
+            size: 3.5,
+            color: '#c8c8c8',
+            alpha: 0.65,
+            life: 0,
+            maxLife: 15,
+            gravity: -0.015,
+            drag: 0.94,
+            kind: 'smoke',
+            sparkKind: 'lilsmoke',
+            rot: Math.random() * Math.PI * 2,
+          });
+          // Things.pas:2280-2281: M2 shell casing at Skeleton.Pos[4] + (18, -20) relative to anchor
+          this.particles.push({
+            x: gun.x + 18,
+            y: gun.y - 20,
+            vx: -dirX * (1.2 + Math.random() * 1.5),
             vy: -3.2 - Math.random() * 1.6,
             size: 3.1,
             color: '#e8c456',
@@ -4952,6 +5223,7 @@ export class SoldatEngine {
             gravity: GRAVITY * 1.15,
             drag: 0.99,
             kind: 'shell',
+            weaponId: 'm2',
             rot: Math.random() * Math.PI,
             vrot: (Math.random() - 0.5) * 0.45,
           });
@@ -5616,6 +5888,7 @@ export class SoldatEngine {
     // Exact UpdateFrame.pas:164-189 cursor hover name + teammate HP%
     for (const p of this.players) {
       if (!p.alive || p.id === me.id || p.bonus === 'predator') continue;
+      if (this.config.realistic && (p.visible ?? 45) <= 40) continue;
       const visibleStance =
         (p.positionMode ?? 0) === 0 ||
         (isTeam && p.team !== 0 && p.team === me.team) ||
@@ -5628,6 +5901,53 @@ export class SoldatEngine {
           this.cursorFriendly = true;
         }
         break;
+      }
+    }
+  }
+
+  private updateRealisticVisibility(): void {
+    // Exact shared/mechanics/Control.pas:73-96, 298-329 Realistic Mode Fog of War
+    if (!this.config.realistic) {
+      for (const p of this.players) p.visible = 45;
+      return;
+    }
+    for (const p of this.players) {
+      if (!p.alive) continue;
+      const cur = p.visible ?? 0;
+      if (cur > 0) p.visible = cur - 1;
+    }
+    const me = this.getMyPlayer();
+    if (!me) return;
+    if (me.alive) me.visible = 45;
+    const isTeam =
+      this.config.mode === 'tm' ||
+      this.config.mode === 'ctf' ||
+      this.config.mode === 'inf' ||
+      this.config.mode === 'htf';
+    const eyeX = me.x;
+    const eyeY = me.y - 18;
+    const lookX = Math.cos(me.aimAngle);
+    const lookY = Math.sin(me.aimAngle);
+
+    for (const p of this.players) {
+      if (!p.alive || p.id === me.id) continue;
+      if (
+        !me.alive ||
+        (isTeam && p.team === me.team) ||
+        (!isTeam && p.team !== me.team && p.team !== 0 && me.team !== 0)
+      ) {
+        p.visible = 45;
+        continue;
+      }
+      const targetX = p.x;
+      const targetY = p.y - 16;
+      const dx = targetX - eyeX;
+      const dy = targetY - eyeY;
+      const len = Math.hypot(dx, dy);
+      if (len > 1001) continue;
+      if (len > 1e-4 && (dx * lookX + dy * lookY) / len <= 0) continue;
+      if (hasLineOfSight(eyeX, eyeY, targetX, targetY, this.map.polys, 1001)) {
+        p.visible = 45;
       }
     }
   }
@@ -6059,7 +6379,7 @@ export class SoldatEngine {
       if (p.id === bot.id) continue;
       if (b.friend && p.name === b.friend) continue;
       if (p.bonus === 'predator' && p.carryingFlag === 0 && !p.carryingYellowFlag) continue;
-      if (!p.alive && !(b.deadKill && p.respawnTimer > 0)) continue;
+      if (!p.alive && !(b.deadKill && (p.deadTime ?? 0) < 180)) continue;
 
       const spX = p.skeleton?.pos[12]?.x ?? p.x;
       let spY = p.skeleton?.pos[12]?.y ?? p.y - 24;
@@ -6067,7 +6387,7 @@ export class SoldatEngine {
         spY += 6;
       }
 
-      if (!raycastPolys(lookX, lookY, spX, spY, this.map.polys, true)) {
+      if (hasLineOfSight(lookX, lookY, spX, spY, this.map.polys, 651)) {
         const d2 = dist(lookX, lookY, spX, spY);
         if (this.config.mode === 'rambo' && p.holdingBow) {
           b.targetId = p.id;
@@ -6076,7 +6396,12 @@ export class SoldatEngine {
           break;
         }
         if (dBest > d2) {
-          const dt = dBest;
+          if (this.config.mode === 'rambo' && !bot.holdingBow) {
+            continue;
+          }
+          if (isTeam && bot.team !== 0 && p.team === bot.team) {
+            continue;
+          }
           b.targetId = p.id;
           target = p;
           if (p.alive) dBest = d2;
@@ -6085,13 +6410,6 @@ export class SoldatEngine {
           if (!p.alive) {
             out.grenade = false;
             out.dropWeapon = false;
-          }
-          if (this.config.mode === 'rambo' && !bot.holdingBow) {
-            seeClosest = false;
-            dBest = dt;
-          }
-          if (isTeam && bot.team !== 0 && p.team === bot.team) {
-            seeClosest = false;
           }
         }
       }
@@ -6112,7 +6430,7 @@ export class SoldatEngine {
       } else {
         const spX = attacker.skeleton?.pos[12]?.x ?? attacker.x;
         const spY = attacker.skeleton?.pos[12]?.y ?? attacker.y - 24;
-        if (!raycastPolys(lookX, lookY, spX, spY, this.map.polys, true)) {
+        if (hasLineOfSight(lookX, lookY, spX, spY, this.map.polys, 651)) {
           b.targetId = attacker.id;
           target = attacker;
           seeClosest = true;
@@ -6175,8 +6493,10 @@ export class SoldatEngine {
           const curWp = waypoints[curIdx - 1];
           if (b.oldWaypoint !== curIdx && curWp.connections.length > 0) {
             const pickId = curWp.connections[Math.floor(Math.random() * curWp.connections.length)];
-            const resolvedIdx = waypoints.findIndex((w) => w.id === pickId);
-            const nextIdx = resolvedIdx >= 0 ? resolvedIdx + 1 : Math.min(waypoints.length, Math.max(1, pickId));
+            const nextIdx =
+              pickId >= 1 && pickId <= waypoints.length && waypoints[pickId - 1]
+                ? pickId
+                : Math.max(1, waypoints.findIndex((w) => w.id === pickId) + 1);
             b.nextWaypoint = nextIdx;
             const nwp = waypoints[nextIdx - 1];
             if (nwp) {
@@ -6323,7 +6643,7 @@ export class SoldatEngine {
       if (flag.carrierId === null && (flag.interest ?? FLAG_INTEREST_TIME) <= 0) continue;
       const startX = flag.skeleton?.pos[2]?.x ?? flag.x;
       const startY = (flag.skeleton?.pos[2]?.y ?? flag.y - 16) - 5;
-      if (!raycastPolys(lookThingX, lookThingY, startX, startY, this.map.polys, true)) {
+      if (hasLineOfSight(lookThingX, lookThingY, startX, startY, this.map.polys, 651)) {
         const d2 = dist(lookThingX, lookThingY, startX, startY);
         if (d2 < DIST_FAR) {
           seeThing = true;
@@ -6374,7 +6694,7 @@ export class SoldatEngine {
         if (item.kind === 'grenades' && (bot.grenades >= bot.maxGrenades || (bot.hasClusters && bot.grenades > 0))) continue;
         if (item.kind === 'clusters') continue;
         if (
-          !raycastPolys(lookThingX, lookThingY, item.x, item.y - 5, this.map.polys, true) &&
+          hasLineOfSight(lookThingX, lookThingY, item.x, item.y - 5, this.map.polys, 651) &&
           dist(lookThingX, lookThingY, item.x, item.y - 5) < DIST_FAR
         ) {
           const d2 = dist(lookThingX, lookThingY, item.x, item.y - 5);
@@ -6411,7 +6731,7 @@ export class SoldatEngine {
         const dwInterest = dw.interest ?? DEFAULT_INTEREST_TIME;
         if (dwInterest <= 0) continue;
         if (
-          !raycastPolys(lookThingX, lookThingY, dw.x, dw.y - 5, this.map.polys, true) &&
+          hasLineOfSight(lookThingX, lookThingY, dw.x, dw.y - 5, this.map.polys, 651) &&
           dist(lookThingX, lookThingY, dw.x, dw.y - 5) < DIST_FAR
         ) {
           dw.interest = dwInterest - 1;
@@ -6486,6 +6806,24 @@ export class SoldatEngine {
 
     if (Math.floor(Math.random() * 190) === 0) {
       b.pissedOff = 0;
+    }
+
+    // Exact AI.pas:1097-1115 stationary M2 burst fire & slight aim jitter
+    if (bot.mountedGunId !== null) {
+      b.onePlaceCount = (b.onePlaceCount ?? 0) + 1;
+      const op = b.onePlaceCount;
+      if (
+        (op > 120 && op < 220) ||
+        (op > 350 && op < 620) ||
+        (op > 700 && op < 740) ||
+        (op > 900 && op < 1100) ||
+        (op > 1300 && op < 1500)
+      ) {
+        out.fire = true;
+        const j = (Math.random() < 0.5 ? 1 : -1) * Math.floor(Math.random() * 4) * 0.015;
+        bot.aimAngle += j;
+      }
+      if (op > 1500) b.onePlaceCount = 0;
     }
 
     if ((b.chatFreq ?? 0) > 0 && b.chatWinning && Math.floor(Math.random() * (b.chatFreq! * 150)) === 0) {
@@ -6591,6 +6929,7 @@ export class SoldatEngine {
         deaths: me?.deaths ?? 0,
       },
       htfTimerSec: Math.ceil(this.htfTimer / TICK_RATE),
+      sniperLine: this.svSniperLine && this.uiSniperLine,
       wmChecksum: createWMChecksum(this.config.realistic),
       scoreboard: sorted.map((p) => ({
         id: p.id,
@@ -6599,7 +6938,6 @@ export class SoldatEngine {
         kills: p.kills,
         deaths: p.deaths,
         captures: p.captures,
-        ping: p.ping,
         isBot: p.isBot,
         isMe: p.id === this.myPlayerId,
         alive: p.alive,
@@ -6652,20 +6990,8 @@ export class SoldatEngine {
           }
           if (this.alphaScore < 0) this.alphaScore = 0;
         }
-        if (aliveTeams.length === 1) {
-          const wTeam = aliveTeams[0];
-          const wLabel = wTeam === 1 ? 'Alpha' : wTeam === 2 ? 'Bravo' : wTeam === 3 ? 'Charlie' : 'Delta';
-          const wColor =
-            wTeam === 1
-              ? TEAM_COLORS[1].light
-              : wTeam === 2
-                ? TEAM_COLORS[2].light
-                : wTeam === 3
-                  ? CHARLIE_MESSAGE_COLOR
-                  : DELTA_MESSAGE_COLOR;
-          this.showBigMessage(`${wLabel} survives`, undefined, wColor, 140);
-        } else {
-          this.showBigMessage('No one survives', undefined, '#f4c76c', 120);
+        for (const pl of alive) {
+          this.applyBodyAnim(pl, ANIM_ID.VICTORY, 1);
         }
       }
     } else if (alive.length <= 1) {
@@ -6673,9 +6999,7 @@ export class SoldatEngine {
       sound.playRoar(1);
       if (alive.length === 1) {
         alive[0].kills++;
-        this.showBigMessage(`${alive[0].name} survives`, undefined, '#f4c76c', 140);
-      } else {
-        this.showBigMessage('No one survives', undefined, '#f4c76c', 120);
+        this.applyBodyAnim(alive[0], ANIM_ID.VICTORY, 1);
       }
     }
   }
@@ -6954,8 +7278,12 @@ export class SoldatEngine {
         break;
       }
       case 'listplayers':
+        this.pushChat('SERVER', 0, '[ TYPE] Player name              (K/D) [Team]', true);
+        this.pushChat('SERVER', 0, '---------------------------------------------', true);
         for (const p of this.players) {
-          this.pushChat('SERVER', 0, `[${p.isBot ? ' BOT ' : 'HUMAN'}] ${p.name} (${p.kills}/${p.deaths}) [${p.team}]`, true);
+          const pType = (p.isBot ? ' BOT ' : 'HUMAN').padEnd(5, ' ');
+          const pName = p.name.padEnd(24, ' ');
+          this.pushChat('SERVER', 0, `[${pType}] ${pName} (${p.kills}/${p.deaths}) [${p.team}]`, true);
         }
         break;
       case 'addbot':
@@ -6993,14 +7321,26 @@ export class SoldatEngine {
                     : 0;
         const matchIdx = arg ? loaded.findIndex((b) => b.name.toLowerCase() === arg.toLowerCase()) : -1;
         const bot = this.spawnBot(matchIdx >= 0 ? matchIdx : bots.length, explicitTeam);
-        if (bot) this.pushChat('SERVER', 0, `${bot.name} joined the game`, true);
+        if (bot) {
+          const joinMsg =
+            bot.team === 1
+              ? `${bot.name} has joined alpha team`
+              : bot.team === 2
+                ? `${bot.name} has joined bravo team`
+                : bot.team === 3
+                  ? `${bot.name} has joined charlie team`
+                  : bot.team === 4
+                    ? `${bot.name} has joined delta team`
+                    : `${bot.name} has joined the game.`;
+          this.pushChat('SERVER', 0, joinMsg, true);
+        }
         break;
       }
       case 'kick': {
         for (const t of findTargets(arg)) {
           if (t.id !== this.myPlayerId) {
             this.players = this.players.filter((pl) => pl.id !== t.id);
-            this.pushChat('SERVER', 0, `${t.name} has been kicked`, true);
+            this.pushChat('SERVER', 0, `${t.name} has been kicked from console`, true);
           }
         }
         break;
@@ -7061,6 +7401,16 @@ export class SoldatEngine {
       case 'sv_stationaryguns':
         if (arg === '0' || arg === '1') {
           this.startMatch({ stationaryGunsEnabled: arg === '1' });
+        }
+        break;
+      case 'sv_sniperline':
+        if (arg === '0' || arg === '1') {
+          this.svSniperLine = arg === '1';
+        }
+        break;
+      case 'ui_sniperline':
+        if (arg === '0' || arg === '1') {
+          this.uiSniperLine = arg === '1';
         }
         break;
       case 'sv_dm_limit':

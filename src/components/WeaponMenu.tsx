@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { getWeaponSprite } from '../game/assetPack';
+import { getInterfaceGunSprite } from '../game/assetPack';
 import type { WeaponId } from '../game/types';
 import { getWeaponDef, PRIMARY_WEAPON_IDS, SECONDARY_WEAPON_IDS } from '../game/weapons';
 import { SpriteIcon } from './SpriteIcon';
@@ -90,7 +90,7 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
                       <span className="font-mono-hud text-[10px] text-[#8d9c8c] w-4 shrink-0">
                         {(idx + 1) % 10}
                       </span>
-                      <SpriteIcon sprite={getWeaponSprite(id)} width={28} height={14} className="shrink-0" />
+                      <SpriteIcon sprite={getInterfaceGunSprite(id)} width={28} height={14} className="shrink-0" />
                       <span className="font-bold truncate">{w.name}</span>
                     </span>
                     <span className="font-mono-hud text-[10px] text-[#9aa898] shrink-0">
@@ -124,7 +124,7 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
                       }`}
                     >
                       <span className="flex items-center gap-2 min-w-0">
-                        <SpriteIcon sprite={getWeaponSprite(id)} width={24} height={14} className="shrink-0" />
+                        <SpriteIcon sprite={getInterfaceGunSprite(id)} width={24} height={14} className="shrink-0" />
                         <span className="font-bold truncate">{w.name}</span>
                       </span>
                       <span className="font-mono-hud text-[10px] text-[#9aa898] shrink-0">

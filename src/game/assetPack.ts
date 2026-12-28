@@ -4,7 +4,7 @@ import { parseBotFile, type ParsedBotProfile } from './botParser';
 import { clearCustomMaps, registerCustomMap, reorderMapsByList } from './maps';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile, type PoaAnimation } from './poaParser';
-import { decodeTgaToCanvas } from './tgaDecoder';
+import { decodeTgaToCanvas, type TgaColorKey } from './tgaDecoder';
 import type { MapDef, WeaponDef, WeaponId } from './types';
 import { clearWeaponIniOverrides, setWeaponIniOverrides } from './weapons';
 
@@ -20,7 +20,8 @@ export type AssetCategory =
   | 'poa'
   | 'mapsList'
   | 'weaponsIni'
-  | 'weaponsRealisticIni';
+  | 'weaponsRealisticIni'
+  | 'modIni';
 
 interface StoredAssetRecord {
   path: string;
@@ -43,6 +44,8 @@ export interface AssetPackSummary {
   poaCount: number;
   hasWeaponsIni: boolean;
   hasWeaponsRealisticIni: boolean;
+  hasModIni: boolean;
+  scaleOverrideCount: number;
   totalBytes: number;
 }
 
@@ -56,21 +59,76 @@ const DB_NAME = 'opensoldat_asset_pack_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'files';
 
+// Exact OpenSoldat root directories from client/GameRendering.pas:287-326
+const KNOWN_ROOT_DIRS = [
+  'custom-interfaces/',
+  'gostek-gfx/',
+  'weapons-gfx/',
+  'scenery-gfx/',
+  'sparks-gfx/',
+  'interface-gfx/',
+  'objects-gfx/',
+  'textures/',
+  'anims/',
+  'sfx/',
+  'bots/',
+  'maps/',
+  'configs/',
+];
+
+// Exact FF000000 (black) color-keyed assets from shared/gfx.inc.in
+const BLACK_KEY_PATHS = new Set<string>([
+  'gostek-gfx/para-rope',
+  'weapons-gfx/smudge',
+  'sparks-gfx/bigsmoke',
+  'sparks-gfx/spawnspark',
+  'sparks-gfx/minismoke',
+  'sparks-gfx/bigsmoke2',
+  'sparks-gfx/explosion/smoke1',
+  'sparks-gfx/explosion/smoke2',
+  'sparks-gfx/explosion/smoke3',
+  'sparks-gfx/explosion/smoke4',
+  'sparks-gfx/explosion/smoke5',
+  'sparks-gfx/explosion/smoke6',
+  'sparks-gfx/explosion/smoke7',
+  'sparks-gfx/explosion/smoke8',
+  'sparks-gfx/explosion/smoke9',
+]);
+
+// Path-indexed image store preserving exact OpenSoldat subdirectory structure
+// (so gostek-gfx/team2/*, gostek-gfx/ranny/*, interface-gfx/guns/*, objects-gfx/*,
+// textures/objects/*, sparks-gfx/explosion/* never collide).
+interface CachedSpriteEntry {
+  img: HTMLImageElement | HTMLCanvasElement;
+  isPng: boolean;
+}
+const PATH_IMAGE_CACHE = new Map<string, CachedSpriteEntry>();
+
 const TEXTURE_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const PATTERN_CACHE = new Map<string, CanvasPattern | null>();
 const SCENERY_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const WEAPON_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const GOSTEK_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const INTERFACE_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
+const SPARKS_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
+const OBJECTS_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const POA_CACHE = new Map<string, PoaAnimation>();
 const BOT_PROFILES: ParsedBotProfile[] = [];
 const IMPORTED_MAPS: { id: string; name: string; fileName: string; polys: number }[] = [];
 const SOUND_KEYS = new Set<string>();
 const OBJECT_URLS: string[] = [];
 
+const GOSTEK_CENTER_OVERRIDES = new Map<string, { cx?: number; cy?: number }>();
+const SCALE_OVERRIDES_ROOT = new Map<string, number>();
+const SCALE_OVERRIDES_MODS: Array<{ dir: string; scales: Map<string, number> }> = [];
+const SCALE_OVERRIDES_UI = new Map<string, number>();
+const IMAGE_REL_PATH = new WeakMap<HTMLImageElement | HTMLCanvasElement, string>();
+const IMAGE_RAW_PATH = new WeakMap<HTMLImageElement | HTMLCanvasElement, string>();
+
 let mapsListOrder: string[] = [];
 let hasWeaponsIni = false;
 let hasWeaponsRealisticIni = false;
+let hasModIni = false;
 let totalBytes = 0;
 let listeners: Array<() => void> = [];
 let restoredOnce = false;
@@ -158,6 +216,21 @@ function stripExt(name: string): string {
   return name.replace(/\.[^.]+$/, '');
 }
 
+/**
+ * Normalizes any archive/folder path so it starts at the canonical OpenSoldat
+ * subdirectory (e.g. "opensoldat/gostek-gfx/team2/klata.bmp" -> "gostek-gfx/team2/klata.bmp").
+ */
+function normalizeAssetRelPath(rawPath: string): string {
+  const norm = rawPath.replace(/\\/g, '/').toLowerCase().replace(/^\/+/, '');
+  for (const dir of KNOWN_ROOT_DIRS) {
+    const idx = norm.indexOf(dir);
+    if (idx !== -1) {
+      return norm.slice(idx);
+    }
+  }
+  return norm;
+}
+
 function classifyPath(rawPath: string): AssetCategory | null {
   const norm = rawPath.replace(/\\/g, '/').toLowerCase();
   const name = baseName(norm);
@@ -169,32 +242,91 @@ function classifyPath(rawPath: string): AssetCategory | null {
   if (name === 'mapslist.txt') return 'mapsList';
   if (name === 'weapons_realistic.ini') return 'weaponsRealisticIni';
   if (name === 'weapons.ini') return 'weaponsIni';
+  if (name === 'mod.ini') return 'modIni';
 
   if (/\.(wav|ogg|mp3)$/.test(name)) return 'sound';
 
   if (/\.(png|bmp|tga|jpg|jpeg|webp)$/.test(name)) {
-    if (norm.includes('gostek-gfx/') || norm.includes('/gostek/')) return 'gostekGfx';
-    if (norm.includes('weapons-gfx/') || norm.includes('/weapons/')) return 'weaponGfx';
-    if (norm.includes('scenery-gfx/') || norm.includes('/scenery/')) return 'scenery';
-    if (norm.includes('interface-gfx/') || norm.includes('/interface/') || norm.includes('sparks-gfx/')) return 'interfaceGfx';
-    if (norm.includes('textures/') || norm.includes('/texture/')) return 'texture';
-    if (/^(ak74|mp5|hkmp5|colt|eagle|deserteagle|spas|ruger|barret|m79|minimi|m249|minigun|law|knife|chainsaw|bow|flamer|m2)/.test(name)) {
-      return 'weaponGfx';
-    }
-    return 'texture';
+    if (norm.includes('gostek-gfx/')) return 'gostekGfx';
+    if (norm.includes('weapons-gfx/')) return 'weaponGfx';
+    if (norm.includes('scenery-gfx/')) return 'scenery';
+    if (norm.includes('sparks-gfx/')) return 'interfaceGfx';
+    if (norm.includes('interface-gfx/') || norm.includes('custom-interfaces/')) return 'interfaceGfx';
+    if (norm.includes('objects-gfx/') || norm.includes('textures/objects/')) return 'interfaceGfx';
+    if (norm.includes('textures/')) return 'texture';
+    return null;
   }
 
   return null;
 }
 
+/**
+ * Exact OpenSoldat ColorKey lookup per shared/gfx.inc.in & client/MapGraphics.pas:317,394.
+ */
+function getColorKeyForPath(relPath: string, category: AssetCategory): TgaColorKey {
+  const stemPath = stripExt(relPath);
+  if (BLACK_KEY_PATHS.has(stemPath)) return 'black';
+  if (category === 'texture') {
+    if (stemPath.startsWith('textures/edges/') || stemPath.startsWith('textures/objects/')) {
+      return 'lime';
+    }
+    return 'none';
+  }
+  return 'lime';
+}
+
+function normalizeScaleKey(raw: string): string {
+  return raw
+    .replace(/\\/g, '/')
+    .toLowerCase()
+    .replace(/^(\.\/|\/)+/, '')
+    .replace(/\/+$/, '');
+}
+
+function setPathImage(
+  relPath: string,
+  img: HTMLImageElement | HTMLCanvasElement,
+  isPng: boolean,
+  rawPath?: string
+): void {
+  const stemPath = stripExt(relPath);
+  const existing = PATH_IMAGE_CACHE.get(stemPath);
+  // Exact client/GameRendering.pas:347-352 FindImagePath: .png overrides .bmp/.tga
+  if (existing && existing.isPng && !isPng) return;
+  PATH_IMAGE_CACHE.set(stemPath, { img, isPng });
+  PATH_IMAGE_CACHE.set(relPath, { img, isPng });
+  IMAGE_REL_PATH.set(img, relPath);
+  if (rawPath) {
+    IMAGE_RAW_PATH.set(img, normalizeScaleKey(rawPath));
+  }
+}
+
+export function getImageRelPath(img: HTMLImageElement | HTMLCanvasElement): string | undefined {
+  return IMAGE_REL_PATH.get(img);
+}
+
+function setCacheWithPngPriority(
+  cache: Map<string, HTMLImageElement | HTMLCanvasElement>,
+  key: string,
+  img: HTMLImageElement | HTMLCanvasElement,
+  isPng: boolean,
+  fullStemPath: string
+): void {
+  const existing = PATH_IMAGE_CACHE.get(fullStemPath);
+  if (existing && existing.isPng && !isPng) return;
+  cache.set(key, img);
+}
+
 function loadImageWithKeying(
   data: ArrayBuffer,
   name: string,
-  applyColorKey: boolean
+  colorKey: TgaColorKey
 ): Promise<HTMLImageElement | HTMLCanvasElement | null> {
   const lower = name.toLowerCase();
+  const keyMode: 'none' | 'lime' | 'black' =
+    colorKey === true ? 'lime' : colorKey === false ? 'none' : colorKey;
   if (lower.endsWith('.tga')) {
-    return Promise.resolve(decodeTgaToCanvas(data, applyColorKey));
+    return Promise.resolve(decodeTgaToCanvas(data, keyMode));
   }
   return new Promise((resolve) => {
     const mime = lower.endsWith('.bmp')
@@ -210,7 +342,9 @@ function loadImageWithKeying(
 
     const img = new Image();
     img.onload = () => {
-      if (applyColorKey && lower.endsWith('.bmp') && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const isBmp = lower.endsWith('.bmp');
+      const isPng = lower.endsWith('.png');
+      if (keyMode !== 'none' && (isBmp || isPng) && img.naturalWidth > 0 && img.naturalHeight > 0) {
         try {
           const canvas = document.createElement('canvas');
           canvas.width = img.naturalWidth;
@@ -220,14 +354,55 @@ function loadImageWithKeying(
             ctx.drawImage(img, 0, 0);
             const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
             const d = imgData.data;
-            for (let i = 0; i < d.length; i += 4) {
-              if (d[i] < 14 && d[i + 1] > 240 && d[i + 2] < 14) {
-                d[i + 3] = 0;
+            let changed = false;
+            if (isBmp) {
+              if (keyMode === 'lime') {
+                for (let i = 0; i < d.length; i += 4) {
+                  if (d[i] < 14 && d[i + 1] > 240 && d[i + 2] < 14) {
+                    d[i + 3] = 0;
+                    changed = true;
+                  }
+                }
+              } else if (keyMode === 'black') {
+                for (let i = 0; i < d.length; i += 4) {
+                  if (d[i] < 10 && d[i + 1] < 10 && d[i + 2] < 10) {
+                    d[i + 3] = 0;
+                    changed = true;
+                  }
+                }
+              }
+            } else if (isPng) {
+              // Match OpenSoldat ApplyColorKey on opaque PNG overrides without erasing real alpha silhouettes
+              if (keyMode === 'lime') {
+                for (let i = 0; i < d.length; i += 4) {
+                  if (d[i + 3] === 255 && d[i] < 4 && d[i + 1] > 251 && d[i + 2] < 4) {
+                    d[i + 3] = 0;
+                    changed = true;
+                  }
+                }
+              } else if (keyMode === 'black') {
+                let hasAlpha = false;
+                for (let i = 3; i < d.length; i += 4) {
+                  if (d[i] < 255) {
+                    hasAlpha = true;
+                    break;
+                  }
+                }
+                if (!hasAlpha) {
+                  for (let i = 0; i < d.length; i += 4) {
+                    if (d[i] < 4 && d[i + 1] < 4 && d[i + 2] < 4) {
+                      d[i + 3] = 0;
+                      changed = true;
+                    }
+                  }
+                }
               }
             }
-            ctx.putImageData(imgData, 0, 0);
-            resolve(canvas);
-            return;
+            if (changed) {
+              ctx.putImageData(imgData, 0, 0);
+              resolve(canvas);
+              return;
+            }
           }
         } catch {
           // fallback to raw image
@@ -357,8 +532,240 @@ export function parseWeaponsIni(text: string): Partial<Record<WeaponId, Partial<
   return result;
 }
 
+export function decodeIniText(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2)).replace(/^\uFEFF/, '');
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes.subarray(2)).replace(/^\uFEFF/, '');
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8').decode(bytes.subarray(3)).replace(/^\uFEFF/, '');
+  }
+  return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+}
+
+function stripInlineComment(line: string): string {
+  const semi = line.indexOf(';');
+  const hash = line.indexOf('#');
+  const slash = line.indexOf('//');
+  let cut = line.length;
+  if (semi !== -1 && semi < cut) cut = semi;
+  if (hash !== -1 && hash < cut) cut = hash;
+  if (slash !== -1 && slash < cut) cut = slash;
+  return line.slice(0, cut).trim();
+}
+
+function getOrCreateModScaleMap(dir: string): Map<string, number> {
+  const existing = SCALE_OVERRIDES_MODS.find((m) => m.dir === dir);
+  if (existing) return existing.scales;
+  const scales = new Map<string, number>();
+  SCALE_OVERRIDES_MODS.push({ dir, scales });
+  return scales;
+}
+
+function registerModIniData(rawPath: string, text: string): void {
+  const parsed = parseModIni(text);
+  const rawNorm = rawPath.replace(/\\/g, '/').toLowerCase().replace(/^(\.\/|\/)+/, '');
+  let targetScaleMap: Map<string, number>;
+  if (rawNorm.includes('custom-interfaces/')) {
+    targetScaleMap = SCALE_OVERRIDES_UI;
+  } else if (
+    rawNorm === 'mod.ini' ||
+    rawNorm === 'base/mod.ini' ||
+    rawNorm.endsWith('/base/mod.ini')
+  ) {
+    targetScaleMap = SCALE_OVERRIDES_ROOT;
+  } else if (rawNorm.endsWith('/mod.ini')) {
+    const dir = rawNorm.slice(0, -'mod.ini'.length);
+    targetScaleMap = getOrCreateModScaleMap(dir);
+  } else {
+    targetScaleMap = SCALE_OVERRIDES_ROOT;
+  }
+
+  for (const [k, v] of Object.entries(parsed.gostekCenters)) {
+    GOSTEK_CENTER_OVERRIDES.set(k, { ...(GOSTEK_CENTER_OVERRIDES.get(k) ?? {}), ...v });
+  }
+  for (const [k, v] of Object.entries(parsed.scales)) {
+    targetScaleMap.set(k, v);
+  }
+  hasModIni = true;
+}
+
+export function parseModIni(text: string): {
+  gostekCenters: Record<string, { cx?: number; cy?: number }>;
+  scales: Record<string, number>;
+} {
+  const gostekCenters: Record<string, { cx?: number; cy?: number }> = {};
+  const scales: Record<string, number> = {};
+  let section = '';
+
+  for (const rawLine of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = stripInlineComment(rawLine);
+    if (!line) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      section = line.slice(1, -1).trim().toLowerCase();
+      continue;
+    }
+    const eqIdx = line.indexOf('=');
+    if (eqIdx === -1) continue;
+    const rawKey = line.slice(0, eqIdx).trim();
+    const rawVal = line.slice(eqIdx + 1).trim();
+    const numVal = parseFloat(rawVal.replace(',', '.'));
+    if (!Number.isFinite(numVal)) continue;
+
+    if (section === 'gostek') {
+      const lowerKey = rawKey.toLowerCase();
+      if (lowerKey.endsWith('_centerx')) {
+        const id = lowerKey.slice(0, -'_centerx'.length);
+        gostekCenters[id] = { ...(gostekCenters[id] ?? {}), cx: numVal };
+      } else if (lowerKey.endsWith('_centery')) {
+        const id = lowerKey.slice(0, -'_centery'.length);
+        gostekCenters[id] = { ...(gostekCenters[id] ?? {}), cy: numVal };
+      }
+    } else if (section === 'scale') {
+      const normKey = normalizeScaleKey(rawKey);
+      if (normKey && numVal > 0) {
+        scales[normKey] = numVal;
+      }
+    }
+  }
+
+  return { gostekCenters, scales };
+}
+
+export function applyModIniForTest(text: string, modPath = 'mod.ini'): void {
+  registerModIniData(modPath, text);
+}
+
+export function clearModIniOverrides(): void {
+  GOSTEK_CENTER_OVERRIDES.clear();
+  SCALE_OVERRIDES_ROOT.clear();
+  SCALE_OVERRIDES_MODS.length = 0;
+  SCALE_OVERRIDES_UI.clear();
+  hasModIni = false;
+}
+
+export function getGostekCenterOverride(id: string): { cx?: number; cy?: number } | undefined {
+  return GOSTEK_CENTER_OVERRIDES.get(id.toLowerCase());
+}
+
+function lookupScaleKeyOrDir(map: Map<string, number>, norm: string): number | undefined {
+  if (map.size === 0 || !norm) return undefined;
+  const exact = map.get(norm);
+  if (exact !== undefined) return exact;
+
+  const hasExt = /\.[a-z0-9]+$/.test(norm);
+  if (hasExt) {
+    const stem = stripExt(norm);
+    const stemHit = map.get(stem);
+    if (stemHit !== undefined) return stemHit;
+    for (const ext of ['.png', '.bmp', '.tga']) {
+      const candidate = stem + ext;
+      if (candidate === norm) continue;
+      const hit = map.get(candidate);
+      if (hit !== undefined) return hit;
+    }
+  } else {
+    for (const ext of ['.png', '.bmp', '.tga']) {
+      const hit = map.get(norm + ext);
+      if (hit !== undefined) return hit;
+    }
+  }
+
+  // Exact GameRendering.pas:260: check ExtractFileDir(Path), then parent dir
+  // for team2/ranny/explosion/flames/guns subdirectories
+  let search = norm;
+  while (true) {
+    const lastSlash = search.lastIndexOf('/');
+    if (lastSlash <= 0) break;
+    const dir = search.slice(0, lastSlash);
+    const dirHit = map.get(dir);
+    if (dirHit !== undefined) return dirHit;
+    search = dir;
+  }
+
+  return undefined;
+}
+
+/**
+ * Exact client/GameRendering.pas:233-268 GetImageScale lookup with strict layer scoping
+ * (custom-interfaces for interface-gfx/, per-directory mod.ini only for files inside that mod,
+ * then root/base mod.ini), cross-extension matching, parent dir inheritance, and DefaultScale.
+ */
+export function getImageScale(imagePath: string, rawPath?: string): number {
+  if (
+    SCALE_OVERRIDES_ROOT.size === 0 &&
+    SCALE_OVERRIDES_MODS.length === 0 &&
+    SCALE_OVERRIDES_UI.size === 0
+  ) {
+    return 1;
+  }
+  const norm = normalizeScaleKey(imagePath);
+  const rawNorm = rawPath ? normalizeScaleKey(rawPath) : '';
+
+  if (norm.startsWith('interface-gfx/') && SCALE_OVERRIDES_UI.size > 0) {
+    const subNorm = norm.slice('interface-gfx/'.length);
+    const uiHit =
+      lookupScaleKeyOrDir(SCALE_OVERRIDES_UI, norm) ??
+      lookupScaleKeyOrDir(SCALE_OVERRIDES_UI, subNorm) ??
+      SCALE_OVERRIDES_UI.get('defaultscale');
+    if (uiHit !== undefined) return uiHit;
+  }
+
+  if (rawNorm && SCALE_OVERRIDES_MODS.length > 0) {
+    let bestMod: { dir: string; scales: Map<string, number> } | undefined;
+    for (const entry of SCALE_OVERRIDES_MODS) {
+      if (rawNorm.startsWith(entry.dir)) {
+        if (!bestMod || entry.dir.length > bestMod.dir.length) {
+          bestMod = entry;
+        }
+      }
+    }
+    if (bestMod) {
+      const modHit =
+        lookupScaleKeyOrDir(bestMod.scales, norm) ??
+        bestMod.scales.get('defaultscale');
+      if (modHit !== undefined) return modHit;
+    }
+  }
+
+  const rootHit =
+    lookupScaleKeyOrDir(SCALE_OVERRIDES_ROOT, norm) ??
+    SCALE_OVERRIDES_ROOT.get('defaultscale');
+  if (rootHit !== undefined) return rootHit;
+
+  // If user selected a single root wrapper folder (e.g. "OpenSoldat/mod.ini" via folder picker)
+  // without an explicit root or base/mod.ini, let extra un-prefixed uploads inherit its scales.
+  if (SCALE_OVERRIDES_ROOT.size === 0 && SCALE_OVERRIDES_MODS.length === 1) {
+    const solo = SCALE_OVERRIDES_MODS[0];
+    const slashCount = solo.dir.split('/').length - 1;
+    if (slashCount === 1 && !solo.dir.startsWith('mods/')) {
+      const soloHit =
+        lookupScaleKeyOrDir(solo.scales, norm) ??
+        solo.scales.get('defaultscale');
+      if (soloHit !== undefined) return soloHit;
+    }
+  }
+
+  return 1;
+}
+
+export function getImageScaleForSprite(
+  img: HTMLImageElement | HTMLCanvasElement,
+  fallbackPath: string
+): number {
+  const relPath = IMAGE_REL_PATH.get(img);
+  const rawPath = IMAGE_RAW_PATH.get(img);
+  return getImageScale(relPath ?? fallbackPath, rawPath);
+}
+
 async function applyRecord(rec: StoredAssetRecord): Promise<MapDef | null> {
+  const relPath = normalizeAssetRelPath(rec.path);
+  const stemPath = stripExt(relPath);
   const stem = stripExt(rec.name).toLowerCase();
+  const isPng = rec.name.toLowerCase().endsWith('.png');
 
   switch (rec.category) {
     case 'map': {
@@ -375,42 +782,74 @@ async function applyRecord(rec: StoredAssetRecord): Promise<MapDef | null> {
       }
     }
     case 'texture': {
-      const img = await loadImageWithKeying(rec.data, rec.name, false);
+      const colorKey = getColorKeyForPath(relPath, 'texture');
+      const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
       if (img) {
-        TEXTURE_CACHE.set(rec.name.toLowerCase(), img);
-        TEXTURE_CACHE.set(stem, img);
+        // Never let lime-keyed textures/edges/* strips overwrite solid map textures in TEXTURE_CACHE
+        if (!relPath.startsWith('textures/edges/')) {
+          setCacheWithPngPriority(TEXTURE_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+          setCacheWithPngPriority(TEXTURE_CACHE, stem, img, isPng, stemPath);
+        }
+        setPathImage(relPath, img, isPng, rec.path);
       }
       return null;
     }
     case 'scenery': {
-      const img = await loadImageWithKeying(rec.data, rec.name, true);
+      const img = await loadImageWithKeying(rec.data, rec.name, 'lime');
       if (img) {
-        SCENERY_CACHE.set(rec.name.toLowerCase(), img);
-        SCENERY_CACHE.set(stem, img);
+        setCacheWithPngPriority(SCENERY_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+        setCacheWithPngPriority(SCENERY_CACHE, stem, img, isPng, stemPath);
+        setPathImage(relPath, img, isPng, rec.path);
       }
       return null;
     }
     case 'weaponGfx': {
-      const img = await loadImageWithKeying(rec.data, rec.name, true);
+      const colorKey = getColorKeyForPath(relPath, 'weaponGfx');
+      const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
       if (img) {
-        WEAPON_GFX_CACHE.set(rec.name.toLowerCase(), img);
-        WEAPON_GFX_CACHE.set(stem, img);
+        setCacheWithPngPriority(WEAPON_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+        setCacheWithPngPriority(WEAPON_GFX_CACHE, stem, img, isPng, stemPath);
+        setPathImage(relPath, img, isPng, rec.path);
       }
       return null;
     }
     case 'gostekGfx': {
-      const img = await loadImageWithKeying(rec.data, rec.name, true);
+      const colorKey = getColorKeyForPath(relPath, 'gostekGfx');
+      const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
       if (img) {
-        GOSTEK_GFX_CACHE.set(rec.name.toLowerCase(), img);
-        GOSTEK_GFX_CACHE.set(stem, img);
+        // Keep base gostek-gfx/ sprites separate from team2/ and ranny/ subdirectories
+        const isBaseGostek = !stemPath.includes('/team2/') && !stemPath.includes('/ranny/');
+        if (isBaseGostek) {
+          setCacheWithPngPriority(GOSTEK_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+          setCacheWithPngPriority(GOSTEK_GFX_CACHE, stem, img, isPng, stemPath);
+        }
+        setPathImage(relPath, img, isPng, rec.path);
       }
       return null;
     }
     case 'interfaceGfx': {
-      const img = await loadImageWithKeying(rec.data, rec.name, true);
+      const colorKey = getColorKeyForPath(relPath, 'interfaceGfx');
+      const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
       if (img) {
-        INTERFACE_GFX_CACHE.set(rec.name.toLowerCase(), img);
-        INTERFACE_GFX_CACHE.set(stem, img);
+        if (relPath.startsWith('sparks-gfx/')) {
+          setCacheWithPngPriority(SPARKS_GFX_CACHE, stemPath.replace(/^sparks-gfx\//, ''), img, isPng, stemPath);
+        } else if (relPath.startsWith('objects-gfx/') || relPath.startsWith('textures/objects/')) {
+          setCacheWithPngPriority(OBJECTS_GFX_CACHE, stemPath, img, isPng, stemPath);
+        } else if (relPath.startsWith('custom-interfaces/')) {
+          const subPath = relPath.replace(/^custom-interfaces\/[^/]+\//, '');
+          const subStem = stripExt(subPath);
+          if (subStem) {
+            setCacheWithPngPriority(INTERFACE_GFX_CACHE, subStem, img, isPng, stemPath);
+          }
+          setCacheWithPngPriority(INTERFACE_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+          setCacheWithPngPriority(INTERFACE_GFX_CACHE, stem, img, isPng, stemPath);
+        } else if (relPath.startsWith('interface-gfx/guns/')) {
+          setCacheWithPngPriority(INTERFACE_GFX_CACHE, `guns/${stem}`, img, isPng, stemPath);
+        } else {
+          setCacheWithPngPriority(INTERFACE_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+          setCacheWithPngPriority(INTERFACE_GFX_CACHE, stem, img, isPng, stemPath);
+        }
+        setPathImage(relPath, img, isPng, rec.path);
       }
       return null;
     }
@@ -442,7 +881,7 @@ async function applyRecord(rec: StoredAssetRecord): Promise<MapDef | null> {
       return null;
     }
     case 'weaponsIni': {
-      const text = new TextDecoder().decode(rec.data);
+      const text = decodeIniText(rec.data);
       const parsed = parseWeaponsIni(text);
       if (Object.keys(parsed).length > 0) {
         setWeaponIniOverrides(parsed, undefined);
@@ -451,12 +890,17 @@ async function applyRecord(rec: StoredAssetRecord): Promise<MapDef | null> {
       return null;
     }
     case 'weaponsRealisticIni': {
-      const text = new TextDecoder().decode(rec.data);
+      const text = decodeIniText(rec.data);
       const parsed = parseWeaponsIni(text);
       if (Object.keys(parsed).length > 0) {
         setWeaponIniOverrides(undefined, parsed);
         hasWeaponsRealisticIni = true;
       }
+      return null;
+    }
+    case 'modIni': {
+      const text = decodeIniText(rec.data);
+      registerModIniData(rec.path, text);
       return null;
     }
   }
@@ -565,19 +1009,27 @@ export async function importGameFiles(
 }
 
 export async function clearAssetPack(): Promise<void> {
+  PATH_IMAGE_CACHE.clear();
   TEXTURE_CACHE.clear();
   PATTERN_CACHE.clear();
   SCENERY_CACHE.clear();
   WEAPON_GFX_CACHE.clear();
   GOSTEK_GFX_CACHE.clear();
   INTERFACE_GFX_CACHE.clear();
+  SPARKS_GFX_CACHE.clear();
+  OBJECTS_GFX_CACHE.clear();
   POA_CACHE.clear();
   BOT_PROFILES.length = 0;
   IMPORTED_MAPS.length = 0;
   SOUND_KEYS.clear();
+  GOSTEK_CENTER_OVERRIDES.clear();
+  SCALE_OVERRIDES_ROOT.clear();
+  SCALE_OVERRIDES_MODS.length = 0;
+  SCALE_OVERRIDES_UI.clear();
   mapsListOrder = [];
   hasWeaponsIni = false;
   hasWeaponsRealisticIni = false;
+  hasModIni = false;
   totalBytes = 0;
   while (OBJECT_URLS.length > 0) {
     const u = OBJECT_URLS.pop();
@@ -594,8 +1046,21 @@ export function getAssetSummary(): AssetPackSummary {
   const uniqueTex = new Set<object>(TEXTURE_CACHE.values()).size;
   const uniqueScenery = new Set<object>(SCENERY_CACHE.values()).size;
   const uniqueWep = new Set<object>(WEAPON_GFX_CACHE.values()).size;
-  const uniqueGostek = new Set<object>(GOSTEK_GFX_CACHE.values()).size;
-  const uniqueUi = new Set<object>(INTERFACE_GFX_CACHE.values()).size;
+  const uniqueGostekSet = new Set<object>();
+  for (const [k, v] of PATH_IMAGE_CACHE.entries()) {
+    if (k.startsWith('gostek-gfx/')) uniqueGostekSet.add(v.img);
+  }
+  const uniqueGostek = uniqueGostekSet.size || new Set<object>(GOSTEK_GFX_CACHE.values()).size;
+  const uniqueUiSet = new Set<object>([
+    ...INTERFACE_GFX_CACHE.values(),
+    ...SPARKS_GFX_CACHE.values(),
+    ...OBJECTS_GFX_CACHE.values(),
+  ]);
+  const uniqueUi = uniqueUiSet.size;
+  const scaleOverrideCount =
+    SCALE_OVERRIDES_ROOT.size +
+    SCALE_OVERRIDES_UI.size +
+    SCALE_OVERRIDES_MODS.reduce((acc, m) => acc + m.scales.size, 0);
   return {
     totalFiles:
       IMPORTED_MAPS.length +
@@ -608,7 +1073,8 @@ export function getAssetSummary(): AssetPackSummary {
       BOT_PROFILES.length +
       POA_CACHE.size +
       (hasWeaponsIni ? 1 : 0) +
-      (hasWeaponsRealisticIni ? 1 : 0),
+      (hasWeaponsRealisticIni ? 1 : 0) +
+      (hasModIni ? 1 : 0),
     maps: [...IMPORTED_MAPS],
     textureCount: uniqueTex,
     sceneryCount: uniqueScenery,
@@ -620,6 +1086,8 @@ export function getAssetSummary(): AssetPackSummary {
     poaCount: POA_CACHE.size,
     hasWeaponsIni,
     hasWeaponsRealisticIni,
+    hasModIni,
+    scaleOverrideCount,
     totalBytes,
   };
 }
@@ -678,49 +1146,252 @@ export function getSceneryImage(name: string): HTMLImageElement | HTMLCanvasElem
   return SCENERY_CACHE.get(key) ?? SCENERY_CACHE.get(stripExt(key)) ?? null;
 }
 
-export function getGostekSprite(keys: string[]): HTMLImageElement | HTMLCanvasElement | null {
-  if (GOSTEK_GFX_CACHE.size === 0) return null;
+// Gostek sprites with no left-facing '2' variant in shared/gfx.inc.in
+const GOSTEK_NO_LEFT_VARIANT = new Set(['lancuch', 'zlotylancuch', 'dred']);
+
+/**
+ * Exact OpenSoldat gostek-gfx lookup supporting team2/, ranny/, and left-facing '2' filenames
+ * (client/GostekGraphics.pas:422-460, shared/gfx.inc.in:13-133).
+ */
+export function getGostekSpriteWithVariant(
+  keys: string[],
+  opts?: { team2?: boolean; damaged?: boolean; left?: boolean }
+): { img: HTMLImageElement | HTMLCanvasElement; usedLeftVariant: boolean } | null {
+  if (PATH_IMAGE_CACHE.size === 0 && GOSTEK_GFX_CACHE.size === 0) return null;
+  const prefixes: string[] = [];
+  if (opts?.team2 && opts?.damaged) prefixes.push('gostek-gfx/team2/ranny/');
+  if (opts?.team2) prefixes.push('gostek-gfx/team2/');
+  if (opts?.damaged) prefixes.push('gostek-gfx/ranny/');
+  prefixes.push('gostek-gfx/');
+
   for (const k of keys) {
-    const found = GOSTEK_GFX_CACHE.get(k.toLowerCase());
-    if (found) return found;
+    const clean = stripExt(k.toLowerCase());
+    const wantLeft = Boolean(opts?.left && !GOSTEK_NO_LEFT_VARIANT.has(clean));
+    const candidates = wantLeft ? [`${clean}2`, clean] : [clean];
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const c = candidates[ci];
+      const usedLeftVariant = wantLeft && ci === 0;
+      for (const prefix of prefixes) {
+        const hit = PATH_IMAGE_CACHE.get(prefix + c);
+        if (hit) return { img: hit.img, usedLeftVariant };
+      }
+      const flat = GOSTEK_GFX_CACHE.get(c);
+      if (flat) return { img: flat, usedLeftVariant };
+    }
   }
   return null;
+}
+
+export function getGostekSprite(
+  keys: string[],
+  opts?: { team2?: boolean; damaged?: boolean; left?: boolean }
+): HTMLImageElement | HTMLCanvasElement | null {
+  return getGostekSpriteWithVariant(keys, opts)?.img ?? null;
+}
+
+/**
+ * Returns only the blood overlay sprite from gostek-gfx/team2/ranny/ or
+ * gostek-gfx/ranny/ (never falling back to the base sprite), so it can be
+ * composited with ALPHA_BLOOD per client/GostekGraphics.pas:246-274.
+ */
+export function getGostekDamageOverlayWithVariant(
+  keys: string[],
+  opts?: { team2?: boolean; left?: boolean }
+): { img: HTMLImageElement | HTMLCanvasElement; usedLeftVariant: boolean } | null {
+  if (PATH_IMAGE_CACHE.size === 0) return null;
+  const prefixes: string[] = [];
+  if (opts?.team2) prefixes.push('gostek-gfx/team2/ranny/');
+  prefixes.push('gostek-gfx/ranny/');
+  for (const k of keys) {
+    const clean = stripExt(k.toLowerCase());
+    const wantLeft = Boolean(opts?.left && !GOSTEK_NO_LEFT_VARIANT.has(clean));
+    const candidates = wantLeft ? [`${clean}2`, clean] : [clean];
+    for (let ci = 0; ci < candidates.length; ci++) {
+      const c = candidates[ci];
+      const usedLeftVariant = wantLeft && ci === 0;
+      for (const prefix of prefixes) {
+        const hit = PATH_IMAGE_CACHE.get(prefix + c);
+        if (hit) return { img: hit.img, usedLeftVariant };
+      }
+    }
+  }
+  return null;
+}
+
+export function getGostekDamageOverlay(
+  keys: string[],
+  opts?: { team2?: boolean; left?: boolean }
+): HTMLImageElement | HTMLCanvasElement | null {
+  return getGostekDamageOverlayWithVariant(keys, opts)?.img ?? null;
 }
 
 export function getInterfaceSprite(keys: string[]): HTMLImageElement | HTMLCanvasElement | null {
   if (INTERFACE_GFX_CACHE.size === 0) return null;
   for (const k of keys) {
-    const found = INTERFACE_GFX_CACHE.get(k.toLowerCase());
+    const key = k.toLowerCase();
+    const found =
+      INTERFACE_GFX_CACHE.get(key) ??
+      INTERFACE_GFX_CACHE.get(stripExt(key));
     if (found) return found;
   }
   return null;
 }
 
+/**
+ * Exact OpenSoldat objects lookup (shared/gfx.inc.in:384-394):
+ * checks textures/objects/<name> and objects-gfx/<name>.
+ */
+export function getObjectSprite(keys: string[]): HTMLImageElement | HTMLCanvasElement | null {
+  if (OBJECTS_GFX_CACHE.size === 0) return null;
+  for (const k of keys) {
+    const clean = stripExt(k.toLowerCase());
+    const hit =
+      OBJECTS_GFX_CACHE.get(`textures/objects/${clean}`) ??
+      OBJECTS_GFX_CACHE.get(`objects-gfx/${clean}`);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function getObjectsGfxSprite(key: string): HTMLImageElement | HTMLCanvasElement | null {
+  if (OBJECTS_GFX_CACHE.size === 0) return null;
+  const clean = stripExt(key.toLowerCase().replace(/^objects-gfx\//, ''));
+  return OBJECTS_GFX_CACHE.get(`objects-gfx/${clean}`) ?? null;
+}
+
+/**
+ * Exact OpenSoldat sparks-gfx lookup (shared/gfx.inc.in:259-325):
+ * accepts relative keys like "explosion/explode1", "explosion/smoke1",
+ * "flames/explode1", "jetfire", "blood", "lilblood", "lilfire".
+ */
+export function getSparkSprite(key: string): HTMLImageElement | HTMLCanvasElement | null {
+  if (SPARKS_GFX_CACHE.size === 0) return null;
+  const clean = stripExt(key.toLowerCase().replace(/^sparks-gfx\//, ''));
+  return SPARKS_GFX_CACHE.get(clean) ?? null;
+}
+
+// Exact OpenSoldat weapons-gfx filenames from shared/gfx.inc.in:146-250
 const WEAPON_GFX_KEYS: Record<WeaponId, string[]> = {
-  eagle: ['deserteagle', 'e-deserteagle', 'deagle', 'eagle'],
-  mp5: ['mp5', 'hkmp5', 'e-mp5'],
-  ak74: ['ak74', 'e-ak74', 'ak-74'],
-  steyr: ['steyraug', 'e-steyraug', 'steyr', 'aug'],
-  spas12: ['spas12', 'e-spas12', 'spas'],
-  ruger: ['ruger77', 'e-ruger77', 'ruger'],
-  m79: ['m79', 'e-m79'],
-  barrett: ['barret', 'barrett', 'e-barret', 'barretm82'],
-  m249: ['minimi', 'e-minimi', 'm249'],
-  minigun: ['minigun', 'e-minigun'],
-  colt: ['colt1911', 'e-colt1911', 'colt', 'socom'],
-  knife: ['knife', 'e-knife'],
-  chainsaw: ['chainsaw', 'e-chainsaw'],
-  law: ['law', 'e-law'],
-  bow: ['bow', 'rambobow'],
-  bow2: ['bow2', 'bow'],
-  flamer: ['flamer', 'e-flamer'],
-  m2: ['m2', 'm2gun', 'stationarygun'],
+  eagle: ['deserteagle'],
+  mp5: ['mp5'],
+  ak74: ['ak74'],
+  steyr: ['steyraug'],
+  spas12: ['spas12'],
+  ruger: ['ruger77'],
+  m79: ['m79'],
+  barrett: ['barretm82'],
+  m249: ['m249'],
+  minigun: ['minigun'],
+  colt: ['colt1911'],
+  knife: ['knife'],
+  chainsaw: ['chainsaw'],
+  law: ['law'],
+  bow: ['bow'],
+  bow2: ['bow'],
+  flamer: ['flamer'],
+  m2: ['m2'],
   noweapon: [],
-  fragnade: ['frag-grenade', 'fragnade', 'nuke', 'granat', 'grenade'],
-  clusternade: ['cluster-grenade', 'clusternade', 'cluster'],
-  cluster: ['cluster', 'cluster-grenade', 'clusternade'],
-  thrownknife: ['knife', 'e-knife'],
+  fragnade: ['frag-grenade'],
+  clusternade: ['cluster-grenade'],
+  cluster: ['cluster'],
+  thrownknife: ['knife'],
 };
+
+// Exact OpenSoldat interface-gfx/guns/ filenames from shared/gfx.inc.in:332-349
+const INTERFACE_GUN_GFX_KEYS: Record<WeaponId, string> = {
+  eagle: '1',
+  mp5: '2',
+  ak74: '3',
+  steyr: '4',
+  spas12: '5',
+  ruger: '6',
+  m79: '7',
+  barrett: '8',
+  m249: '9',
+  minigun: '0',
+  colt: '10',
+  knife: 'knife',
+  chainsaw: 'chainsaw',
+  law: 'law',
+  flamer: 'flamer',
+  bow: 'bow',
+  bow2: 'bow',
+  noweapon: 'fist',
+  m2: 'm2',
+  fragnade: '',
+  clusternade: '',
+  cluster: '',
+  thrownknife: 'knife',
+};
+
+// Exact OpenSoldat weapons-gfx left-facing stem lookup (shared/gfx.inc.in:146-250):
+// All use '-2' EXCEPT knife2 and chainsaw2 (no hyphen).
+const WEAPON_LEFT_NO_HYPHEN = new Set(['knife', 'chainsaw']);
+
+// Exact OpenSoldat weapons-gfx/*-clip filenames (shared/gfx.inc.in:146-250)
+const WEAPON_CLIP_KEYS: Partial<Record<WeaponId, string>> = {
+  eagle: 'deserteagle-clip',
+  mp5: 'mp5-clip',
+  ak74: 'ak74-clip',
+  steyr: 'steyraug-clip',
+  m79: 'm79-clip',
+  barrett: 'barretm82-clip',
+  m249: 'm249-clip',
+  minigun: 'minigun-clip',
+  colt: 'colt1911-clip',
+};
+
+// Exact OpenSoldat weapons-gfx/*-fire filenames (shared/gfx.inc.in:146-250)
+const WEAPON_FIRE_KEYS: Partial<Record<WeaponId, string>> = {
+  eagle: 'eagles-fire',
+  mp5: 'mp5-fire',
+  ak74: 'ak74-fire',
+  steyr: 'steyraug-fire',
+  spas12: 'spas12-fire',
+  ruger: 'ruger77-fire',
+  m79: 'm79-fire',
+  barrett: 'barret-fire',
+  m249: 'm249-fire',
+  minigun: 'minigun-fire',
+  colt: 'colt1911-fire',
+  chainsaw: 'chainsaw-fire',
+  law: 'law-fire',
+  bow: 'bow-fire',
+  bow2: 'bow-fire',
+  flamer: 'flamer-fire',
+};
+
+export function getWeaponSpriteKeyForFacing(id: WeaponId, facing: 1 | -1): string[] {
+  const base = WEAPON_GFX_KEYS[id] ?? [];
+  if (facing === 1) return base;
+  const out: string[] = [];
+  for (const key of base) {
+    if (key === 'frag-grenade' || key === 'cluster-grenade' || key === 'cluster') {
+      out.push(key);
+    } else if (WEAPON_LEFT_NO_HYPHEN.has(key)) {
+      out.push(`${key}2`, key);
+    } else {
+      out.push(`${key}-2`, key);
+    }
+  }
+  return out;
+}
+
+export function getGostekSpriteKeyForFacing(stem: string, left: boolean): string[] {
+  const clean = stripExt(stem.toLowerCase());
+  if (!left || GOSTEK_NO_LEFT_VARIANT.has(clean)) return [clean];
+  return [`${clean}2`, clean];
+}
+
+export function getWeaponSpriteByName(names: string[]): HTMLImageElement | HTMLCanvasElement | null {
+  if (WEAPON_GFX_CACHE.size === 0) return null;
+  for (const n of names) {
+    const clean = stripExt(n.toLowerCase());
+    const found = WEAPON_GFX_CACHE.get(clean);
+    if (found) return found;
+  }
+  return null;
+}
 
 export function getWeaponSprite(id: WeaponId): HTMLImageElement | HTMLCanvasElement | null {
   if (WEAPON_GFX_CACHE.size === 0) return null;
@@ -729,4 +1400,111 @@ export function getWeaponSprite(id: WeaponId): HTMLImageElement | HTMLCanvasElem
     if (found) return found;
   }
   return null;
+}
+
+export function getWeaponSpriteForFacing(id: WeaponId, facing: 1 | -1): HTMLImageElement | HTMLCanvasElement | null {
+  if (WEAPON_GFX_CACHE.size === 0) return null;
+  for (const key of getWeaponSpriteKeyForFacing(id, facing)) {
+    const found = WEAPON_GFX_CACHE.get(key);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function getWeaponClipSprite(id: WeaponId, facing: 1 | -1): HTMLImageElement | HTMLCanvasElement | null {
+  if (WEAPON_GFX_CACHE.size === 0) return null;
+  const stem = WEAPON_CLIP_KEYS[id];
+  if (!stem) return null;
+  const candidates = facing === -1 ? [`${stem}2`, stem] : [stem];
+  for (const k of candidates) {
+    const found = WEAPON_GFX_CACHE.get(k);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function getWeaponFireSprite(id: WeaponId): HTMLImageElement | HTMLCanvasElement | null {
+  if (WEAPON_GFX_CACHE.size === 0) return null;
+  const stem = WEAPON_FIRE_KEYS[id];
+  if (!stem) return null;
+  return WEAPON_GFX_CACHE.get(stem) ?? null;
+}
+
+// Exact OpenSoldat BulletImageStyle mappings from shared/Weapons.pas:232-352
+const WEAPON_BULLET_KEYS: Partial<Record<WeaponId, string>> = {
+  eagle: 'eagles-bullet',
+  mp5: 'mp5-bullet',
+  ak74: 'ak74-bullet',
+  steyr: 'steyraug-bullet',
+  spas12: 'spas12-bullet',
+  ruger: 'ruger77-bullet',
+  m79: 'm79-bullet',
+  barrett: 'barretm82-bullet',
+  m249: 'm249-bullet',
+  minigun: 'minigun-bullet',
+  colt: 'colt-bullet',
+};
+
+// Exact OpenSoldat shell sprite mappings from shared/mechanics/Sparks.pas:378-379, 441-449
+const WEAPON_SHELL_KEYS: Partial<Record<WeaponId, string>> = {
+  eagle: 'eagles-shell',
+  mp5: 'mp5-shell',
+  ak74: 'ak74-shell',
+  steyr: 'steyraug-shell',
+  spas12: 'spas12-shell',
+  ruger: 'ruger77-shell',
+  m79: 'm79-shell',
+  barrett: 'barretm82-shell',
+  m249: 'm249-shell',
+  minigun: 'minigun-shell',
+  colt: 'colt-shell',
+};
+
+export function getWeaponBulletSprite(id: WeaponId): HTMLImageElement | HTMLCanvasElement | null {
+  if (WEAPON_GFX_CACHE.size === 0) return null;
+  const stem = WEAPON_BULLET_KEYS[id];
+  if (stem) {
+    const hit = WEAPON_GFX_CACHE.get(stem);
+    if (hit) return hit;
+  }
+  return WEAPON_GFX_CACHE.get('colt-bullet') ?? WEAPON_GFX_CACHE.get('bullet') ?? null;
+}
+
+export function getWeaponClipStem(id?: WeaponId): string {
+  const key = id ? WEAPON_CLIP_KEYS[id] : undefined;
+  return key ? `weapons-gfx/${key}` : 'weapons-gfx/ak74-clip';
+}
+
+export function getWeaponShellStem(id?: WeaponId): string {
+  const key = id ? WEAPON_SHELL_KEYS[id] : undefined;
+  return key && WEAPON_GFX_CACHE.has(key) ? `weapons-gfx/${key}` : 'weapons-gfx/shell';
+}
+
+export function getWeaponShellSprite(id?: WeaponId): HTMLImageElement | HTMLCanvasElement | null {
+  if (WEAPON_GFX_CACHE.size === 0) return null;
+  if (id) {
+    const stem = WEAPON_SHELL_KEYS[id];
+    if (stem) {
+      const hit = WEAPON_GFX_CACHE.get(stem);
+      if (hit) return hit;
+    }
+  }
+  return WEAPON_GFX_CACHE.get('shell') ?? null;
+}
+
+export function classifyAssetPathForTest(rawPath: string): AssetCategory | null {
+  return classifyPath(rawPath);
+}
+
+export function normalizeAssetRelPathForTest(rawPath: string): string {
+  return normalizeAssetRelPath(rawPath);
+}
+
+export function getInterfaceGunSprite(id: WeaponId): HTMLImageElement | HTMLCanvasElement | null {
+  const key = INTERFACE_GUN_GFX_KEYS[id];
+  if (!key) return getWeaponSprite(id);
+  const hit =
+    INTERFACE_GFX_CACHE.get(`guns/${key}`) ??
+    PATH_IMAGE_CACHE.get(`interface-gfx/guns/${key}`)?.img;
+  return hit ?? getWeaponSprite(id);
 }

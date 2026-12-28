@@ -241,9 +241,15 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
             <StatCell label="Bot" value={summary.botCount} />
             <StatCell
               label="INI"
-              value={summary.hasWeaponsIni && summary.hasWeaponsRealisticIni ? '2/2' : summary.hasWeaponsIni || summary.hasWeaponsRealisticIni ? '1/2' : '0/2'}
+              value={`${(summary.hasWeaponsIni ? 1 : 0) + (summary.hasWeaponsRealisticIni ? 1 : 0) + (summary.hasModIni ? 1 : 0)}/3`}
             />
           </div>
+
+          {(summary.gostekGfxCount > 0 || summary.weaponGfxCount > 0) && !summary.hasModIni && (
+            <div className="px-2.5 py-1.5 rounded text-[10px] font-mono-hud border bg-[#3d2e10]/70 border-[#f4c76c]/45 text-[#fde6a8]">
+              mod.ini yüklenmedi — yüksek çözünürlüklü görseller doğru ölçeklenmeyebilir.
+            </div>
+          )}
 
           {/* Custom Maps List */}
           {summary.maps.length > 0 && (

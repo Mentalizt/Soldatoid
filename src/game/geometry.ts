@@ -209,22 +209,47 @@ export function polyBlocksBullet(poly: MapPoly, ownerTeam = 0): boolean {
 }
 
 /**
- * Exact OpenSoldat Sprites.pas:443 TeamCollides filter.
+ * Exact OpenSoldat Sprites.pas:423-478 TeamCollides filter.
  */
 export function teamCollides(poly: MapPoly, team = 0, isBullet = false): boolean {
-  if (!isBullet) {
-    if (poly.type === 'alphaPlayers' && team !== 1) return false;
-    if (poly.type === 'bravoPlayers' && team !== 2) return false;
-    if (poly.type === 'yellowPlayers' && team !== 3) return false;
-    if (poly.type === 'greenPlayers' && team !== 4) return false;
+  let result = true;
+  if (isBullet) {
+    if (poly.type === 'alphaBullets' || poly.type === 'alphaPlayers') {
+      result = team === 1 && poly.type === 'alphaBullets';
+    } else if (poly.type === 'bravoBullets' || poly.type === 'bravoPlayers') {
+      result = team === 2 && poly.type === 'bravoBullets';
+    } else if (poly.type === 'yellowBullets' || poly.type === 'yellowPlayers') {
+      result = team === 3 && poly.type === 'yellowBullets';
+    } else if (poly.type === 'greenBullets' || poly.type === 'greenPlayers') {
+      result = team === 4 && poly.type === 'greenBullets';
+    }
   } else {
-    if (poly.type === 'alphaBullets' && team !== 1) return false;
-    if (poly.type === 'bravoBullets' && team !== 2) return false;
-    if (poly.type === 'yellowBullets' && team !== 3) return false;
-    if (poly.type === 'greenBullets' && team !== 4) return false;
+    if (
+      (poly.type === 'alphaBullets' && team === 1) ||
+      ((poly.type === 'alphaBullets' || poly.type === 'alphaPlayers') && team !== 1)
+    ) {
+      result = false;
+    } else if (
+      (poly.type === 'bravoBullets' && team === 2) ||
+      ((poly.type === 'bravoBullets' || poly.type === 'bravoPlayers') && team !== 2)
+    ) {
+      result = false;
+    } else if (
+      (poly.type === 'yellowBullets' && team === 3) ||
+      ((poly.type === 'yellowBullets' || poly.type === 'yellowPlayers') && team !== 3)
+    ) {
+      result = false;
+    } else if (
+      (poly.type === 'greenBullets' && team === 4) ||
+      ((poly.type === 'greenBullets' || poly.type === 'greenPlayers') && team !== 4)
+    ) {
+      result = false;
+    }
   }
-  if (poly.type === 'nonFlaggerCollides23') return false;
-  return true;
+  if (poly.type === 'nonFlaggerCollides23') {
+    result = false;
+  }
+  return result;
 }
 
 /**
@@ -390,6 +415,62 @@ export function raycastPolys(
   }
 
   return closest;
+}
+
+/**
+ * Exact OpenSoldat PolyMap.pas:675-698 RayCast(Player=False, Flag=False, Bullet=False) poly filter.
+ */
+export function polyBlocksSight(poly: MapPoly): boolean {
+  switch (poly.type) {
+    case 'background':
+    case 'backgroundWall':
+    case 'backgroundTransition':
+    case 'onlyBullets':
+    case 'onlyPlayers':
+    case 'alphaBullets':
+    case 'alphaPlayers':
+    case 'bravoBullets':
+    case 'bravoPlayers':
+    case 'yellowBullets':
+    case 'yellowPlayers':
+    case 'greenBullets':
+    case 'greenPlayers':
+    case 'flaggerCollides':
+    case 'nonFlaggerCollides':
+    case 'nonFlaggerCollides23':
+      return false;
+    default:
+      return true;
+  }
+}
+
+/**
+ * Exact OpenSoldat PolyMap.pas:640-710 RayCast(a, b, dist, 1001, False, False, False) negated:
+ * returns true if (ax, ay) has unobstructed sight to (bx, by) within maxDist.
+ */
+export function hasLineOfSight(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  polys: MapPoly[],
+  maxDist = 1001
+): boolean {
+  if (Math.hypot(bx - ax, by - ay) > maxDist) return false;
+  for (let p = 0; p < polys.length; p++) {
+    const poly = polys[p];
+    if (!polyBlocksSight(poly)) continue;
+    if (pointInPoly(ax, ay, poly.points)) return false;
+    const pts = poly.points;
+    for (let i = 0; i < pts.length; i++) {
+      const c = pts[i];
+      const d = pts[(i + 1) % pts.length];
+      if (segmentIntersect(ax, ay, bx, by, c.x, c.y, d.x, d.y)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function segmentCircleHit(

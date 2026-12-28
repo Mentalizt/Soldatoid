@@ -1,23 +1,47 @@
 import {
+  getGostekCenterOverride,
+  getGostekDamageOverlayWithVariant,
   getGostekSprite,
+  getGostekSpriteWithVariant,
+  getImageRelPath,
+  getImageScaleForSprite,
   getInterfaceSprite,
-  getPoaAnimation,
+  getObjectSprite,
+  getObjectsGfxSprite,
   getSceneryImage,
+  getSparkSprite,
   getTextureImage,
   getTexturePattern,
+  getWeaponBulletSprite,
+  getWeaponClipSprite,
+  getWeaponClipStem,
+  getWeaponShellSprite,
+  getWeaponShellStem,
   getWeaponSprite,
+  getWeaponSpriteByName,
+  getWeaponSpriteForFacing,
 } from './assetPack';
 import {
+  ARROW_RESIST,
+  BULLETALPHA,
+  BULLET_TIMEOUT,
+  BULLETTRAIL,
+  DEFAULT_CEASEFIRE_TIME,
+  DEFAULT_HEIGHT,
+  GOS_RESTRICT_HEIGHT,
+  GOS_RESTRICT_WIDTH,
+  GRENADE_TIMEOUT,
+  M2BULLET_TIMEOUT,
   PREDATORALPHA,
   TEAM_COLORS,
-  TEAM_SHIRT_ALPHA,
-  TEAM_SHIRT_BRAVO,
-  TEAM_SHIRT_CHARLIE,
-  TEAM_SHIRT_DELTA,
+  WEP_RESTRICT_HEIGHT,
+  WEP_RESTRICT_WIDTH,
 } from './constants';
 import { SoldatEngine } from './engine';
-import { getPlayerMoveAcc } from './physics';
-import type { FlagState, MapPoly, MapSceneryItem, Player, PolyType, Ragdoll, StationaryGun, WeaponDef } from './types';
+import { hasLineOfSight } from './geometry';
+import { GOSTEK_ID, GOSTEK_SPRITES, type GostekSpriteDef } from './gostekData';
+import { ANIM_ID, getPlayerMoveAcc } from './physics';
+import type { FlagState, MapPoly, MapSceneryItem, ParticleSystemState, Player, PolyType, Ragdoll, StationaryGun, WeaponDef, WeaponId } from './types';
 import { getWeaponDef } from './weapons';
 
 const FALLBACK_BARREL_LENGTH: Record<WeaponDef['id'], number> = {
@@ -27,7 +51,9 @@ const FALLBACK_BARREL_LENGTH: Record<WeaponDef['id'], number> = {
 };
 
 function isBackgroundPolyType(t: PolyType): boolean {
-  return t === 'background' || t === 'backgroundWall' || t === 'backgroundTransition';
+  // Exact client/MapGraphics.pas:206 BACKPOLY = [POLY_TYPE_BACKGROUND, POLY_TYPE_BACKGROUND_TRANSITION]
+  // POLY_TYPE_DOESNT ('background', code 3) is rendered in foreground layer 1 with texture.
+  return t === 'backgroundWall' || t === 'backgroundTransition';
 }
 
 export function renderGame(
@@ -64,65 +90,20 @@ export function renderGame(
   ctx.scale(camera.zoom, camera.zoom);
   ctx.translate(-camera.x, -camera.y);
 
-  // Background .PMS scenery (level 0 = behind polys)
-  if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 0);
-  }
-
-  // Background polys first
+  // Exact client/GameRendering.pas:1010-1058 draw order:
+  // 1. Background polys (BACKPOLY: 24, 25)
   const mapTexImg = getTextureImage(map.textureName);
   const mapTexPattern = getTexturePattern(ctx, map.textureName);
   for (const poly of map.polys) {
     if (isBackgroundPolyType(poly.type)) drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
   }
 
-  // Flag home base pedestals
-  if (engine.config.mode === 'ctf' || engine.config.mode === 'inf' || engine.config.mode === 'pm' || engine.config.mode === 'htf') {
-    for (const flag of engine.flags) {
-      const col = TEAM_COLORS[flag.team];
-      ctx.save();
-      ctx.strokeStyle = col.primary;
-      ctx.globalAlpha = 0.35;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(flag.homeX, flag.homeY, 34, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = col.primary;
-      ctx.globalAlpha = 0.12;
-      ctx.fill();
-      ctx.restore();
-    }
-    // INF Alpha return base ring (Alpha has no flag entity in INF)
-    if (engine.config.mode === 'inf' && map.flagSpawns.alpha) {
-      const aBase = map.flagSpawns.alpha;
-      const col = TEAM_COLORS[1];
-      ctx.save();
-      ctx.strokeStyle = col.primary;
-      ctx.globalAlpha = 0.45;
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath();
-      ctx.arc(aBase.x, aBase.y, 38, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = col.primary;
-      ctx.globalAlpha = 0.12;
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  // Solid foreground polygons
-  for (const poly of map.polys) {
-    if (!isBackgroundPolyType(poly.type)) drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
-  }
-
-  // Middle .PMS scenery (level 1 = over polys, behind soldiers)
+  // 2. Background .PMS scenery (level 0)
   if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 1);
+    drawSceneryLayer(ctx, map.scenery, 0);
   }
 
-  // Persistent blood & scorch decals
+  // 3. Persistent blood & scorch decals
   for (const d of engine.decals) {
     ctx.globalAlpha = d.alpha;
     ctx.fillStyle = d.color;
@@ -132,103 +113,195 @@ export function renderGame(
   }
   ctx.globalAlpha = 1;
 
-  // Pickups
-  for (const item of engine.pickups) {
-    if (!item.active) continue;
-    drawPickup(ctx, item.kind, item.x, item.y);
-  }
-
-  // Dropped weapons
-  for (const w of engine.droppedWeapons) {
-    const def = getWeaponDef(w.weaponId, engine.config.realistic);
-    ctx.save();
-    ctx.translate(w.x, w.y);
-    ctx.rotate(w.rot);
-    drawWeaponSilhouette(ctx, def, 0, 0, 1);
-    ctx.restore();
-  }
-
-  // Gostek Ragdolls (Verlet skeleton joints 1..20 with severable limbs, else minimal fallback)
-  for (const r of engine.ragdolls) {
-    drawRagdoll(ctx, r);
-  }
-
-  // Flags (Verlet 4-particle cloth/pole when available)
-  for (const flag of engine.flags) {
-    drawFlag(ctx, flag, engine.ticks);
-  }
-
-  // Soldiers (Gosteks)
+  // 4. Bullets & projectiles
   const me = engine.getMyPlayer();
+  for (const b of engine.bullets) {
+    if (engine.config.realistic && me) {
+      const owner = engine.players.find((pl) => pl.id === b.ownerId);
+      if (owner && (owner.visible ?? 45) === 0 && !hasLineOfSight(b.x, b.y, me.x, me.y - 18, map.polys, width)) {
+        continue;
+      }
+    }
+    drawBullet(ctx, b, engine.ticks);
+  }
+
+  // 5. Soldiers (Gosteks) & ragdolls
+  for (const r of engine.ragdolls) {
+    drawRagdoll(ctx, r, engine.config.realistic);
+  }
   for (const p of engine.players) {
     if (!p.alive) continue;
     drawSoldier(ctx, p, engine, me);
   }
 
-  // Stationary M2 .50 cal MG turrets
+  // 6. Things: pickups, dropped weapons, flags, stationary M2 turrets
+  for (const item of engine.pickups) {
+    if (!item.active) continue;
+    drawPickup(ctx, item.kind, item.x, item.y, item.skeleton, item.timeOut);
+  }
+  for (const w of engine.droppedWeapons) {
+    if (w.life < 300 && (w.life % 6) < 3) continue;
+    const def = getWeaponDef(w.weaponId, engine.config.realistic);
+    ctx.save();
+    ctx.translate(w.x, w.y);
+    ctx.rotate(w.rot);
+    drawWeaponSilhouette(ctx, def, 0, 0, w.facing ?? 1, Boolean(w.showClip), true);
+    ctx.restore();
+  }
+  for (const flag of engine.flags) {
+    if (engine.config.realistic && flag.carrierId !== null) {
+      const carrier = engine.players.find((pl) => pl.id === flag.carrierId);
+      if (carrier && (carrier.visible ?? 45) === 0) continue;
+    }
+    drawFlag(ctx, flag, engine.config.mode, engine.ticks);
+  }
   for (const gun of engine.stationaryGuns) {
     drawStationaryGun(ctx, gun, engine.ticks);
   }
 
-  // Bullets & projectiles
-  for (const b of engine.bullets) {
-    drawBullet(ctx, b, engine.ticks);
-  }
-
-  // Particles & explosions
+  // 7. Sparks / particles & explosions
   for (const pt of engine.particles) {
     const progress = pt.life / pt.maxLife;
     const alpha = pt.alpha * (1 - progress);
     ctx.save();
     ctx.globalAlpha = Math.max(0, alpha);
 
-    if (pt.kind === 'shockwave') {
-      const r = pt.size * (0.2 + progress * 0.9);
-      ctx.strokeStyle = pt.color;
-      ctx.lineWidth = Math.max(1, 6 * (1 - progress));
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-      ctx.stroke();
-    } else if (pt.kind === 'flash') {
-      const r = pt.size * (1 - progress * 0.35);
-      const grad = ctx.createRadialGradient(pt.x, pt.y, 2, pt.x, pt.y, r);
-      grad.addColorStop(0, '#ffffff');
-      grad.addColorStop(0.5, '#ffda78');
-      grad.addColorStop(1, 'rgba(255, 130, 30, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (pt.kind === 'shell' || pt.kind === 'clip') {
-      ctx.translate(pt.x, pt.y);
-      ctx.rotate(pt.rot ?? 0);
-      ctx.fillStyle = pt.color;
-      if (pt.kind === 'clip') {
-        ctx.fillRect(-pt.size * 0.7, -pt.size * 1.1, pt.size * 1.4, pt.size * 2.2);
+    if (pt.kind === 'flash') {
+      const frame = Math.max(1, Math.min(16, Math.floor(progress * 16) + 1));
+      const spark = getSparkSprite(`explosion/explode${frame}`);
+      if (spark) {
+        drawImgScaled(ctx, spark, `sparks-gfx/explosion/explode${frame}`, pt.x, pt.y, 1, 1);
       } else {
+        const r = pt.size * (1 - progress * 0.35);
+        const grad = ctx.createRadialGradient(pt.x, pt.y, 2, pt.x, pt.y, r);
+        grad.addColorStop(0, '#ffffff');
+        grad.addColorStop(0.5, '#ffda78');
+        grad.addColorStop(1, 'rgba(255, 130, 30, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (pt.kind === 'shell') {
+      const shellSprite = getWeaponShellSprite(pt.weaponId);
+      const shellStem = getWeaponShellStem(pt.weaponId);
+      if (shellSprite) {
+        let toDraw: HTMLImageElement | HTMLCanvasElement = shellSprite;
+        const genericShell = getWeaponShellSprite(undefined);
+        if (shellSprite === genericShell && (pt.weaponId === 'spas12' || pt.weaponId === 'm79')) {
+          const tintCol = pt.weaponId === 'spas12' ? '#ff3333' : '#8877ff';
+          toDraw = tintSprite(shellSprite, `shell_${pt.weaponId}`, tintCol) ?? shellSprite;
+        }
+        drawImgScaled(ctx, toDraw, shellStem, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+      } else {
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.rot ?? 0);
+        ctx.fillStyle = pt.color;
         ctx.fillRect(-pt.size, -pt.size * 0.45, pt.size * 2, pt.size * 0.9);
       }
-    } else if (pt.kind === 'debris' || pt.kind === 'gib') {
-      ctx.translate(pt.x, pt.y);
-      ctx.rotate(pt.rot ?? 0);
-      ctx.fillStyle = pt.color;
-      ctx.fillRect(-pt.size * 0.5, -pt.size * 0.5, pt.size, pt.size);
+    } else if (pt.kind === 'clip') {
+      const clipSprite = pt.weaponId ? getWeaponClipSprite(pt.weaponId, 1) : null;
+      const clipStem = getWeaponClipStem(pt.weaponId);
+      if (clipSprite) {
+        drawImgScaled(ctx, clipSprite, clipStem, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+      } else {
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(pt.rot ?? 0);
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(-pt.size * 0.7, -pt.size * 1.1, pt.size * 1.4, pt.size * 2.2);
+      }
+    } else if (pt.kind === 'debris' || pt.kind === 'gib' || pt.kind === 'spark') {
+      if (pt.sparkKind === 'helmet' || pt.sparkKind === 'hat') {
+        const gKey = pt.sparkKind === 'hat' ? 'kap' : 'helm';
+        const gSprite = getGostekSprite([gKey]);
+        if (gSprite) {
+          const tinted = tintSprite(gSprite, `debris_${gKey}_${pt.color}`, pt.color) ?? gSprite;
+          drawImgScaled(ctx, tinted, `gostek-gfx/${gKey}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+        } else {
+          ctx.translate(pt.x, pt.y);
+          ctx.rotate(pt.rot ?? 0);
+          ctx.fillStyle = pt.color;
+          ctx.fillRect(-pt.size * 0.5, -pt.size * 0.5, pt.size, pt.size);
+        }
+      } else {
+        const spName = pt.sparkKind ?? (pt.kind === 'gib' ? 'stuff' : 'odprysk');
+        const spImg = getSparkSprite(spName) ?? (pt.kind === 'debris' ? getSparkSprite('odprysk') : null);
+        if (spImg) {
+          const needsTint = spName === 'skrawek' || spName === 'odprysk';
+          const toDraw = needsTint ? (tintSprite(spImg, `spark_${spName}_${pt.color}`, pt.color) ?? spImg) : spImg;
+          drawImgScaled(ctx, toDraw, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+        } else {
+          ctx.translate(pt.x, pt.y);
+          ctx.rotate(pt.rot ?? 0);
+          ctx.fillStyle = pt.color;
+          ctx.fillRect(-pt.size * 0.5, -pt.size * 0.5, pt.size, pt.size);
+        }
+      }
     } else if (pt.kind === 'smoke' || pt.kind === 'fire' || pt.kind === 'jet') {
-      const sz = pt.kind === 'smoke' ? pt.size * (0.75 + progress * 1.1) : pt.size * (1 - progress * 0.4);
-      ctx.fillStyle = pt.color;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, sz, 0, Math.PI * 2);
-      ctx.fill();
+      const explicitSpark = pt.sparkKind ? getSparkSprite(pt.sparkKind) : null;
+      const sparkKey =
+        explicitSpark && pt.sparkKind
+          ? pt.sparkKind
+          : pt.kind === 'smoke'
+            ? `explosion/smoke${Math.max(1, Math.min(9, Math.floor(progress * 9) + 1))}`
+            : pt.kind === 'fire'
+              ? `flames/explode${Math.max(1, Math.min(16, Math.floor(progress * 16) + 1))}`
+              : 'jetfire';
+      const spark =
+        explicitSpark ??
+        (pt.kind === 'smoke'
+          ? getSparkSprite(sparkKey) ?? getSparkSprite('bigsmoke') ?? getSparkSprite('smoke')
+          : pt.kind === 'fire'
+            ? getSparkSprite(sparkKey) ?? getSparkSprite('lilfire')
+            : getSparkSprite('jetfire'));
+      if (spark) {
+        const sMul =
+          pt.sparkKind === 'spawnspark'
+            ? 1 - progress * 0.35
+            : pt.kind === 'smoke'
+              ? 0.65 + progress * 0.65
+              : pt.kind === 'fire'
+                ? 0.6 + (1 - progress) * 0.35
+                : 1;
+        const toDraw =
+          pt.kind === 'jet' || pt.sparkKind === 'spawnspark'
+            ? (tintSprite(spark, `spark_${sparkKey}_${pt.color}`, pt.color) ?? spark)
+            : spark;
+        drawImgScaled(ctx, toDraw, `sparks-gfx/${sparkKey}`, pt.x, pt.y, sMul, sMul, pt.rot ?? 0);
+      } else {
+        const sz = pt.kind === 'smoke' ? pt.size * (0.75 + progress * 1.1) : pt.size * (1 - progress * 0.4);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, sz, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else {
-      ctx.fillStyle = pt.color;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
-      ctx.fill();
+      const bloodKey = pt.size > 2.2 ? 'blood' : 'lilblood';
+      const bloodSpark = pt.kind === 'blood' ? getSparkSprite(bloodKey) : null;
+      if (bloodSpark) {
+        const bMul = bloodKey === 'lilblood' ? 0.75 : 1;
+        drawImgScaled(ctx, bloodSpark, `sparks-gfx/${bloodKey}`, pt.x, pt.y, bMul, bMul, pt.rot ?? 0);
+      } else {
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.restore();
   }
 
-  // Weather drops (rain / snow / ash)
+  // 8. Middle .PMS scenery (level 1, exact GameRendering.pas:1040)
+  if (map.scenery) {
+    drawSceneryLayer(ctx, map.scenery, 1);
+  }
+
+  // 9. Foreground polygons (all non-BACKPOLY including POLY_TYPE_DOESNT = 3, exact GameRendering.pas:1053)
+  for (const poly of map.polys) {
+    if (!isBackgroundPolyType(poly.type)) drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
+  }
+
+  // Weather drops (rain / snow / sandstorm)
   if (theme.weather !== 'none') {
     ctx.save();
     for (const d of engine.weatherDrops) {
@@ -254,12 +327,34 @@ export function renderGame(
     ctx.restore();
   }
 
-  // Foreground .PMS scenery (level 2 = in front of players & bullets)
+  // 10. Foreground .PMS scenery (level 2, exact GameRendering.pas:1057)
   if (map.scenery) {
     drawSceneryLayer(ctx, map.scenery, 2);
   }
 
   ctx.restore(); // exit world camera space
+
+  // Bonus screen overlay (InterfaceGraphics.pas)
+  if (engine.phase === 'playing' && me && me.bonus !== 'none') {
+    const overlayColor =
+      me.bonus === 'flamegod'
+        ? '#ffff00'
+        : me.bonus === 'predator'
+          ? '#fe00dc'
+          : '#fe0000';
+    const overlayAlpha = me.bonus === 'flamegod' ? 62 / 255 : 82 / 255;
+    ctx.save();
+    ctx.globalAlpha = overlayAlpha;
+    const overlaySprite = getInterfaceSprite(['overlay']);
+    if (overlaySprite) {
+      const tinted = tintSprite(overlaySprite, `overlay_${me.bonus}`, overlayColor) ?? overlaySprite;
+      ctx.drawImage(tinted, 0, 0, width, height);
+    } else {
+      ctx.fillStyle = overlayColor;
+      ctx.fillRect(0, 0, width, height);
+    }
+    ctx.restore();
+  }
 
   // Offscreen arrows for flags, Rambo bow, and teammates during team play (InterfaceGraphics.pas)
   if (engine.phase === 'playing' && me) {
@@ -273,14 +368,20 @@ export function renderGame(
 
   // Custom dynamic OpenSoldat crosshair (desktop mouse only; touch uses directional world-space reticle)
   if (engine.phase === 'playing' && !engine.weaponMenuOpen && !engine.touchMode && me) {
+    const sniperLine = engine.svSniperLine && engine.uiSniperLine;
+    if (sniperLine) {
+      drawSniperLine(ctx, me, engine.camera, width, height, mouseX, mouseY);
+    }
     drawCrosshair(
       ctx,
       me,
       mouseX,
       mouseY,
+      height,
       engine.config.realistic,
       engine.cursorText,
-      engine.cursorFriendly
+      engine.cursorFriendly,
+      sniperLine
     );
   }
 
@@ -347,8 +448,12 @@ function drawSceneryLayer(
     if (w <= 0 || h <= 0) continue;
 
     ctx.save();
+    // Exact client/MapGraphics.pas:587-588 & client/Gfx.pas:2312:
+    // m = T(x,y) * T(0,1) * R(-rotation) * T(0,-1) * S(scaleX,scaleY)
     ctx.translate(item.x, item.y);
+    ctx.translate(0, 1);
     ctx.rotate(-item.rotation);
+    ctx.translate(0, -1);
     ctx.scale(item.scaleX, item.scaleY);
     ctx.globalAlpha = item.alpha;
     const sprite = getTintedSprite(img, item.name, item.color, w, h);
@@ -402,13 +507,6 @@ function drawPolygon(
   const pts = poly.points;
   if (pts.length < 3) return;
 
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const pt of pts) {
-    if (pt.y < minY) minY = pt.y;
-    if (pt.y > maxY) maxY = pt.y;
-  }
-
   ctx.beginPath();
   ctx.moveTo(pts[0].x, pts[0].y);
   for (let i = 1; i < pts.length; i++) {
@@ -416,7 +514,7 @@ function drawPolygon(
   }
   ctx.closePath();
 
-  if (texturePattern && !isBackgroundPolyType(poly.type)) {
+  if (texturePattern) {
     if (poly.uvs && pts.length === 3 && textureImg && typeof texturePattern.setTransform === 'function') {
       const tw = textureImg instanceof HTMLImageElement ? textureImg.naturalWidth : textureImg.width;
       const th = textureImg instanceof HTMLImageElement ? textureImg.naturalHeight : textureImg.height;
@@ -430,7 +528,6 @@ function drawPolygon(
     if (poly.vertexColors && pts.length === 3) {
       ctx.save();
       ctx.globalCompositeOperation = 'multiply';
-      ctx.globalAlpha = 0.72;
       const g = ctx.createLinearGradient(pts[0].x, pts[0].y, (pts[1].x + pts[2].x) * 0.5, (pts[1].y + pts[2].y) * 0.5);
       g.addColorStop(0, poly.vertexColors[0]);
       g.addColorStop(0.55, poly.vertexColors[1]);
@@ -446,85 +543,217 @@ function drawPolygon(
     g.addColorStop(1, poly.vertexColors[2]);
     ctx.fillStyle = g;
     ctx.fill();
-  } else if (poly.shade && !isBackgroundPolyType(poly.type)) {
-    const g = ctx.createLinearGradient(0, minY, 0, maxY);
-    g.addColorStop(0, poly.fill);
-    g.addColorStop(1, poly.shade);
-    ctx.fillStyle = g;
-    ctx.fill();
   } else {
     ctx.fillStyle = poly.fill;
     ctx.fill();
   }
+}
 
-  if (isBackgroundPolyType(poly.type)) return;
+const GOSTEK_BASE_VISIBLE: readonly number[] = GOSTEK_SPRITES.filter((s) => s.visible).map((s) => s.index);
 
-  // Crisp subtle edge only when no texture is loaded (or special interactive poly hint)
-  if (!texturePattern) {
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
+const WEAPON_LEFT_NO_HYPHEN_STEMS = new Set([
+  'weapons-gfx/knife',
+  'weapons-gfx/chainsaw',
+  'weapons-gfx/ak74-clip',
+  'weapons-gfx/m249-clip',
+  'weapons-gfx/mp5-clip',
+  'weapons-gfx/m79-clip',
+  'weapons-gfx/deserteagle-clip',
+  'weapons-gfx/steyraug-clip',
+  'weapons-gfx/barretm82-clip',
+  'weapons-gfx/colt1911-clip',
+]);
+
+// Weapons constrained to WEP_RESTRICT_WIDTH/HEIGHT (GameRendering.pas:1189-1208)
+const RESTRICTED_WEAPON_STEMS = new Set([
+  'weapons-gfx/ak74',
+  'weapons-gfx/ak74-fire',
+  'weapons-gfx/m249',
+  'weapons-gfx/ruger77',
+  'weapons-gfx/mp5',
+  'weapons-gfx/spas12',
+  'weapons-gfx/m79',
+  'weapons-gfx/deserteagle',
+  'weapons-gfx/n-deserteagle',
+  'weapons-gfx/steyraug',
+  'weapons-gfx/barretm82',
+  'weapons-gfx/minigun',
+  'weapons-gfx/colt1911',
+  'weapons-gfx/n-colt1911',
+  'weapons-gfx/bow',
+  'weapons-gfx/bow-s',
+  'weapons-gfx/flamer',
+  'weapons-gfx/knife',
+  'weapons-gfx/chainsaw',
+]);
+
+function isRestrictedWeaponStem(stemPath: string, img?: HTMLImageElement | HTMLCanvasElement): boolean {
+  if (RESTRICTED_WEAPON_STEMS.has(stemPath)) return true;
+  if (!img) return false;
+  const rel = getImageRelPath(img);
+  if (!rel) return false;
+  const noExt = rel.replace(/\.[^/.]+$/, '').toLowerCase();
+  if (RESTRICTED_WEAPON_STEMS.has(noExt)) return true;
+  const stripped = noExt.replace(/(-2|2)$/, '');
+  return RESTRICTED_WEAPON_STEMS.has(stripped);
+}
+
+// Exact OpenSoldat WeaponNumToIndex order relative to EAGLE..FLAMER (GostekGraphics.pas:355-401)
+const WEAPON_ID_TO_GOSTEK_OFFSET: Partial<Record<WeaponId, number>> = {
+  eagle: 0,
+  mp5: 1,
+  ak74: 2,
+  steyr: 3,
+  spas12: 4,
+  ruger: 5,
+  m79: 6,
+  barrett: 7,
+  m249: 8,
+  minigun: 9,
+  colt: 10,
+  knife: 11,
+  chainsaw: 12,
+  law: 13,
+  bow2: 14,
+  bow: 15,
+  flamer: 16,
+};
+
+/**
+ * Exact client/GameRendering.pas:1267-1278 sprite scale formula:
+ * mod.ini [SCALE] value is a DIVISOR (1 / ImageScale[i]), clamped to
+ * GOS_RESTRICT_WIDTH/HEIGHT (16) for gostek-gfx or WEP_RESTRICT_WIDTH/HEIGHT (64) for weapons.
+ */
+function computeSpriteScale(
+  iw: number,
+  ih: number,
+  stemPath: string,
+  isGostekBody: boolean,
+  isRestrictedWeapon: boolean,
+  img?: HTMLImageElement | HTMLCanvasElement
+): number {
+  const rawDiv = img ? getImageScaleForSprite(img, stemPath) : 1;
+  let scale = rawDiv > 0 ? 1 / rawDiv : 1;
+  if (isGostekBody || isRestrictedWeapon) {
+    const maxW = isGostekBody ? GOS_RESTRICT_WIDTH : WEP_RESTRICT_WIDTH;
+    const maxH = isGostekBody ? GOS_RESTRICT_HEIGHT : WEP_RESTRICT_HEIGHT;
+    if (iw * scale > maxW || ih * scale > maxH) {
+      if (iw / ih > maxW / maxH) scale = maxW / iw;
+      else scale = maxH / ih;
+    }
   }
+  return scale;
+}
 
-  if (
-    poly.type === 'bouncy' ||
-    poly.type === 'regenerates' ||
-    poly.type === 'hurts' ||
-    poly.type === 'lava' ||
-    poly.type === 'hurtFlaggers' ||
-    poly.type === 'explosive' ||
-    poly.type === 'deadly' ||
-    poly.type === 'bloodyDeadly' ||
-    poly.type === 'ice'
-  ) {
-    ctx.strokeStyle =
-      poly.type === 'ice'
-        ? 'rgba(200, 240, 255, 0.55)'
-        : poly.type === 'bouncy'
-          ? 'rgba(77, 224, 255, 0.65)'
-          : poly.type === 'regenerates'
-            ? 'rgba(88, 232, 120, 0.65)'
-            : poly.type === 'explosive'
-              ? 'rgba(255, 157, 46, 0.65)'
-              : 'rgba(255, 85, 51, 0.65)';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-  }
+/**
+ * Exact 2-triangle affine UV quad matching OpenSoldat GfxDrawQuad:
+ * p0 = TL (0,0), p1 = BL (0,1), p2 = BR (1,1), p3 = TR (1,0).
+ */
+function drawTexturedTriangle(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement | HTMLCanvasElement,
+  x0: number, y0: number, u0: number, v0: number,
+  x1: number, y1: number, u1: number, v1: number,
+  x2: number, y2: number, u2: number, v2: number
+): void {
+  const det = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-4) return;
+  const a = ((x1 - x0) * (v2 - v0) - (x2 - x0) * (v1 - v0)) / det;
+  const c = ((x2 - x0) * (u1 - u0) - (x1 - x0) * (u2 - u0)) / det;
+  const b = ((y1 - y0) * (v2 - v0) - (y2 - y0) * (v1 - v0)) / det;
+  const d = ((y2 - y0) * (u1 - u0) - (y1 - y0) * (u2 - u0)) / det;
+  const e = x0 - a * u0 - c * v0;
+  const f = y0 - b * u0 - d * v0;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.closePath();
+  ctx.clip();
+  ctx.transform(a, b, c, d, e, f);
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+}
+
+function drawTexturedQuad(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement | HTMLCanvasElement,
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  p3: { x: number; y: number }
+): void {
+  const iw = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+  const ih = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+  if (iw <= 0 || ih <= 0) return;
+  drawTexturedTriangle(ctx, img, p0.x, p0.y, 0, 0, p1.x, p1.y, 0, ih, p2.x, p2.y, iw, ih);
+  drawTexturedTriangle(ctx, img, p0.x, p0.y, 0, 0, p2.x, p2.y, iw, ih, p3.x, p3.y, iw, 0);
 }
 
 function drawPickup(
   ctx: CanvasRenderingContext2D,
   kind: string,
   x: number,
-  y: number
+  y: number,
+  skeleton?: ParticleSystemState,
+  timeOut?: number
 ): void {
-  ctx.save();
-  ctx.translate(x, y);
+  if (kind === 'bow' && timeOut !== undefined && timeOut < 300 && (timeOut % 6) < 3) return;
+  const objKey =
+    kind === 'medkit'
+      ? 'medikit'
+      : kind === 'vest'
+        ? 'vestkit'
+        : kind === 'grenades'
+          ? 'grenadekit'
+          : kind === 'clusters'
+            ? 'clusterkit'
+            : kind === 'berserker'
+              ? 'berserkerkit'
+              : kind === 'predator'
+                ? 'predatorkit'
+                : kind === 'flamegod'
+                  ? 'flamerkit'
+                  : null;
 
-  // Use authentic interface-gfx sprite if loaded
-  const keys =
-    kind === 'medkit' ? ['medikit', 'medkit']
-      : kind === 'vest' ? ['vest']
-        : kind === 'grenades' ? ['grenade', 'grenades']
-          : kind === 'clusters' ? ['cluster', 'clusters']
-            : kind === 'berserker' ? ['berserker', 'berzerker']
-              : kind === 'predator' ? ['predator']
-                : kind === 'flamegod' ? ['flamegod']
-                  : kind === 'bow' ? ['bow', 'rambobow']
-                    : [];
-  const sprite = getInterfaceSprite(keys);
+  // Exact textures/objects/* sprites from shared/gfx.inc.in:384-394 (bow ground n-bow -> bow)
+  const groundBowSprite = kind === 'bow' ? getWeaponSpriteByName(['n-bow']) : null;
+  const sprite = kind === 'bow' ? (groundBowSprite ?? getWeaponSprite('bow')) : objKey ? getObjectSprite([objKey]) : null;
+  const sk = skeleton && skeleton.pos.length >= 5 ? skeleton.pos : null;
+  const cx = sk ? (sk[1].x + sk[2].x + sk[3].x + sk[4].x) * 0.25 : x;
+  const cy = sk ? (sk[1].y + sk[2].y + sk[3].y + sk[4].y) * 0.25 : y;
+
+  ctx.save();
   if (sprite) {
     const sw = sprite instanceof HTMLImageElement ? sprite.naturalWidth : sprite.width;
     const sh = sprite instanceof HTMLImageElement ? sprite.naturalHeight : sprite.height;
     if (sw > 0 && sh > 0) {
-      const scale = Math.min(22 / sw, 22 / sh);
-      ctx.drawImage(sprite, (-sw * scale) / 2, (-sh * scale) / 2, sw * scale, sh * scale);
+      if (sk && kind !== 'bow') {
+        // Exact Things.pas:1333-1338 quad mapping: v0=Pos2 (TL), v1=Pos1 (BL), v2=Pos4 (BR), v3=Pos3 (TR)
+        drawTexturedQuad(ctx, sprite, sk[2], sk[1], sk[4], sk[3]);
+      } else {
+        const modPath = kind === 'bow' ? (groundBowSprite ? 'weapons-gfx/n-bow' : 'weapons-gfx/bow') : `textures/objects/${objKey}`;
+        const sc = computeSpriteScale(sw, sh, modPath, false, kind === 'bow', sprite);
+        const dw = sw * sc;
+        const dh = sh * sc;
+        ctx.translate(cx, cy);
+        if (sk && kind === 'bow') {
+          ctx.rotate(Math.atan2(sk[2].y - sk[1].y, sk[2].x - sk[1].x));
+        }
+        ctx.drawImage(sprite, -dw * 0.5, -dh * 0.5, dw, dh);
+      }
       ctx.restore();
       return;
     }
   }
 
-  // Minimal neutral marker when interface-gfx sprite is not uploaded
+  // Minimal neutral marker when textures/objects sprite is not uploaded
+  ctx.translate(cx, cy);
+  if (sk) {
+    ctx.rotate(Math.atan2(sk[2].y - sk[1].y, sk[2].x - sk[1].x));
+  }
   const label =
     kind === 'medkit' ? '+' : kind === 'vest' ? 'V' : kind === 'grenades' ? 'G'
       : kind === 'clusters' ? 'C' : kind === 'berserker' ? 'B' : kind === 'predator' ? 'P'
@@ -544,173 +773,551 @@ function drawPickup(
   ctx.restore();
 }
 
-function drawImgCentered(
+function drawImgScaled(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement | HTMLCanvasElement,
+  fallbackPath: string,
   x: number,
   y: number,
-  maxDim: number,
+  scaleX = 1,
+  scaleY = 1,
+  rot = 0,
   facing = 1,
-  rot = 0
+  isRestrictedWeapon = false
 ): void {
   const iw = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
   const ih = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
   if (iw <= 0 || ih <= 0) return;
-  const sc = maxDim / Math.max(iw, ih);
+  const baseScale = computeSpriteScale(iw, ih, fallbackPath, false, isRestrictedWeapon, img);
+  const dw = iw * baseScale * scaleX;
+  const dh = ih * baseScale * scaleY;
   ctx.save();
   ctx.translate(x, y);
   if (rot !== 0) ctx.rotate(rot);
-  ctx.scale(facing, 1);
-  ctx.drawImage(img, (-iw * sc) / 2, (-ih * sc) / 2, iw * sc, ih * sc);
+  if (facing !== 1) ctx.scale(facing, 1);
+  ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
   ctx.restore();
 }
 
-function drawLimbSprite(
+function drawGostekSpriteExact(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement | HTMLCanvasElement | null,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  fallbackColor: string,
-  lineWidth = 1.6
-): boolean {
-  if (img) {
-    const iw = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
-    const ih = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
-    if (iw > 0 && ih > 0) {
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const len = Math.max(4, Math.hypot(dx, dy));
-      const ang = Math.atan2(dy, dx);
-      const sc = len / iw;
-      ctx.save();
-      ctx.translate((x1 + x2) * 0.5, (y1 + y2) * 0.5);
-      ctx.rotate(ang);
-      ctx.drawImage(img, -len * 0.5, (-ih * sc) * 0.5, len, ih * sc);
-      ctx.restore();
-      return true;
-    }
-  }
-  ctx.strokeStyle = fallbackColor;
-  ctx.lineWidth = lineWidth;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-  ctx.stroke();
-  return false;
+  img: HTMLImageElement | HTMLCanvasElement,
+  x: number,
+  y: number,
+  sx: number,
+  sy: number,
+  cx: number,
+  cy: number,
+  r: number,
+  w: number,
+  h: number,
+  alpha: number
+): void {
+  if (alpha <= 0.001 || w <= 0 || h <= 0) return;
+  // Exact client/GostekGraphics.pas:176-210 DrawGostekSprite 2D matrix
+  const c = Math.cos(r);
+  const s = Math.sin(r);
+  const m0 = c * sx;
+  const m1 = s * sx;
+  const m3 = -s * sy;
+  const m4 = c * sy;
+  const tx = x - cy * m3 - cx * m0;
+  const ty = y - cy * m4 - cx * m1;
+
+  ctx.save();
+  ctx.globalAlpha *= Math.max(0, Math.min(1, alpha));
+  ctx.transform(m0, m1, m3, m4, tx, ty);
+  ctx.drawImage(img, 0, 0, w, h);
+  ctx.restore();
 }
 
-function drawRagdoll(ctx: CanvasRenderingContext2D, r: Ragdoll): void {
-  const alpha = Math.min(1, (r.maxLife - r.life) / 90);
-  if (alpha <= 0) return;
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  const dir = r.facing;
-  const teamHelmCol =
-    r.team === 1
-      ? TEAM_SHIRT_ALPHA
-      : r.team === 2
-        ? TEAM_SHIRT_BRAVO
-        : r.team === 3
-          ? TEAM_SHIRT_CHARLIE
-          : r.team === 4
-            ? TEAM_SHIRT_DELTA
-            : r.shirtColor;
-  const thighImg = tintSprite(getGostekSprite(['udo', 'thigh']), 'udo', r.pantsColor);
-  const calfImg = tintSprite(getGostekSprite(['lydka', 'calf']), 'lydka', r.pantsColor);
-  const torsoImg = tintSprite(getGostekSprite(['klata', 'chest', 'torso']), 'klata', r.shirtColor);
-  const headImg = getGostekSprite(['glowa', 'head', 'gostek-head']);
-  const helmImg =
-    r.helmetOn && r.headStyle === 'helmet'
-      ? tintSprite(getGostekSprite(['helm', 'helmet']), 'helm', teamHelmCol)
-      : r.helmetOn && r.headStyle === 'hat'
-        ? tintSprite(getGostekSprite(['kapelusz', 'hat']), 'kapelusz', teamHelmCol)
-        : null;
-  const armImg = tintSprite(getGostekSprite(['ramie', 'upperarm']), 'ramie', r.shirtColor);
-  const foreImg = tintSprite(getGostekSprite(['przedramie', 'forearm']), 'przedramie', r.shirtColor);
+function resolveGostekSpriteImage(
+  gs: GostekSpriteDef,
+  facing: 1 | -1,
+  team2: boolean
+): {
+  img: HTMLImageElement | HTMLCanvasElement;
+  stemPath: string;
+  isGostekBody: boolean;
+  isRestrictedWeapon: boolean;
+  usedLeftVariant: boolean;
+} | null {
+  if (!gs.stem) return null;
+  const left = facing !== 1 && gs.flip;
+  if (gs.stem.startsWith('gostek-gfx/')) {
+    const key = gs.stem.replace(/^gostek-gfx\/(?:ranny\/)?/, '');
+    const isDmg = gs.alpha === 'BLOOD';
+    const hit = isDmg
+      ? getGostekDamageOverlayWithVariant([key], { team2, left })
+      : getGostekSpriteWithVariant([key], { team2, left });
+    if (!hit) return null;
+    const isGostekBody = gs.index >= GOSTEK_ID.LEFT_THIGH && gs.index <= GOSTEK_ID.RIGHT_HAND;
+    return {
+      img: hit.img,
+      stemPath: gs.stem,
+      isGostekBody,
+      isRestrictedWeapon: false,
+      usedLeftVariant: hit.usedLeftVariant,
+    };
+  }
+  if (gs.stem.startsWith('weapons-gfx/')) {
+    const baseName = gs.stem.slice('weapons-gfx/'.length);
+    const noHyphen = WEAPON_LEFT_NO_HYPHEN_STEMS.has(gs.stem);
+    const leftName = noHyphen ? `${baseName}2` : `${baseName}-2`;
+    const leftImg = left ? getWeaponSpriteByName([leftName]) : null;
+    const img = leftImg ?? getWeaponSpriteByName([baseName]);
+    if (!img) return null;
+    return {
+      img,
+      stemPath: gs.stem,
+      isGostekBody: false,
+      isRestrictedWeapon: isRestrictedWeaponStem(gs.stem, img),
+      usedLeftVariant: Boolean(leftImg),
+    };
+  }
+  return null;
+}
 
-  const sk = r.skeleton;
-  if (sk && sk.pos.length > 20) {
-    const p = sk.pos;
-    const cActive = (idx: number) => sk.constraints[idx]?.active ?? true;
+function isGostekConstraintActive(sk: ParticleSystemState, idx: number): boolean {
+  return sk.constraints[idx]?.active ?? true;
+}
 
-    // Legs (constraints: 1=L shin, 2=L thigh, 3=R shin, 4=R thigh)
-    drawLimbSprite(ctx, calfImg, p[1].x, p[1].y, p[3].x, p[3].y, r.pantsColor, 1.6);
-    if (cActive(2)) drawLimbSprite(ctx, thighImg, p[3].x, p[3].y, p[5].x, p[5].y, r.pantsColor, 1.8);
-    drawLimbSprite(ctx, calfImg, p[2].x, p[2].y, p[4].x, p[4].y, r.pantsColor, 1.6);
-    if (cActive(4)) drawLimbSprite(ctx, thighImg, p[4].x, p[4].y, p[6].x, p[6].y, r.pantsColor, 1.8);
+interface RenderGostekParams {
+  sk: ParticleSystemState;
+  facing: 1 | -1;
+  team: number;
+  shirtColor: string;
+  pantsColor: string;
+  skinColor: string;
+  hairColor: string;
+  hairStyle: number;
+  chainStyle: number;
+  headStyle: 'helmet' | 'hat' | 'none';
+  helmetOn: boolean;
+  hasCigar: number;
+  health: number;
+  vest: number;
+  jetting: boolean;
+  jetFuel: number;
+  primaryWeaponId: WeaponId;
+  primaryAmmo: number;
+  primaryReloadTimer: number;
+  secondaryWeaponId: WeaponId;
+  hasKnife: boolean;
+  grenadeIsCluster: boolean;
+  grenadeAmmo: number;
+  bodyAnimId: number;
+  bodyAnimFrame: number;
+  fired: number;
+  baseAlpha: number;
+  bloodAlpha: number;
+  realistic: boolean;
+  deadMeat: boolean;
+  headLost: boolean;
+}
 
-    // Torso
-    const tx = (p[5].x + p[6].x + p[9].x) / 3;
-    const ty = (p[5].y + p[6].y + p[9].y) / 3;
-    const torsoAng = Math.atan2(p[9].y - (p[5].y + p[6].y) * 0.5, p[9].x - (p[5].x + p[6].x) * 0.5) + Math.PI * 0.5;
-    if (torsoImg) {
-      drawImgCentered(ctx, torsoImg, tx, ty, 15, dir, torsoAng);
+/**
+ * Exact client/GostekGraphics.pas:212-486 RenderGostek implementation over all 131
+ * GOSTEK_SPRITES entries from client/GostekGraphics.inc.
+ */
+function renderGostekFromSkeleton(ctx: CanvasRenderingContext2D, prm: RenderGostekParams): boolean {
+  const { sk, facing } = prm;
+  if (!sk || sk.pos.length <= 20) return false;
+
+  const visible = new Set<number>(GOSTEK_BASE_VISIBLE);
+  const team2 = prm.team === 2 || prm.team === 4;
+
+  const colorMap: Record<GostekSpriteDef['color'], string> = {
+    NONE: '#ffffff',
+    MAIN: prm.shirtColor,
+    PANTS: prm.pantsColor,
+    SKIN: prm.skinColor,
+    HAIR: prm.hairColor,
+    CYGAR: prm.hasCigar === 5 ? '#616161' : '#ffffff',
+    HEADBLOOD: '#aca9a8',
+  };
+
+  const alphaMap: Record<GostekSpriteDef['alpha'], number> = {
+    BASE: prm.baseAlpha,
+    BLOOD: prm.bloodAlpha,
+    NADES: prm.baseAlpha * 0.75,
+  };
+
+  // Blood overlays (GostekGraphics.pas:266-275)
+  if (alphaMap.BLOOD > 0) {
+    visible.add(GOSTEK_ID.LEFT_THIGH_DMG);
+    visible.add(GOSTEK_ID.LEFT_LOWERLEG_DMG);
+    visible.add(GOSTEK_ID.LEFT_FOREARM_DMG);
+    visible.add(GOSTEK_ID.LEFT_ARM_DMG);
+    visible.add(GOSTEK_ID.CHEST_DMG);
+    visible.add(GOSTEK_ID.HIP_DMG);
+    visible.add(GOSTEK_ID.HEAD_DMG);
+    visible.add(GOSTEK_ID.RIGHT_THIGH_DMG);
+    visible.add(GOSTEK_ID.RIGHT_LOWERLEG_DMG);
+    visible.add(GOSTEK_ID.RIGHT_FOREARM_DMG);
+    visible.add(GOSTEK_ID.RIGHT_ARM_DMG);
+  }
+
+  // Jet boots (GostekGraphics.pas:278-282)
+  if (!prm.deadMeat && prm.jetting && prm.jetFuel > 0) {
+    visible.delete(GOSTEK_ID.LEFT_FOOT);
+    visible.delete(GOSTEK_ID.RIGHT_FOOT);
+    visible.add(GOSTEK_ID.LEFT_JETFOOT);
+    visible.add(GOSTEK_ID.RIGHT_JETFOOT);
+  }
+
+  // Vest (GostekGraphics.pas:285-286)
+  if (prm.vest > 0) visible.add(GOSTEK_ID.VEST);
+
+  // Hip grenades (GostekGraphics.pas:289-297)
+  if (!prm.deadMeat) {
+    const gStart = prm.grenadeIsCluster ? GOSTEK_ID.CLUSTER_GRENADE1 : GOSTEK_ID.FRAG_GRENADE1;
+    const gCount = Math.min(5, prm.grenadeAmmo - (prm.bodyAnimId === ANIM_ID.THROW ? 1 : 0));
+    for (let i = 0; i < gCount; i++) visible.add(gStart + i);
+  }
+
+  // Chains & pendant (GostekGraphics.pas:300-305)
+  if (prm.chainStyle === 1) {
+    visible.add(GOSTEK_ID.SILVER_LCHAIN);
+    visible.add(GOSTEK_ID.SILVER_RCHAIN);
+    visible.add(GOSTEK_ID.SILVER_PENDANT);
+  } else if (prm.chainStyle === 2) {
+    visible.add(GOSTEK_ID.GOLDEN_LCHAIN);
+    visible.add(GOSTEK_ID.GOLDEN_RCHAIN);
+    visible.add(GOSTEK_ID.GOLDEN_PENDANT);
+  }
+
+  // Cigar (GostekGraphics.pas:308-309)
+  if (prm.hasCigar === 5 || prm.hasCigar === 10) {
+    visible.add(GOSTEK_ID.CIGAR);
+  }
+
+  // Head & hair (GostekGraphics.pas:312-351)
+  if (prm.deadMeat) {
+    visible.delete(GOSTEK_ID.HEAD);
+    visible.delete(GOSTEK_ID.HEAD_DMG);
+    visible.add(GOSTEK_ID.HEAD_DEAD);
+    visible.add(GOSTEK_ID.HEAD_DEAD_DMG);
+  }
+
+  const isRamboBow = prm.primaryWeaponId === 'bow' || prm.primaryWeaponId === 'bow2';
+  if (isRamboBow) {
+    visible.add(GOSTEK_ID.RAMBO_BADGE);
+  } else {
+    const grabbed =
+      !prm.deadMeat &&
+      (prm.bodyAnimId === ANIM_ID.WIPE || prm.bodyAnimId === ANIM_ID.TAKE_OFF) &&
+      prm.bodyAnimFrame > 4;
+    if (prm.helmetOn) {
+      if (prm.headStyle === 'helmet') {
+        visible.add(grabbed ? GOSTEK_ID.GRABBED_HELMET : GOSTEK_ID.HELMET);
+      } else if (prm.headStyle === 'hat') {
+        visible.add(grabbed ? GOSTEK_ID.GRABBED_HAT : GOSTEK_ID.HAT);
+      }
+    }
+    if (grabbed || !prm.helmetOn || prm.headStyle === 'none' || prm.hairStyle === 3) {
+      if (prm.hairStyle === 1) {
+        for (let i = 0; i <= 5; i++) visible.add(GOSTEK_ID.HAIR_DREADLOCKS + i);
+      } else if (prm.hairStyle === 2) {
+        visible.add(GOSTEK_ID.HAIR_PUNK);
+      } else if (prm.hairStyle === 3) {
+        visible.add(GOSTEK_ID.MR_T);
+      } else if (prm.hairStyle === 4) {
+        visible.add(GOSTEK_ID.HAIR_NORMAL);
+      }
+    }
+  }
+
+  // Severed limbs on ragdolls (constraints 2=L thigh, 4=R thigh, 20=head, 21=R upper, 23=L upper)
+  if (prm.deadMeat) {
+    if (!isGostekConstraintActive(sk, 2)) {
+      visible.delete(GOSTEK_ID.RIGHT_THIGH);
+      visible.delete(GOSTEK_ID.RIGHT_THIGH_DMG);
+    }
+    if (!isGostekConstraintActive(sk, 4)) {
+      visible.delete(GOSTEK_ID.LEFT_THIGH);
+      visible.delete(GOSTEK_ID.LEFT_THIGH_DMG);
+    }
+    if (!isGostekConstraintActive(sk, 21)) {
+      visible.delete(GOSTEK_ID.RIGHT_ARM);
+      visible.delete(GOSTEK_ID.RIGHT_ARM_DMG);
+    }
+    if (!isGostekConstraintActive(sk, 23)) {
+      visible.delete(GOSTEK_ID.LEFT_ARM);
+      visible.delete(GOSTEK_ID.LEFT_ARM_DMG);
+    }
+    if (prm.headLost || !isGostekConstraintActive(sk, 20)) {
+      for (const hIdx of [
+        GOSTEK_ID.HEAD, GOSTEK_ID.HEAD_DMG, GOSTEK_ID.HEAD_DEAD, GOSTEK_ID.HEAD_DEAD_DMG,
+        GOSTEK_ID.HELMET, GOSTEK_ID.HAT, GOSTEK_ID.GRABBED_HELMET, GOSTEK_ID.GRABBED_HAT,
+        GOSTEK_ID.RAMBO_BADGE, GOSTEK_ID.CIGAR,
+        GOSTEK_ID.MR_T, GOSTEK_ID.HAIR_PUNK, GOSTEK_ID.HAIR_NORMAL,
+        GOSTEK_ID.HAIR_DREADLOCKS, GOSTEK_ID.HAIR_DREADLOCK1, GOSTEK_ID.HAIR_DREADLOCK2,
+        GOSTEK_ID.HAIR_DREADLOCK3, GOSTEK_ID.HAIR_DREADLOCK4, GOSTEK_ID.HAIR_DREADLOCK5,
+      ]) {
+        visible.delete(hIdx);
+      }
+    }
+  }
+
+  // Secondary weapon on back (GostekGraphics.pas:353-358: not gated by DeadMeat)
+  if (!(prm.secondaryWeaponId === 'knife' && !prm.hasKnife)) {
+    const secOff = WEAPON_ID_TO_GOSTEK_OFFSET[prm.secondaryWeaponId];
+    if (secOff !== undefined) {
+      visible.add(GOSTEK_ID.SECONDARY_DEAGLES + secOff);
+    }
+  }
+
+  // Primary weapon (GostekGraphics.pas:362-416)
+  if (!prm.deadMeat && !(prm.primaryWeaponId === 'knife' && !prm.hasKnife)) {
+    if (prm.primaryWeaponId === 'minigun') {
+      visible.add(GOSTEK_ID.PRIMARY_MINIGUN);
+      const showClip = prm.primaryAmmo > 0 || (prm.primaryAmmo === 0 && prm.primaryReloadTimer < 65);
+      if (showClip) visible.add(GOSTEK_ID.PRIMARY_MINIGUN_CLIP);
+      if (prm.fired > 0) visible.add(GOSTEK_ID.PRIMARY_MINIGUN_FIRE);
+    } else if (isRamboBow) {
+      if (prm.primaryAmmo === 0) visible.add(GOSTEK_ID.PRIMARY_BOW_ARROW_RELOAD);
+      else visible.add(GOSTEK_ID.PRIMARY_BOW_ARROW);
+      if (prm.bodyAnimId === ANIM_ID.RELOAD_BOW) {
+        visible.add(GOSTEK_ID.PRIMARY_BOW_RELOAD);
+        visible.add(GOSTEK_ID.PRIMARY_BOW_STRING_RELOAD);
+      } else {
+        visible.add(GOSTEK_ID.PRIMARY_BOW);
+        visible.add(GOSTEK_ID.PRIMARY_BOW_STRING);
+      }
+      if (prm.fired > 0) visible.add(GOSTEK_ID.PRIMARY_BOW_FIRE);
     } else {
-      ctx.strokeStyle = r.shirtColor;
-      ctx.lineWidth = 2.0;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo((p[5].x + p[6].x) * 0.5, (p[5].y + p[6].y) * 0.5);
-      ctx.lineTo(p[9].x, p[9].y);
-      ctx.stroke();
+      const pOff = WEAPON_ID_TO_GOSTEK_OFFSET[prm.primaryWeaponId];
+      if (pOff !== undefined) {
+        const relIdx = prm.primaryWeaponId === 'flamer'
+          ? GOSTEK_ID.PRIMARY_FLAMER - GOSTEK_ID.PRIMARY_DEAGLES
+          : 3 * pOff;
+        const baseIdx = GOSTEK_ID.PRIMARY_DEAGLES + relIdx;
+        visible.add(baseIdx);
+        const wDef = getWeaponDef(prm.primaryWeaponId, prm.realistic);
+        const clipOutTime = wDef.clipReload ? Math.trunc(wDef.reloadTime * 0.8) : 0;
+        const clipInTime = wDef.clipReload ? Math.trunc(wDef.reloadTime * 0.3) : 0;
+        const showClip =
+          wDef.clipReload &&
+          (prm.primaryAmmo > 0 ||
+            (prm.primaryAmmo === 0 &&
+              (prm.primaryReloadTimer < clipInTime || prm.primaryReloadTimer > clipOutTime)));
+        if (showClip) visible.add(baseIdx + 1);
+        if (prm.fired > 0) visible.add(baseIdx + 2);
+      }
+    }
+  }
+
+  // Head rotation matrix for dreadlocks (GostekGraphics.pas:425-433)
+  let m00 = 1, m01 = 0, m10 = 0, m11 = 1;
+  if (visible.has(GOSTEK_ID.HAIR_DREADLOCKS)) {
+    const hp1 = sk.pos[GOSTEK_SPRITES[GOSTEK_ID.HEAD].p1];
+    const hp2 = sk.pos[GOSTEK_SPRITES[GOSTEK_ID.HEAD].p2];
+    if (hp1 && hp2) {
+      const hr = Math.atan2(hp2.y - hp1.y, hp2.x - hp1.x) - Math.PI * 0.5;
+      m00 = Math.cos(hr);
+      m01 = -Math.sin(hr);
+      m10 = Math.sin(hr);
+      m11 = Math.cos(hr);
+    }
+  }
+
+  let drawnAny = false;
+  for (let i = 0; i < GOSTEK_SPRITES.length; i++) {
+    if (!visible.has(i)) continue;
+    const gs = GOSTEK_SPRITES[i];
+    if (!gs.stem) continue;
+    const resolved = resolveGostekSpriteImage(gs, facing, team2);
+    if (!resolved) continue;
+
+    const pt1 = sk.pos[gs.p1];
+    const pt2 = sk.pos[gs.p2];
+    if (!pt1 || !pt2) continue;
+
+    const iw = resolved.img instanceof HTMLImageElement ? resolved.img.naturalWidth : resolved.img.width;
+    const ih = resolved.img instanceof HTMLImageElement ? resolved.img.naturalHeight : resolved.img.height;
+    if (iw <= 0 || ih <= 0) continue;
+
+    const scale = computeSpriteScale(
+      iw,
+      ih,
+      resolved.stemPath,
+      resolved.isGostekBody,
+      resolved.isRestrictedWeapon,
+      resolved.img
+    );
+    const w = iw * scale;
+    const h = ih * scale;
+
+    const ovr = getGostekCenterOverride(gs.id);
+    let cxNorm = ovr?.cx ?? gs.cx;
+    let cyNorm = ovr?.cy ?? gs.cy;
+    if (ovr && w > 0 && h > 0) {
+      // Exact client/GostekGraphics.pas:164-172 ApplyGostekConstraints
+      if (w * Math.abs(cxNorm + 0.5) > w + GOS_RESTRICT_WIDTH) {
+        const sgn = cxNorm + 0.5 >= 0 ? 1 : -1;
+        cxNorm = 0.5 + sgn * ((w + GOS_RESTRICT_WIDTH) / w);
+      }
+      if (h * Math.abs(cyNorm + 0.5) > h + GOS_RESTRICT_HEIGHT) {
+        const sgn = cyNorm + 0.5 >= 0 ? 1 : -1;
+        cyNorm = 0.5 + sgn * ((h + GOS_RESTRICT_HEIGHT) / h);
+      }
     }
 
-    // Arms (constraints: 21=R upper, 22=R fore, 23=L upper, 24=L fore)
-    if (cActive(21)) drawLimbSprite(ctx, armImg, p[16].x, p[16].y, p[13].x, p[13].y, r.shirtColor, 1.5);
-    drawLimbSprite(ctx, foreImg, p[13].x, p[13].y, p[15].x, p[15].y, r.shirtColor, 1.4);
-    if (cActive(23)) drawLimbSprite(ctx, armImg, p[20].x, p[20].y, p[14].x, p[14].y, r.shirtColor, 1.5);
-    drawLimbSprite(ctx, foreImg, p[14].x, p[14].y, p[19].x, p[19].y, r.shirtColor, 1.4);
+    let x1 = pt1.x;
+    let y1 = pt1.y;
+    const r = Math.atan2(pt2.y - pt1.y, pt2.x - pt1.x);
+    let sx = 1;
+    let sy = 1;
 
-    // Head (constraint 20 = neck->head)
-    if (!r.headLost && cActive(20)) {
-      const headAng = Math.atan2(p[12].y - p[9].y, p[12].x - p[9].x) + Math.PI * 0.5;
-      if (headImg) {
-        drawImgCentered(ctx, headImg, p[12].x, p[12].y, 13, dir, headAng);
-        if (helmImg) drawImgCentered(ctx, helmImg, p[12].x, p[12].y - 1.5, 14, dir, headAng);
+    if (facing !== 1) {
+      if (gs.flip && resolved.usedLeftVariant) {
+        cyNorm = 1 - cyNorm;
       } else {
-        ctx.strokeStyle = r.skinColor;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(p[12].x, p[12].y, 4.5, 0, Math.PI * 2);
-        ctx.stroke();
+        sy = -1;
       }
+    }
+
+    let cx = cxNorm * w;
+    let cy = cyNorm * h;
+
+    if (i >= GOSTEK_ID.HAIR_DREADLOCK1 && i <= GOSTEK_ID.HAIR_DREADLOCK5) {
+      const vx = -cy * facing;
+      const vy = cx;
+      x1 += m00 * vx + m01 * vy;
+      y1 += m10 * vx + m11 * vy;
+      cx = 0;
+      cy = 0.5 * h;
+      sx = 0.75 + ((1 - 0.75) / 5) * (i - GOSTEK_ID.HAIR_DREADLOCK1);
+    } else if (gs.flex > 0) {
+      sx = Math.min(1.5, Math.hypot(pt2.x - pt1.x, pt2.y - pt1.y) / gs.flex);
+    }
+
+    const col = colorMap[gs.color];
+    const spriteToDraw = tintSprite(resolved.img, `g_${i}_${resolved.stemPath}_${facing}_${team2}_${col}`, col) ?? resolved.img;
+    const a = alphaMap[gs.alpha];
+
+    drawGostekSpriteExact(ctx, spriteToDraw, x1, y1 + 1, sx, sy, cx, cy, r, w, h, a);
+    drawnAny = true;
+  }
+
+  return drawnAny;
+}
+
+function drawWireframeSkeleton(
+  ctx: CanvasRenderingContext2D,
+  sk: ParticleSystemState,
+  shirtColor: string,
+  pantsColor: string,
+  skinColor: string,
+  headLost = false
+): void {
+  const p = sk.pos;
+  const cActive = (idx: number) => isGostekConstraintActive(sk, idx);
+  const seg = (a: number, b: number, color: string, lw: number) => {
+    if (!p[a] || !p[b]) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(p[a].x, p[a].y);
+    ctx.lineTo(p[b].x, p[b].y);
+    ctx.stroke();
+  };
+  seg(1, 3, pantsColor, 1.6);
+  if (cActive(2)) seg(3, 5, pantsColor, 1.8);
+  seg(2, 4, pantsColor, 1.6);
+  if (cActive(4)) seg(4, 6, pantsColor, 1.8);
+  seg(5, 6, shirtColor, 1.8);
+  seg(5, 10, shirtColor, 2.0);
+  seg(6, 11, shirtColor, 2.0);
+  seg(10, 11, shirtColor, 2.0);
+  if (cActive(21)) seg(10, 13, shirtColor, 1.5);
+  seg(13, 16, shirtColor, 1.4);
+  if (cActive(23)) seg(11, 14, shirtColor, 1.5);
+  seg(14, 15, shirtColor, 1.4);
+  if (!headLost && cActive(20) && p[12]) {
+    ctx.strokeStyle = skinColor;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(p[12].x, p[12].y, 4.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function drawRagdoll(ctx: CanvasRenderingContext2D, r: Ragdoll, realistic: boolean): void {
+  const alpha = Math.min(1, (r.maxLife - r.life) / 90);
+  if (alpha <= 0) return;
+  const dir = r.facing;
+  const dmgThreshold = 90 - (realistic ? 40 : 0);
+  const rHp = r.health ?? 0;
+  const bloodAlpha = rHp <= dmgThreshold ? Math.max(0, Math.min(1, (200 - Math.round(rHp)) / 255)) : 0;
+
+  ctx.save();
+  const sk = r.skeleton;
+  if (sk && sk.pos.length > 20) {
+    const drawn = renderGostekFromSkeleton(ctx, {
+      sk,
+      facing: dir,
+      team: r.team,
+      shirtColor: r.shirtColor,
+      pantsColor: r.pantsColor,
+      skinColor: r.skinColor,
+      hairColor: r.hairColor,
+      hairStyle: 0,
+      chainStyle: 0,
+      headStyle: r.headStyle,
+      helmetOn: r.helmetOn,
+      hasCigar: 0,
+      health: rHp,
+      vest: 0,
+      jetting: false,
+      jetFuel: 0,
+      primaryWeaponId: 'noweapon',
+      primaryAmmo: 0,
+      primaryReloadTimer: 0,
+      secondaryWeaponId: 'noweapon',
+      hasKnife: false,
+      grenadeIsCluster: false,
+      grenadeAmmo: 0,
+      bodyAnimId: ANIM_ID.STAND,
+      bodyAnimFrame: 1,
+      fired: 0,
+      baseAlpha: alpha,
+      bloodAlpha: bloodAlpha * alpha,
+      realistic,
+      deadMeat: true,
+      headLost: r.headLost,
+    });
+    if (!drawn) {
+      ctx.globalAlpha = alpha;
+      drawWireframeSkeleton(ctx, sk, r.shirtColor, r.pantsColor, r.skinColor, r.headLost);
     }
     ctx.restore();
     return;
   }
 
+  ctx.globalAlpha = alpha;
   ctx.translate(r.x, r.y);
   ctx.rotate(r.rot);
-  if (torsoImg || headImg) {
-    if (thighImg) drawImgCentered(ctx, thighImg, -8 * dir, 1, 10, dir);
-    if (torsoImg) drawImgCentered(ctx, torsoImg, 0, 0, 14, dir);
-    if (!r.headLost && headImg) {
-      drawImgCentered(ctx, headImg, 12 * dir, 0, 12, dir);
-      if (helmImg) drawImgCentered(ctx, helmImg, 12 * dir, -2, 13, dir);
-    }
-  } else {
-    ctx.strokeStyle = r.shirtColor;
-    ctx.lineWidth = 1.6;
-    ctx.lineCap = 'round';
+  ctx.strokeStyle = r.shirtColor;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-4 * dir, 0);
+  ctx.lineTo(7 * dir, 0);
+  ctx.moveTo(-4 * dir, 0);
+  ctx.lineTo(-16 * dir, 3);
+  ctx.moveTo(-4 * dir, 0);
+  ctx.lineTo(-15 * dir, -2);
+  ctx.moveTo(4 * dir, 0);
+  ctx.lineTo(10 * dir, 6);
+  ctx.stroke();
+  if (!r.headLost) {
+    ctx.strokeStyle = r.skinColor;
     ctx.beginPath();
-    ctx.moveTo(-4 * dir, 0);
-    ctx.lineTo(7 * dir, 0);
-    ctx.moveTo(-4 * dir, 0);
-    ctx.lineTo(-16 * dir, 3);
-    ctx.moveTo(-4 * dir, 0);
-    ctx.lineTo(-15 * dir, -2);
-    ctx.moveTo(4 * dir, 0);
-    ctx.lineTo(10 * dir, 6);
+    ctx.arc(12 * dir, 0, 4.5, 0, Math.PI * 2);
     ctx.stroke();
-    if (!r.headLost) {
-      ctx.strokeStyle = r.skinColor;
-      ctx.beginPath();
-      ctx.arc(12 * dir, 0, 4.5, 0, Math.PI * 2);
-      ctx.stroke();
-    }
   }
   ctx.restore();
 }
@@ -718,17 +1325,15 @@ function drawRagdoll(ctx: CanvasRenderingContext2D, r: Ragdoll): void {
 function drawFlag(
   ctx: CanvasRenderingContext2D,
   flag: FlagState,
-  _ticks: number
+  mode: string,
+  ticks: number
 ): void {
   const col = TEAM_COLORS[flag.team];
-  const specificFlag =
-    flag.team === 1
-      ? getInterfaceSprite(['flag-alpha', 'flag1'])
-      : flag.team === 2
-        ? getInterfaceSprite(['flag-bravo', 'flag2'])
-        : null;
-  const genericFlag = specificFlag ? null : getInterfaceSprite(['flag', 'flaga']);
-  const flagSprite = specificFlag ?? (genericFlag ? tintSprite(genericFlag, `flag_${flag.team}`, col.primary) : null);
+  // Exact shared/gfx.inc.in:384-385,394 & Things.pas:1122-1137,1321-1338
+  const rawFlag = getObjectSprite([mode === 'inf' ? 'infflag' : 'flag']);
+  const flagSprite = rawFlag ? tintSprite(rawFlag, `flag_${mode}_${flag.team}`, col.primary) : null;
+  const handleSprite = getObjectsGfxSprite('flag');
+  const ilumSprite = getObjectsGfxSprite('ilum');
 
   const sk = flag.skeleton;
   if (sk && sk.pos.length >= 5) {
@@ -736,20 +1341,44 @@ function drawFlag(
     const p2 = sk.pos[2];
     const p3 = sk.pos[3];
     const p4 = sk.pos[4];
-    if (flagSprite) {
-      const iw = flagSprite instanceof HTMLImageElement ? flagSprite.naturalWidth : flagSprite.width;
-      const ih = flagSprite instanceof HTMLImageElement ? flagSprite.naturalHeight : flagSprite.height;
-      if (iw > 0 && ih > 0) {
-        const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x) + Math.PI * 0.5;
-        const sc = 48 / ih;
+    const midX = p1.x + (p2.x - p1.x) * 0.5;
+    const midY = p1.y + (p2.y - p1.y) * 0.5;
+    const poleAng = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+
+    // Flag handle from objects-gfx/flag (Things.pas:1128)
+    if (handleSprite) {
+      const hw = handleSprite instanceof HTMLImageElement ? handleSprite.naturalWidth : handleSprite.width;
+      const hh = handleSprite instanceof HTMLImageElement ? handleSprite.naturalHeight : handleSprite.height;
+      if (hw > 0 && hh > 0) {
+        const sc = computeSpriteScale(hw, hh, 'objects-gfx/flag', false, false, handleSprite);
         ctx.save();
         ctx.translate(p1.x, p1.y);
-        ctx.rotate(ang);
-        ctx.drawImage(flagSprite, -iw * sc * 0.2, -48, iw * sc, 48);
+        ctx.rotate(poleAng);
+        ctx.drawImage(handleSprite, 0, -hh * sc * 0.5, hw * sc, hh * sc);
         ctx.restore();
-        return;
       }
     }
+
+    // Pulsing base glow from objects-gfx/ilum when flag.atHome (Things.pas:1130-1136)
+    if (flag.atHome && ilumSprite) {
+      const ilumAlpha = Math.abs(5 + 20 * Math.sin(5.1 * (ticks / 60))) / 255;
+      const iw = ilumSprite instanceof HTMLImageElement ? ilumSprite.naturalWidth : ilumSprite.width;
+      const ih = ilumSprite instanceof HTMLImageElement ? ilumSprite.naturalHeight : ilumSprite.height;
+      if (iw > 0 && ih > 0) {
+        const sc = computeSpriteScale(iw, ih, 'objects-gfx/ilum', false, false, ilumSprite);
+        ctx.save();
+        ctx.globalAlpha = ilumAlpha;
+        ctx.drawImage(ilumSprite, midX - iw * sc * 0.5, midY - ih * sc * 0.5, iw * sc, ih * sc);
+        ctx.restore();
+      }
+    }
+
+    if (flagSprite) {
+      // Exact Things.pas:1322-1338 live cloth quad: v0=Pos2 (TL), v1=mid (BL), v2=Pos4 (BR), v3=Pos3 (TR)
+      drawTexturedQuad(ctx, flagSprite, p2, { x: midX, y: midY }, p4, p3);
+      return;
+    }
+
     ctx.save();
     ctx.strokeStyle = '#d4d8dc';
     ctx.lineWidth = 1.6;
@@ -763,7 +1392,7 @@ function drawFlag(
     ctx.moveTo(p2.x, p2.y);
     ctx.lineTo(p4.x, p4.y);
     ctx.lineTo(p3.x, p3.y);
-    ctx.lineTo((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5);
+    ctx.lineTo(midX, midY);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -773,18 +1402,31 @@ function drawFlag(
   ctx.save();
   ctx.translate(flag.x, flag.y);
 
+  if (flag.atHome && ilumSprite) {
+    const ilumAlpha = Math.abs(5 + 20 * Math.sin(5.1 * (ticks / 60))) / 255;
+    const iw = ilumSprite instanceof HTMLImageElement ? ilumSprite.naturalWidth : ilumSprite.width;
+    const ih = ilumSprite instanceof HTMLImageElement ? ilumSprite.naturalHeight : ilumSprite.height;
+    if (iw > 0 && ih > 0) {
+      const sc = computeSpriteScale(iw, ih, 'objects-gfx/ilum', false, false, ilumSprite);
+      ctx.save();
+      ctx.globalAlpha = ilumAlpha;
+      ctx.drawImage(ilumSprite, -iw * sc * 0.5, -24 - ih * sc * 0.5, iw * sc, ih * sc);
+      ctx.restore();
+    }
+  }
+
   if (flagSprite) {
     const iw = flagSprite instanceof HTMLImageElement ? flagSprite.naturalWidth : flagSprite.width;
     const ih = flagSprite instanceof HTMLImageElement ? flagSprite.naturalHeight : flagSprite.height;
     if (iw > 0 && ih > 0) {
-      const sc = 48 / ih;
-      ctx.drawImage(flagSprite, -iw * sc * 0.2, -48, iw * sc, 48);
+      const sc = computeSpriteScale(iw, ih, mode === 'inf' ? 'textures/objects/infflag' : 'textures/objects/flag', false, false, rawFlag ?? flagSprite);
+      ctx.drawImage(flagSprite, -iw * sc * 0.2, -ih * sc, iw * sc, ih * sc);
       ctx.restore();
       return;
     }
   }
 
-  // Minimal bare pole + flat triangle when interface-gfx flag is not uploaded
+  // Minimal bare pole + flat triangle when objects sprite is not uploaded
   ctx.strokeStyle = '#d4d8dc';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
@@ -811,53 +1453,66 @@ function drawStationaryGun(
   ctx.save();
   ctx.translate(gun.x, gun.y);
 
-  // Minimal tripod lines
-  ctx.strokeStyle = '#4a5258';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.moveTo(0, -24);
-  ctx.lineTo(-12, 0);
-  ctx.moveTo(0, -24);
-  ctx.lineTo(12, 0);
-  ctx.stroke();
+  // Stationary gun tripod: weapons-gfx/m2-stat if uploaded, else minimal tripod lines
+  const m2StatSprite = getWeaponSpriteByName(['m2-stat']);
+  if (m2StatSprite) {
+    const sw = m2StatSprite instanceof HTMLImageElement ? m2StatSprite.naturalWidth : m2StatSprite.width;
+    const sh = m2StatSprite instanceof HTMLImageElement ? m2StatSprite.naturalHeight : m2StatSprite.height;
+    if (sw > 0 && sh > 0) {
+      const sc = computeSpriteScale(sw, sh, 'weapons-gfx/m2-stat', false, false, m2StatSprite);
+      const dw = sw * sc;
+      const dh = sh * sc;
+      ctx.drawImage(m2StatSprite, -dw * 0.5, -dh, dw, dh);
+    }
+  } else {
+    ctx.strokeStyle = '#4a5258';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(0, -24);
+    ctx.lineTo(-12, 0);
+    ctx.moveTo(0, -24);
+    ctx.lineTo(12, 0);
+    ctx.stroke();
+  }
 
   ctx.save();
   ctx.translate(0, -24);
   ctx.rotate(gun.angle);
-  const m2Sprite = getWeaponSprite('m2');
+  const m2Facing: 1 | -1 = Math.cos(gun.angle) >= 0 ? 1 : -1;
+  const m2Sprite = getWeaponSpriteForFacing('m2', m2Facing);
   if (m2Sprite) {
     const sw = m2Sprite instanceof HTMLImageElement ? m2Sprite.naturalWidth : m2Sprite.width;
     const sh = m2Sprite instanceof HTMLImageElement ? m2Sprite.naturalHeight : m2Sprite.height;
     if (sw > 0 && sh > 0) {
-      const targetLen = 36;
-      const sc = targetLen / sw;
-      ctx.drawImage(m2Sprite, -10, (-sh * sc) * 0.5, targetLen, sh * sc);
+      const m2Stem = m2Facing === -1 ? 'weapons-gfx/m2-2' : 'weapons-gfx/m2';
+      const sc = computeSpriteScale(sw, sh, m2Stem, false, false, m2Sprite);
+      const dw = sw * sc;
+      const dh = sh * sc;
+      const cg = Math.max(0, 255 - 10 * gun.heat);
+      const cb = Math.max(0, 255 - 13 * gun.heat);
+      const m2Color = `rgb(255,${cg},${cb})`;
+      const drawnM2 =
+        gun.heat > 0
+          ? (tintSprite(m2Sprite, `m2_${m2Facing}_${gun.heat}`, m2Color) ?? m2Sprite)
+          : m2Sprite;
+      ctx.save();
+      if (m2Facing === -1 && m2Sprite === getWeaponSprite('m2')) {
+        ctx.scale(1, -1);
+      }
+      ctx.drawImage(drawnM2, -5, -dh * 0.5, dw, dh);
+      ctx.restore();
     }
   } else {
-    // Plain geometric barrel bar when weapons-gfx/m2 sprite is not uploaded
+    // Plain geometric barrel bar matching engine.ts muzzle distance (32) when weapons-gfx/m2 is not uploaded
     ctx.fillStyle = gun.overheated ? '#b84b35' : '#3a4248';
-    ctx.fillRect(-8, -2.5, 34, 5);
+    ctx.fillRect(-8, -2.5, 40, 5);
     ctx.strokeStyle = '#8b969e';
     ctx.lineWidth = 0.8;
-    ctx.strokeRect(-8, -2.5, 34, 5);
-  }
-  if (gun.muzzleFlash > 0) {
-    ctx.fillStyle = '#ffe594';
-    ctx.fillRect(26, -2, 8, 4);
+    ctx.strokeRect(-8, -2.5, 40, 5);
   }
   ctx.restore();
 
   ctx.restore();
-}
-
-function getActivePoaName(p: Player): string[] {
-  if (p.rolling > 0) return ['roll', 'turlaj', 'przewrot'];
-  if (p.prone) return ['lez', 'prone', 'lezenie'];
-  if (p.crouching) return ['kuc', 'crouch', 'kucanie'];
-  if (p.jetting) return ['jetpack', 'jet', 'skok'];
-  if (!p.onGround) return ['skok', 'fall', 'jump', 'powietrze'];
-  if (Math.abs(p.vx) > 0.35) return ['biegnij', 'run', 'bieg'];
-  return ['stoj', 'stand', 'idle'];
 }
 
 function drawSoldier(
@@ -868,272 +1523,188 @@ function drawSoldier(
 ): void {
   const isMe = p.id === engine.myPlayerId;
   const activeSlot = engine.getActiveSlot(p);
+  const backSlot = p.activeSlot === 'primary' ? p.secondary : p.primary;
   const wDef = getWeaponDef(activeSlot.id, engine.config.realistic);
 
-  ctx.save();
-  ctx.translate(p.x, p.y);
+  const ceaseFireMax = engine.config.survival ? DEFAULT_CEASEFIRE_TIME * 3 : DEFAULT_CEASEFIRE_TIME;
+  if (p.invulnTimer > ceaseFireMax - 5) return;
+  const vis = engine.config.realistic ? (p.visible ?? 45) : 45;
+  if (engine.config.realistic && vis === 0) return;
 
+  let baseAlpha = 1;
   if (p.bonus === 'predator') {
-    ctx.globalAlpha = PREDATORALPHA / 255;
+    baseAlpha = PREDATORALPHA / 255;
+  } else if (p.invulnTimer > 0) {
+    baseAlpha = Math.abs(100 + 70 * Math.sin(engine.ticks * 0.085)) / 255;
   }
-  if (p.invulnTimer > 0 && Math.floor(engine.ticks / 4) % 2 === 0) {
-    ctx.globalAlpha *= 0.65;
+  const dmgThreshold = 90 - (engine.config.realistic ? 40 : 0);
+  const showDmg = p.health <= dmgThreshold;
+  let bloodAlpha = showDmg ? Math.max(0, Math.min(1, (200 - Math.round(p.health)) / 255)) : 0;
+  if (engine.config.realistic && vis > 0 && vis < 45 && baseAlpha > 60 / 255) {
+    baseAlpha = (3 * vis) / 255;
+    bloodAlpha = 0;
   }
 
-  if (p.rolling > 0 && !p.skeleton) {
-    ctx.translate(0, -14);
-    ctx.rotate((1 - p.rolling / 22) * Math.PI * 2 * p.rollDir);
-    ctx.translate(0, 14);
+  ctx.save();
+  const sk = p.skeleton && p.skeleton.pos.length > 20 ? p.skeleton : null;
+  let drawnExact = false;
+
+  if (sk) {
+    drawnExact = renderGostekFromSkeleton(ctx, {
+      sk,
+      facing: p.facing,
+      team: p.team,
+      shirtColor: p.shirtColor,
+      pantsColor: p.pantsColor,
+      skinColor: p.skinColor,
+      hairColor: p.hairColor,
+      hairStyle: p.hairStyle ?? 0,
+      chainStyle: p.chainStyle ?? 0,
+      headStyle: p.headStyle,
+      helmetOn: p.helmetOn,
+      hasCigar: p.hasCigar ?? 0,
+      health: p.health,
+      vest: p.vest,
+      jetting: p.jetting,
+      jetFuel: p.jetFuel,
+      primaryWeaponId: activeSlot.id,
+      primaryAmmo: activeSlot.ammo,
+      primaryReloadTimer: activeSlot.reloadTimer,
+      secondaryWeaponId: backSlot.id,
+      hasKnife: p.hasKnife,
+      grenadeIsCluster: p.hasClusters,
+      grenadeAmmo: p.grenades,
+      bodyAnimId: p.bodyAnimId ?? ANIM_ID.STAND,
+      bodyAnimFrame: p.bodyAnimFrame ?? 1,
+      fired: p.fired ?? 0,
+      baseAlpha,
+      bloodAlpha,
+      realistic: engine.config.realistic,
+      deadMeat: false,
+      headLost: false,
+    });
   }
 
-  const facing = p.facing;
-  const crouchDrop = p.prone ? 14 : p.crouching ? 7 : 0;
-  const hipY = -12 + crouchDrop * 0.65;
-  const torsoY = -19 + crouchDrop * 0.85;
-  const shoulderY = p.prone ? -9 : torsoY - 3;
-  const headX = p.prone ? facing * 10 : 0;
-  const headY = -27 + crouchDrop * 0.8;
-
-  // Sample authentic .POA keyframe animation if user uploaded anims/*.poa
-  const poaAnim = getPoaAnimation(getActivePoaName(p));
-  const poaFrame =
-    poaAnim && poaAnim.frames.length > 0
-      ? poaAnim.frames[Math.floor(engine.ticks * 0.25) % poaAnim.frames.length]
-      : null;
-
-  // Slung backup weapon on back (only rendered with sprite or minimal bar)
-  const backSlot = p.activeSlot === 'primary' ? p.secondary : p.primary;
-  if (!p.prone && !(backSlot.id === 'knife' && !p.hasKnife) && getWeaponSprite(backSlot.id)) {
-    const backDef = getWeaponDef(backSlot.id, engine.config.realistic);
+  // Parachute (Things.pas:1164-1215): draw gostek-gfx/para-rope and para/para2 when active
+  if (p.hasParachute) {
+    const ax = sk?.pos[10]?.x ?? p.x;
+    const ay = (sk?.pos[10]?.y ?? p.y - 22);
+    const canopyY = ay - 46;
+    const ropeImg = getGostekSprite(['para-rope']);
+    const paraImg = getGostekSprite(['para']);
+    const para2Img = getGostekSprite(['para2']);
     ctx.save();
-    ctx.translate(-facing * 5, torsoY - 1);
-    ctx.rotate(facing === 1 ? -1.15 : Math.PI + 1.15);
-    ctx.scale(0.82, 0.82);
-    drawWeaponSilhouette(ctx, backDef, -4, 0, facing);
+    ctx.globalAlpha = baseAlpha;
+    if (ropeImg) {
+      const rw = ropeImg instanceof HTMLImageElement ? ropeImg.naturalWidth : ropeImg.width;
+      const rh = ropeImg instanceof HTMLImageElement ? ropeImg.naturalHeight : ropeImg.height;
+      if (rw > 0 && rh > 0) {
+        const sc = computeSpriteScale(rw, rh, 'gostek-gfx/para-rope', false, false, ropeImg);
+        for (const tx of [-22, 0, 22]) {
+          const ang = Math.atan2(canopyY - ay, tx);
+          ctx.save();
+          ctx.translate(ax, ay);
+          ctx.rotate(ang);
+          ctx.drawImage(ropeImg, 0, -rh * sc * 0.5, Math.hypot(tx, canopyY - ay), rh * sc);
+          ctx.restore();
+        }
+      }
+    } else {
+      ctx.strokeStyle = 'rgba(220,220,210,0.65)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const tx of [-22, 0, 22]) {
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax + tx, canopyY);
+      }
+      ctx.stroke();
+    }
+    if (paraImg && para2Img) {
+      const pw = paraImg instanceof HTMLImageElement ? paraImg.naturalWidth : paraImg.width;
+      const ph = paraImg instanceof HTMLImageElement ? paraImg.naturalHeight : paraImg.height;
+      const sc = computeSpriteScale(pw, ph, 'gostek-gfx/para', false, false, paraImg);
+      const dw = pw * sc;
+      const dh = ph * sc;
+      ctx.drawImage(para2Img, ax, canopyY - dh * 0.5, dw, dh);
+      ctx.drawImage(paraImg, ax - dw, canopyY - dh * 0.5, dw, dh);
+    } else if (paraImg) {
+      drawImgScaled(ctx, paraImg, 'gostek-gfx/para', ax, canopyY);
+    } else {
+      ctx.fillStyle = p.shirtColor;
+      ctx.beginPath();
+      ctx.arc(ax, canopyY + 6, 24, Math.PI, 0);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
-  // Query authentic OpenSoldat gostek-gfx/ sprites & apply player/team tints
-  const flashWhite = p.hitFlash > 0;
-  const teamHelmColor =
-    p.team === 1
-      ? TEAM_SHIRT_ALPHA
-      : p.team === 2
-        ? TEAM_SHIRT_BRAVO
-        : p.team === 3
-          ? TEAM_SHIRT_CHARLIE
-          : p.team === 4
-            ? TEAM_SHIRT_DELTA
-            : p.shirtColor;
-  const pantsTint = flashWhite ? '#ffffff' : p.pantsColor;
-  const shirtTint = flashWhite ? '#ffffff' : p.shirtColor;
-
-  const jetSprite = getGostekSprite(['plecak', 'jetpack', 'jet']);
-  const thighSprite = tintSprite(getGostekSprite(['udo', 'thigh']), 'udo', pantsTint);
-  const calfSprite = tintSprite(getGostekSprite(['lydka', 'calf']), 'lydka', pantsTint);
-  const footSprite = getGostekSprite(['stopa', 'foot']);
-  const chestSprite = tintSprite(getGostekSprite(['klata', 'chest', 'torso']), 'klata', shirtTint);
-  const vestSprite = getGostekSprite(['kamizelka', 'vest']);
-  const headSprite = getGostekSprite(['glowa', 'head', 'gostek-head']);
-  const helmetSprite = tintSprite(getGostekSprite(['helm', 'helmet']), 'helm', teamHelmColor);
-  const hatSprite = tintSprite(getGostekSprite(['kapelusz', 'hat']), 'kapelusz', teamHelmColor);
-  const hairSprite = tintSprite(getGostekSprite(['wlosy', 'hair']), 'wlosy', p.hairColor);
-  const upperArmSprite = tintSprite(getGostekSprite(['ramie', 'upperarm']), 'ramie', shirtTint);
-  const forearmSprite = tintSprite(getGostekSprite(['przedramie', 'forearm']), 'przedramie', shirtTint);
-  const handSprite = getGostekSprite(['dlon', 'hand']);
-
-  // Helper to read bounded .POA joint offsets (OpenSoldat Gostek skeleton: 0..19)
-  const samplePoa = (idx: number): { x: number; y: number } | null => {
-    if (!poaFrame || idx >= poaFrame.length) return null;
-    const pt = poaFrame[idx];
-    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
-    if (Math.hypot(pt.x, pt.y) > 42) return null;
-    return pt;
-  };
-
-  const sk = p.skeleton && p.skeleton.pos.length > 20 ? p.skeleton.pos : null;
-  const rel = (idx: number) => ({ x: sk![idx].x - p.x, y: sk![idx].y - p.y });
-
-  const poaHip = samplePoa(0);
-  const poaChest = samplePoa(8) ?? samplePoa(6);
-  const poaHead = samplePoa(11) ?? samplePoa(9);
-  const effHipY = sk ? (rel(5).y + rel(6).y) * 0.5 : poaHip ? -12 + poaHip.y : hipY;
-  const effTorsoX = sk ? rel(10).x : poaChest ? poaChest.x * facing * 0.45 : 0;
-  const effTorsoY = sk ? rel(10).y : poaChest ? -12 + poaChest.y * 0.9 : torsoY;
-  const effShoulderY = sk ? rel(16).y : poaChest ? effTorsoY - 3 : shoulderY;
-  const effHeadX = sk ? rel(12).x : poaHead && !p.prone ? poaHead.x * facing * 0.5 : headX;
-  const effHeadY = sk ? rel(12).y : poaHead && !p.prone ? -14 + poaHead.y * 0.85 : headY;
-  const torsoTilt = sk
-    ? Math.atan2(rel(9).y - effHipY, rel(9).x - (rel(5).x + rel(6).x) * 0.5) + Math.PI * 0.5
-    : poaChest && poaHip
-      ? Math.max(-0.45, Math.min(0.45, Math.atan2((poaChest.x - poaHip.x) * facing, Math.max(4, poaHip.y - poaChest.y)) * 0.6))
-      : 0;
-
-  // Jetpack sprite behind back
-  if (jetSprite) {
-    drawImgCentered(ctx, jetSprite, effTorsoX - facing * 7, effTorsoY, 13, facing, torsoTilt);
-  }
-
-  // Joint positions (prefer live Verlet/animated Gostek skeleton -> .poa -> procedural fallback)
-  const moving = p.onGround && Math.abs(p.vx) > 0.35;
-  const phase = p.runCycle;
-
-  const legPoint = (off: number) => {
+  if (!drawnExact) {
+    ctx.globalAlpha = baseAlpha;
     if (sk) {
-      const h = rel(off === 0 ? 6 : 5);
-      const k = rel(off === 0 ? 4 : 3);
-      const f = rel(off === 0 ? 2 : 1);
-      return { hx: h.x, hy: h.y, kx: k.x, ky: k.y, fx: f.x, fy: f.y };
-    }
-    if (poaFrame && poaFrame.length >= 16) {
-      const idxBase = off === 0 ? 1 : 4;
-      const hip = samplePoa(0);
-      const knee = samplePoa(idxBase);
-      const foot = samplePoa(idxBase + 1);
-      if (hip && knee && foot) {
-        return {
-          hx: hip.x * facing,
-          hy: -12 + hip.y,
-          kx: knee.x * facing,
-          ky: -12 + knee.y,
-          fx: foot.x * facing,
-          fy: -12 + foot.y,
-        };
+      drawWireframeSkeleton(ctx, sk, p.shirtColor, p.pantsColor, p.skinColor, false);
+      const knifeGone = wDef.id === 'knife' && !p.hasKnife;
+      if (!knifeGone && sk.pos[15] && sk.pos[16]) {
+        const ang = Math.atan2(sk.pos[15].y - sk.pos[16].y, sk.pos[15].x - sk.pos[16].x);
+        ctx.save();
+        ctx.translate(sk.pos[16].x, sk.pos[16].y);
+        ctx.rotate(ang);
+        drawWeaponSilhouette(ctx, wDef, 0, 0, p.facing);
+        ctx.restore();
       }
-    }
-    if (p.prone) {
-      return { hx: -facing * 4, hy: -5, kx: -facing * 10, ky: -5, fx: -facing * 16, fy: -2 };
-    }
-    const s = moving ? Math.sin(phase + off) * 7 : !p.onGround ? (off === 0 ? 3.5 : -3) : (off === 0 ? 2 : -2);
-    const lift = moving ? Math.max(0, Math.cos(phase + off)) * 4 : 0;
-    return {
-      hx: 0,
-      hy: effHipY,
-      kx: s * 0.45 + facing * (p.crouching ? 4 : 1.8),
-      ky: effHipY + (-2 - lift - effHipY) * 0.52,
-      fx: s,
-      fy: -2 - lift,
-    };
-  };
-
-  // Legs (back then front)
-  const backLeg = legPoint(Math.PI);
-  const frontLeg = legPoint(0);
-  const legColor = flashWhite ? '#ffffff' : p.pantsColor;
-  for (const leg of [backLeg, frontLeg]) {
-    drawLimbSprite(ctx, thighSprite, leg.hx, leg.hy, leg.kx, leg.ky, legColor, 1.8);
-    drawLimbSprite(ctx, calfSprite, leg.kx, leg.ky, leg.fx, leg.fy, legColor, 1.6);
-    if (footSprite) {
-      drawImgCentered(ctx, footSprite, leg.fx + facing * 1.5, leg.fy, 8, facing);
-    }
-    if (p.jetting) {
-      ctx.fillStyle = p.jetColor;
-      ctx.fillRect(leg.fx - 1.2, leg.fy + 1.5, 2.4, 4 + Math.random() * 2);
-    }
-  }
-
-  // Torso (gostek-gfx chest sprite, else bare wireframe spine line)
-  if (chestSprite) {
-    drawImgCentered(
-      ctx,
-      chestSprite,
-      effTorsoX,
-      effTorsoY,
-      p.prone ? 18 : 16,
-      facing,
-      p.prone ? facing * Math.PI * 0.45 : torsoTilt
-    );
-  } else {
-    ctx.strokeStyle = flashWhite ? '#ffffff' : p.shirtColor;
-    ctx.lineWidth = 2.0;
-    ctx.beginPath();
-    if (sk) {
-      const hipMidX = (rel(5).x + rel(6).x) * 0.5;
-      const neck = rel(9);
-      ctx.moveTo(hipMidX, effHipY);
-      ctx.lineTo(neck.x, neck.y);
-    } else if (p.prone) {
-      ctx.moveTo(-facing * 8, -7);
-      ctx.lineTo(facing * 6, -9);
     } else {
-      ctx.moveTo(0, effHipY);
-      ctx.lineTo(effTorsoX, effShoulderY);
-    }
-    ctx.stroke();
-  }
-
-  // Vest sprite (only if uploaded)
-  if (p.vest > 0 && vestSprite && !p.prone) {
-    drawImgCentered(ctx, vestSprite, effTorsoX, effTorsoY, 15, facing, torsoTilt);
-  }
-
-  // Head (gostek-gfx sprites, else plain bare wireframe circle)
-  const rawTilt = facing === 1 ? p.aimAngle : p.aimAngle > 0 ? p.aimAngle - Math.PI : p.aimAngle + Math.PI;
-  const headTilt = Math.max(-0.42, Math.min(0.42, rawTilt * 0.38));
-  ctx.save();
-  ctx.translate(effHeadX, effHeadY);
-  ctx.rotate(headTilt);
-
-  if (headSprite) {
-    drawImgCentered(ctx, headSprite, 0, 0, 14, facing);
-  } else {
-    ctx.strokeStyle = flashWhite ? '#ffffff' : p.skinColor;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, 4.8, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  if (p.helmetOn && p.headStyle === 'helmet' && helmetSprite) {
-    drawImgCentered(ctx, helmetSprite, 0, -2, 15, facing);
-  } else if (p.helmetOn && p.headStyle === 'hat' && hatSprite) {
-    drawImgCentered(ctx, hatSprite, 0, -3.5, 16, facing);
-  } else if (hairSprite) {
-    drawImgCentered(ctx, hairSprite, 0, -1.5, 14, facing);
-  }
-  ctx.restore();
-
-  // Aiming arm & active weapon
-  const knifeGone = wDef.id === 'knife' && !p.hasKnife;
-  ctx.save();
-  ctx.translate(effTorsoX, effShoulderY);
-  ctx.rotate(p.aimAngle);
-
-  const wLen = FALLBACK_BARREL_LENGTH[wDef.id] ?? 18;
-
-  if (!knifeGone) {
-    if (wDef.id === 'eagle') {
-      drawWeaponSilhouette(ctx, wDef, 2, -2.5 * facing, facing);
-      drawWeaponSilhouette(ctx, wDef, 4, 2.5 * facing, facing);
-    } else {
-      drawWeaponSilhouette(ctx, wDef, 3, 0, facing);
+      ctx.translate(p.x, p.y);
+      ctx.strokeStyle = p.shirtColor;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -10);
+      ctx.lineTo(0, -22);
+      ctx.stroke();
+      ctx.strokeStyle = p.skinColor;
+      ctx.beginPath();
+      ctx.arc(0, -27, 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.translate(0, -18);
+      ctx.rotate(p.aimAngle);
+      drawWeaponSilhouette(ctx, wDef, 0, 0, p.facing);
     }
   }
-
-  const armColor = flashWhite ? '#ffffff' : p.shirtColor;
-  drawLimbSprite(ctx, upperArmSprite, 0, 0, 4, 2.5 * facing, armColor, 1.5);
-  drawLimbSprite(ctx, forearmSprite, 4, 2.5 * facing, 9, 1 * facing, armColor, 1.4);
-  if (handSprite) {
-    drawImgCentered(ctx, handSprite, 9, 1 * facing, 6, 1);
-  }
-
-  if (p.muzzleFlash > 0 && wDef.bulletStyle !== 'knife' && wDef.bulletStyle !== 'punch' && !knifeGone) {
-    ctx.fillStyle = '#ffe594';
-    ctx.fillRect(wLen + 3, -2, 8, 4);
-  }
-
-  ctx.restore();
 
   // Teammate name above head in team modes (OpenSoldat never draws floating names on enemies)
   if (!isMe && me && me.team !== 0 && p.team === me.team && engine.config.showNames && p.bonus !== 'predator') {
     const tc = TEAM_COLORS[p.team];
+    const labelX = sk?.pos[12] ? sk.pos[12].x : p.x;
+    const labelY = sk?.pos[12] ? sk.pos[12].y - 16 : p.y - 42;
+    ctx.globalAlpha = baseAlpha;
     ctx.font = 'bold 10px monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    ctx.fillText(p.name, 1, headY - 14);
+    ctx.fillText(p.name, labelX + 1, labelY + 1);
     ctx.fillStyle = tc.light;
-    ctx.fillText(p.name, 0, headY - 15);
+    ctx.fillText(p.name, labelX, labelY);
   }
 
+  ctx.restore();
+}
+
+function drawWeaponSpriteImage(
+  ctx: CanvasRenderingContext2D,
+  sprite: HTMLImageElement | HTMLCanvasElement,
+  stemPath: string,
+  ox: number,
+  oy: number,
+  facing: number,
+  flipY: boolean
+): void {
+  const sw = sprite instanceof HTMLImageElement ? sprite.naturalWidth : sprite.width;
+  const sh = sprite instanceof HTMLImageElement ? sprite.naturalHeight : sprite.height;
+  if (sw <= 0 || sh <= 0) return;
+  const scale = computeSpriteScale(sw, sh, stemPath, false, isRestrictedWeaponStem(stemPath, sprite), sprite);
+  const drawW = sw * scale;
+  const drawH = sh * scale;
+  ctx.save();
+  ctx.translate(ox, oy);
+  if (flipY && facing === -1) ctx.scale(1, -1);
+  ctx.drawImage(sprite, -drawW * 0.25, -drawH * 0.5, drawW, drawH);
   ctx.restore();
 }
 
@@ -1142,27 +1713,42 @@ function drawWeaponSilhouette(
   wDef: WeaponDef,
   ox: number,
   oy: number,
-  facing: number
+  facing: number,
+  drawClip = false,
+  isGroundDrop = false
 ): void {
   ctx.save();
   ctx.translate(ox, oy);
-  ctx.scale(1, facing);
 
   const wLen = FALLBACK_BARREL_LENGTH[wDef.id] ?? 18;
-  const customSprite = getWeaponSprite(wDef.id);
+  const f: 1 | -1 = facing === -1 ? -1 : 1;
+  const groundKeyMap: Partial<Record<WeaponId, string>> = {
+    colt: 'n-colt1911',
+    eagle: 'n-deserteagle',
+    bow: 'n-bow',
+  };
+  const nBase = isGroundDrop ? groundKeyMap[wDef.id] : undefined;
+  const groundSprite = nBase
+    ? getWeaponSpriteByName(f === -1 ? [`${nBase}-2`, nBase] : [nBase])
+    : null;
+  const customSprite = groundSprite ?? getWeaponSpriteForFacing(wDef.id, f);
   if (customSprite) {
-    const sw = customSprite instanceof HTMLImageElement ? customSprite.naturalWidth : customSprite.width;
-    const sh = customSprite instanceof HTMLImageElement ? customSprite.naturalHeight : customSprite.height;
-    if (sw > 0 && sh > 0) {
-      const targetLen = Math.max(14, wLen * 1.15);
-      const scale = targetLen / sw;
-      const drawH = sh * scale;
-      ctx.drawImage(customSprite, -4, -drawH * 0.5, targetLen, drawH);
-      ctx.restore();
-      return;
+    const isUnflipped = groundSprite
+      ? f === -1 && groundSprite === getWeaponSpriteByName([nBase!])
+      : f === -1 && customSprite === getWeaponSprite(wDef.id);
+    const stemPath = groundSprite && nBase ? `weapons-gfx/${nBase}` : `weapons-gfx/${wDef.id}`;
+    drawWeaponSpriteImage(ctx, customSprite, stemPath, 0, 0, f, isUnflipped);
+    if (drawClip && wDef.clipReload) {
+      const clipSprite = getWeaponClipSprite(wDef.id, f);
+      if (clipSprite) {
+        drawWeaponSpriteImage(ctx, clipSprite, getWeaponClipStem(wDef.id), 0, 0, f, isUnflipped);
+      }
     }
+    ctx.restore();
+    return;
   }
 
+  ctx.scale(1, facing);
   // Minimal geometric barrel line when weapons-gfx sprite has not been uploaded
   ctx.fillStyle = '#252b2f';
   ctx.fillRect(-3, -2, wLen + 2, 4);
@@ -1174,15 +1760,55 @@ function drawWeaponSilhouette(
 }
 
 function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][number], ticks: number): void {
-  if (b.style === 'fragnade' || b.style === 'clusternade' || b.style === 'cluster') {
+  const degToRad = Math.PI / 180;
+  const velLen = Math.hypot(b.vx, b.vy);
+  const ang = Math.atan2(b.vy, b.vx);
+
+  if (b.style === 'fragnade') {
+    if (b.timeout < GRENADE_TIMEOUT - 3 && b.trail.length >= 2) {
+      const ox = b.vy > 0 ? -1 : 1;
+      const oy = b.vx > 0 ? 1 : -1;
+      ctx.save();
+      ctx.globalAlpha = Math.round(BULLETALPHA * 0.75) / 255;
+      ctx.strokeStyle = '#64ff64';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(b.trail[0].x + ox, b.trail[0].y - 3 + oy);
+      ctx.lineTo(b.x + ox, b.y - 3 + oy);
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.save();
-    ctx.translate(b.x, b.y);
-    ctx.rotate(ticks * 0.25);
-    const nadeSprite = getWeaponSprite(b.style === 'fragnade' ? 'fragnade' : 'clusternade');
+    ctx.translate(b.x - 1, b.y - 4);
+    const nadeSprite = getWeaponSprite('fragnade');
     if (nadeSprite) {
-      drawImgCentered(ctx, nadeSprite, 0, 0, b.style === 'cluster' ? 8 : 11);
+      drawImgScaled(ctx, nadeSprite, 'weapons-gfx/frag-grenade', 0, 0);
     } else {
-      ctx.fillStyle = b.style === 'clusternade' ? '#d4a334' : b.style === 'cluster' ? '#e85d22' : '#4a5c3f';
+      ctx.fillStyle = '#4a5c3f';
+      ctx.strokeStyle = '#141a12';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (b.style === 'clusternade' || b.style === 'cluster') {
+    ctx.save();
+    if (b.style === 'clusternade') {
+      ctx.translate(b.x, b.y - 3);
+      ctx.rotate(b.timeout * 5 * degToRad * (b.vx < 0 ? -1 : 1));
+    } else {
+      ctx.translate(b.x, b.y - 2);
+    }
+    const nadeSprite = getWeaponSprite(b.style === 'cluster' ? 'cluster' : 'clusternade');
+    if (nadeSprite) {
+      drawImgScaled(ctx, nadeSprite, b.style === 'cluster' ? 'weapons-gfx/cluster' : 'weapons-gfx/cluster-grenade', 0, 0);
+    } else {
+      ctx.fillStyle = b.style === 'clusternade' ? '#d4a334' : '#e85d22';
       ctx.strokeStyle = '#141a12';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -1190,59 +1816,117 @@ function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][nu
       ctx.fill();
       ctx.stroke();
     }
-    // Flashing fuse tip when close to detonation
-    if (b.timeout < 45 && Math.floor(ticks / 4) % 2 === 0) {
-      ctx.fillStyle = '#ff4422';
+    ctx.restore();
+    return;
+  }
+
+  if (b.style === 'm79') {
+    if (b.timeout >= BULLET_TIMEOUT - 2) return;
+    if (b.timeout < BULLET_TIMEOUT - 4 && b.trail.length >= 2) {
+      const ox = b.vy > 0 ? -1 : 1;
+      const oy = b.vx > 0 ? 1 : -1;
+      ctx.save();
+      ctx.globalAlpha = BULLETALPHA / 255;
+      ctx.strokeStyle = '#ffff55';
+      ctx.lineWidth = 2.0;
       ctx.beginPath();
-      ctx.arc(0, -4, 2.5, 0, Math.PI * 2);
+      ctx.moveTo(b.trail[0].x + ox, b.trail[0].y + oy);
+      ctx.lineTo(b.x + ox, b.y + oy);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(b.x, b.y + 1);
+    ctx.rotate(b.timeout * 6 * degToRad);
+    ctx.globalAlpha = 252 / 255;
+    const projSprite = getWeaponSpriteByName(['m79-bullet']);
+    if (projSprite) {
+      drawImgScaled(ctx, projSprite, 'weapons-gfx/m79-bullet', 0, 0);
+    } else {
+      ctx.fillStyle = '#f0c854';
+      ctx.beginPath();
+      ctx.ellipse(-4, 0, 5, 2.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2a2e30';
+      ctx.fillRect(-3, -2.5, 9, 5);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (b.style === 'law') {
+    if (b.timeout >= BULLET_TIMEOUT - 2) return;
+    if (b.timeout < BULLET_TIMEOUT - 7 && b.trail.length >= 2) {
+      ctx.save();
+      ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(b.trail[0].x, b.trail[0].y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(b.x + b.vx, b.y + b.vy);
+    ctx.rotate(ang);
+    const projSprite = getWeaponSpriteByName(['missile']);
+    if (projSprite) {
+      drawImgScaled(ctx, projSprite, 'weapons-gfx/missile', 0, 0);
+    } else {
+      ctx.fillStyle = '#ff9d2e';
+      ctx.beginPath();
+      ctx.ellipse(-4, 0, 5, 2.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2a2e30';
+      ctx.fillRect(-3, -2.5, 9, 5);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (b.style === 'thrownknife') {
+    const roto = b.timeout / Math.PI;
+    ctx.save();
+    ctx.translate(b.x + b.vx, b.y + b.vy);
+    ctx.rotate(b.stuck ? ang : b.vx >= 0 ? roto : -roto);
+    const knifeSprite = getWeaponSpriteByName(b.vx >= 0 ? ['knife'] : ['knife2', 'knife']);
+    if (knifeSprite) {
+      drawImgScaled(ctx, knifeSprite, b.vx >= 0 ? 'weapons-gfx/knife' : 'weapons-gfx/knife2', 0, 0, 1, 1, 0, 1, true);
+    } else {
+      ctx.fillStyle = '#2b241d';
+      ctx.fillRect(-7, -1.6, 5, 3.2);
+      ctx.fillStyle = b.stuck ? '#b7c7d1' : '#f0f7fa';
+      ctx.beginPath();
+      ctx.moveTo(-2, -2);
+      ctx.lineTo(9, 0);
+      ctx.lineTo(-2, 2);
+      ctx.closePath();
       ctx.fill();
     }
     ctx.restore();
     return;
   }
 
-  if (b.style === 'm79' || b.style === 'law') {
-    const ang = Math.atan2(b.vy, b.vx);
+  if (b.style === 'arrow' || b.style === 'flamearrow') {
+    if (b.timeout >= BULLET_TIMEOUT - 2) return;
+    if (b.style === 'arrow' && b.timeout > ARROW_RESIST && b.trail.length >= 2) {
+      ctx.save();
+      ctx.globalAlpha = Math.trunc(BULLETALPHA / 7) / 255;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(b.trail[0].x, b.trail[0].y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.save();
-    ctx.translate(b.x, b.y);
+    ctx.translate(b.x + b.vx, b.y + b.vy);
     ctx.rotate(ang);
-    ctx.fillStyle = b.style === 'law' ? '#ff9d2e' : '#f0c854';
-    ctx.beginPath();
-    ctx.ellipse(-4, 0, 5, 2.6, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#2a2e30';
-    ctx.fillRect(-3, -2.5, 9, 5);
-    ctx.restore();
-    return;
-  }
-
-  if (b.style === 'arrow' || b.style === 'flamearrow' || b.style === 'thrownknife') {
-    const ang = Math.atan2(b.vy, b.vx);
-    ctx.save();
-    ctx.translate(b.x, b.y);
-    ctx.rotate(b.style === 'thrownknife' && !b.stuck ? ticks * 0.45 : ang);
-    if (b.style === 'thrownknife') {
-      const knifeSprite = getWeaponSprite('knife');
-      if (knifeSprite) {
-        drawImgCentered(ctx, knifeSprite, 0, 0, 15);
-      } else {
-        ctx.fillStyle = '#2b241d';
-        ctx.fillRect(-7, -1.6, 5, 3.2);
-        ctx.fillStyle = b.stuck ? '#b7c7d1' : '#f0f7fa';
-        ctx.beginPath();
-        ctx.moveTo(-2, -2);
-        ctx.lineTo(9, 0);
-        ctx.lineTo(-2, 2);
-        ctx.closePath();
-        ctx.fill();
-      }
-      if (b.stuck) {
-        ctx.strokeStyle = 'rgba(255, 232, 160, 0.5)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(0, 0, 7 + Math.sin(ticks * 0.14) * 2, 0, Math.PI * 2);
-        ctx.stroke();
-      }
+    const arrowSprite = getWeaponSpriteByName(['arrow']);
+    if (arrowSprite) {
+      drawImgScaled(ctx, arrowSprite, 'weapons-gfx/arrow', 0, 0);
     } else {
       ctx.strokeStyle = b.style === 'flamearrow' ? '#ff9624' : '#e6eef2';
       ctx.lineWidth = 2;
@@ -1256,25 +1940,133 @@ function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][nu
   }
 
   if (b.style === 'flame') {
-    ctx.fillStyle = Math.random() > 0.4 ? 'rgba(255, 130, 28, 0.85)' : 'rgba(255, 232, 95, 0.9)';
-    ctx.beginPath();
-    ctx.arc(b.x, b.y, 7 + Math.random() * 5, 0, Math.PI * 2);
-    ctx.fill();
+    // Exact Bullets.pas:959-962: sparks-gfx/flames/explode{16 - trunc(timeout / 2)}
+    const frame = Math.max(1, Math.min(16, 16 - Math.trunc(b.timeout / 2)));
+    const flameSprite = getSparkSprite(`flames/explode${frame}`);
+    if (flameSprite) {
+      drawImgScaled(ctx, flameSprite, `sparks-gfx/flames/explode${frame}`, b.x, b.y);
+    } else {
+      ctx.fillStyle = frame > 8 ? 'rgba(255, 130, 28, 0.85)' : 'rgba(255, 232, 95, 0.9)';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, Math.max(4, 12 - b.timeout * 0.2), 0, Math.PI * 2);
+      ctx.fill();
+    }
     return;
   }
 
-  // Crisp glowing tracer line
-  if (b.trail.length >= 2) {
-    const first = b.trail[0];
-    const grad = ctx.createLinearGradient(first.x, first.y, b.x, b.y);
-    grad.addColorStop(0, 'rgba(255, 224, 130, 0)');
-    grad.addColorStop(1, b.weaponId === 'barrett' ? '#ffffff' : '#ffe38c');
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = b.weaponId === 'barrett' ? 2.6 : 1.7;
+  if (b.style === 'shotgun') {
+    if (b.timeout >= BULLET_TIMEOUT - 2) return;
+    // Exact Bullets.pas:927-945: weapons-gfx/spas12-bullet sprite + white trail
+    const spasSprite = getWeaponSpriteByName(['spas12-bullet']);
+    if (spasSprite) {
+      ctx.save();
+      ctx.globalAlpha = 150 / 255;
+      drawImgScaled(ctx, spasSprite, 'weapons-gfx/spas12-bullet', b.x + b.vx, b.y + b.vy, 1, 1, ang);
+      ctx.restore();
+    }
+    if (b.timeout < BULLET_TIMEOUT - 3 && b.trail.length >= 2) {
+      ctx.save();
+      ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(b.trail[0].x, b.trail[0].y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+    return;
+  }
+
+  if (b.style === 'm2') {
+    if (b.timeout >= M2BULLET_TIMEOUT - 2) return;
+    const bulletSprite = getWeaponSpriteByName(['bullet']);
+    const scaleX = velLen / BULLETTRAIL;
+    ctx.save();
+    ctx.globalAlpha = Math.min(255, BULLETALPHA * 2) / 255;
+    if (bulletSprite) {
+      const tinted = tintSprite(bulletSprite, 'bullet_m2', '#ffbf77') ?? bulletSprite;
+      ctx.translate(b.x + b.vx, b.y + b.vy);
+      ctx.rotate(ang);
+      const iw = tinted instanceof HTMLImageElement ? tinted.naturalWidth : tinted.width;
+      const ih = tinted instanceof HTMLImageElement ? tinted.naturalHeight : tinted.height;
+      if (iw > 0 && ih > 0) {
+        const sc = computeSpriteScale(iw, ih, 'weapons-gfx/bullet', false, false, bulletSprite);
+        ctx.drawImage(tinted, -iw * sc * scaleX * 0.5, -ih * sc * 0.6, iw * sc * scaleX, ih * sc * 1.2);
+      }
+    } else {
+      ctx.strokeStyle = '#ffbf77';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(b.x - b.vx, b.y - b.vy);
+      ctx.lineTo(b.x + b.vx, b.y + b.vy);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (b.timeout < M2BULLET_TIMEOUT - 13 && b.trail.length >= 2) {
+      ctx.save();
+      ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(b.trail[0].x, b.trail[0].y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+
+      const smudge = getWeaponSpriteByName(['smudge']);
+      if (smudge) {
+        ctx.save();
+        ctx.globalAlpha = Math.trunc(BULLETALPHA / 6) / 255;
+        ctx.translate(b.x, b.y);
+        ctx.rotate(ang);
+        const sVar = 1 + 0.35 * Math.sin(ticks * 0.25);
+        const iw = smudge instanceof HTMLImageElement ? smudge.naturalWidth : smudge.width;
+        const ih = smudge instanceof HTMLImageElement ? smudge.naturalHeight : smudge.height;
+        if (iw > 0 && ih > 0) {
+          const sc = computeSpriteScale(iw, ih, 'weapons-gfx/smudge', false, false, smudge);
+          const sx = Math.abs(velLen / (sVar + 2.5));
+          ctx.drawImage(smudge, -iw * sc * sx * 0.5, -ih * sc * sVar * 0.5, iw * sc * sx, ih * sc * sVar);
+        }
+        ctx.restore();
+      }
+    }
+    return;
+  }
+
+  // Exact Bullets.pas:814-889 BULLET_STYLE_PLAIN (draw weapon *-bullet sprite when loaded)
+  if (b.timeout >= BULLET_TIMEOUT - 2) return;
+  const scaleX = velLen / BULLETTRAIL;
+  const rawAlpha = ((b.hitMultiply * scaleX * scaleX) / 4.63) * 255;
+  const alphaByte = Math.max(50, Math.min(230, Math.round(rawAlpha)));
+  const plainSprite = getWeaponBulletSprite(b.weaponId);
+  if (plainSprite) {
+    ctx.save();
+    ctx.globalAlpha = alphaByte / 255;
+    drawImgScaled(ctx, plainSprite, `weapons-gfx/${b.weaponId}-bullet`, b.x + b.vx, b.y + b.vy, scaleX, 1, ang);
+    ctx.restore();
+  } else if (b.trail.length >= 2) {
+    ctx.save();
+    ctx.globalAlpha = alphaByte / 255;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = b.weaponId === 'barrett' ? 2.4 : 1.6;
     ctx.beginPath();
-    ctx.moveTo(first.x, first.y);
+    ctx.moveTo(b.x - b.vx, b.y - b.vy);
+    ctx.lineTo(b.x + b.vx, b.y + b.vy);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (b.trail.length >= 2 && b.timeout < BULLET_TIMEOUT - 7) {
+    ctx.save();
+    ctx.globalAlpha = Math.trunc(BULLETALPHA / 2) / 255;
+    ctx.strokeStyle = (b.hitBodyId ?? 0) > 0 ? '#ffdddd' : '#ffffff';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(b.trail[0].x, b.trail[0].y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
+    ctx.restore();
   }
 }
 
@@ -1288,7 +2080,7 @@ function drawOffscreenIndicators(
   const { camera } = engine;
   const pad = 28;
 
-  const targets: { x: number; y: number; color: string; label?: string }[] = [];
+  const targets: { x: number; y: number; color: string }[] = [];
   if (
     engine.config.mode === 'ctf' ||
     engine.config.mode === 'inf' ||
@@ -1296,7 +2088,7 @@ function drawOffscreenIndicators(
     engine.config.mode === 'htf'
   ) {
     for (const flag of engine.flags) {
-      targets.push({ x: flag.x, y: flag.y - 24, color: '#dcdc33', label: 'F' });
+      targets.push({ x: flag.x, y: flag.y - 24, color: '#dcdc33' });
     }
   } else if (engine.config.mode === 'rambo') {
     for (const pk of engine.pickups) {
@@ -1325,14 +2117,26 @@ function drawOffscreenIndicators(
     ctx.save();
     ctx.translate(ix, iy);
     ctx.rotate(ang);
-    ctx.fillStyle = t.color;
-    ctx.globalAlpha = 0.78;
-    ctx.beginPath();
-    ctx.moveTo(8, 0);
-    ctx.lineTo(-5, -5);
-    ctx.lineTo(-5, 5);
-    ctx.closePath();
-    ctx.fill();
+    const arrowUi = getInterfaceSprite(['arrow']);
+    if (arrowUi) {
+      const tinted = tintSprite(arrowUi, `arrow_${t.color}`, t.color) ?? arrowUi;
+      const aw = arrowUi instanceof HTMLImageElement ? arrowUi.naturalWidth : arrowUi.width;
+      const ah = arrowUi instanceof HTMLImageElement ? arrowUi.naturalHeight : arrowUi.height;
+      if (aw > 0 && ah > 0) {
+        const uiScale = height / DEFAULT_HEIGHT;
+        const sc = computeSpriteScale(aw, ah, 'interface-gfx/arrow', false, false, arrowUi) * uiScale;
+        ctx.drawImage(tinted, -aw * sc * 0.5, -ah * sc * 0.5, aw * sc, ah * sc);
+      }
+    } else {
+      ctx.fillStyle = t.color;
+      ctx.globalAlpha = 0.78;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-5, -5);
+      ctx.lineTo(-5, 5);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.restore();
   }
 }
@@ -1379,36 +2183,44 @@ function drawMinimap(
     ctx.fill();
   }
 
-  // Flags on minimap (InterfaceGraphics.pas:2511-2524)
+  // Flags on minimap (InterfaceGraphics.pas:2505-2525): only show home flag in CTF/INF and uncarried flag in HTF
+  const mMode = engine.config.mode;
   for (const f of engine.flags) {
+    if (f.carrierId !== null) continue;
+    if ((mMode === 'ctf' || mMode === 'inf') && !f.atHome) continue;
     ctx.fillStyle = f.team === 1 ? '#ff0000' : f.team === 2 ? '#1313ff' : '#ffff00';
     ctx.fillRect(f.x * sx - 2.5, f.y * sy - 2.5, 5, 5);
   }
 
-  // Rambo bow on minimap (InterfaceGraphics.pas:2526)
-  for (const pk of engine.pickups) {
-    if (pk.active && pk.kind === 'bow') {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(pk.x * sx - 2, pk.y * sy - 2, 4, 4);
+  // Rambo bow on minimap (InterfaceGraphics.pas:2527-2532)
+  if (mMode === 'rambo') {
+    for (const pk of engine.pickups) {
+      if (pk.active && pk.kind === 'bow') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(pk.x * sx - 2, pk.y * sy - 2, 4, 4);
+      }
     }
   }
 
-  // Players on minimap: InterfaceGraphics.pas:2530-2555 renders only self & teammates (never enemies)
+  // Players on minimap: InterfaceGraphics.pas:2536-2565 renders only self & teammates (never enemies)
   const me = engine.getMyPlayer();
   for (const p of engine.players) {
     if (!p.alive) continue;
     const isSelf = p.id === engine.myPlayerId;
     const isTeammate = me && me.team !== 0 && p.team === me.team;
     if (!isSelf && !isTeammate) continue;
-    ctx.fillStyle = isSelf
-      ? '#ffffff'
-      : p.carryingFlag !== 0 || p.carryingYellowFlag
+    ctx.fillStyle =
+      p.carryingFlag !== 0 || p.carryingYellowFlag
         ? '#ffff00'
-        : p.team === 1
-          ? '#ff0000'
-          : p.team === 2
-            ? '#1313ff'
-            : TEAM_COLORS[p.team].light;
+        : isSelf
+          ? '#ffffff'
+          : p.team === 1
+            ? '#ff0000'
+            : p.team === 2
+              ? '#1313ff'
+              : p.team === 3
+                ? '#ffff00'
+                : '#00ff00';
     ctx.beginPath();
     ctx.arc(p.x * sx, p.y * sy, isSelf ? 3.2 : 2.1, 0, Math.PI * 2);
     ctx.fill();
@@ -1417,30 +2229,83 @@ function drawMinimap(
   ctx.restore();
 }
 
+function drawSniperLine(
+  ctx: CanvasRenderingContext2D,
+  me: Player,
+  camera: { x: number; y: number; zoom: number },
+  width: number,
+  height: number,
+  mouseX: number,
+  mouseY: number
+): void {
+  const handPos = me.skeleton?.pos[15] ?? { x: me.x, y: me.y - 18 };
+  const sx = (handPos.x - camera.x) * camera.zoom + width / 2;
+  const sy = (handPos.y - camera.y) * camera.zoom + height / 2;
+  const len = Math.hypot(mouseX - sx, mouseY - sy);
+  if (len <= 0 || len >= 1200) return;
+
+  const ang = Math.atan2(mouseY - sy, mouseX - sx);
+  const sightSprite = getInterfaceSprite(['sight']);
+  const alpha = Math.min(1, ((len / 240) * 32) / 255);
+  ctx.save();
+  ctx.translate(sx - 1, sy - 1);
+  ctx.rotate(ang);
+  ctx.globalAlpha = alpha;
+  if (sightSprite) {
+    const iw = sightSprite instanceof HTMLImageElement ? sightSprite.naturalWidth : sightSprite.width;
+    const ih = sightSprite instanceof HTMLImageElement ? sightSprite.naturalHeight : sightSprite.height;
+    const uiScale = height / DEFAULT_HEIGHT;
+    const sc = computeSpriteScale(iw, ih, 'interface-gfx/sight', false, false, sightSprite);
+    const drawH = Math.max(1, ih * sc * uiScale * (len / DEFAULT_HEIGHT));
+    ctx.drawImage(sightSprite, 0, -drawH * 0.5, len, drawH);
+  } else {
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(len, 0);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawCrosshair(
   ctx: CanvasRenderingContext2D,
   me: Player,
   mouseX: number,
   mouseY: number,
+  height: number,
   realistic: boolean,
   cursorText: string,
-  cursorFriendly: boolean
+  cursorFriendly: boolean,
+  sniperLine = false
 ): void {
-  // Exact InterfaceGraphics.pas:2300-2332, 3026-3034 crosshair scaling, color & CursorText
+  // Exact InterfaceGraphics.pas:2289-2332, 3026-3034 crosshair scaling, color & CursorText
   const activeSlot = me.activeSlot === 'primary' ? me.primary : me.secondary;
   const effId = activeSlot.id === 'knife' && !me.hasKnife ? 'noweapon' : activeSlot.id;
   const moveAccBase = getWeaponDef(effId, realistic).movementAcc;
   const moveAcc = getPlayerMoveAcc(me, moveAccBase);
   const inaccuracy = me.binkAccum + moveAcc * 100;
-  const cursorScale = inaccuracy > 0 ? 1 + Math.pow(inaccuracy, 0.6) / 20 : 1;
+  const baseScale = sniperLine ? 0.5 : 1;
+  const cursorScale = (inaccuracy > 0 ? 1 + Math.pow(inaccuracy, 0.6) / 20 : 1) * baseScale;
+  const uiScale = height / DEFAULT_HEIGHT;
   const color = cursorText ? (cursorFriendly ? '#33ff33' : '#ff3333') : '#ffffff';
 
   ctx.save();
   ctx.translate(mouseX, mouseY);
+  if (sniperLine && !cursorText) {
+    ctx.globalAlpha = 0.5;
+  }
 
-  const cursorSprite = getInterfaceSprite(['cursor', 'crosshair', 'sight']);
+  const cursorSprite = getInterfaceSprite(['cursor']);
   if (cursorSprite) {
-    drawImgCentered(ctx, cursorSprite, 0, 0, 20 * cursorScale);
+    const tinted = tintSprite(cursorSprite, `cursor_${color}`, color) ?? cursorSprite;
+    const cw = cursorSprite instanceof HTMLImageElement ? cursorSprite.naturalWidth : cursorSprite.width;
+    const ch = cursorSprite instanceof HTMLImageElement ? cursorSprite.naturalHeight : cursorSprite.height;
+    if (cw > 0 && ch > 0) {
+      const sc = computeSpriteScale(cw, ch, 'interface-gfx/cursor', false, false, cursorSprite) * cursorScale * uiScale;
+      ctx.drawImage(tinted, -cw * sc * 0.5, -ch * sc * 0.5, cw * sc, ch * sc);
+    }
   } else {
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.2;
@@ -1448,6 +2313,7 @@ function drawCrosshair(
   }
 
   if (cursorText) {
+    ctx.globalAlpha = 1;
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.47)';

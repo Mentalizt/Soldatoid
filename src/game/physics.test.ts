@@ -388,8 +388,12 @@ test('Verlet Flag, DroppedWeapon, and Ragdoll severing + CheckThingCollision bul
   const dw = eng.droppedWeapons[0];
   assert.ok(dw.skeleton && dw.skeleton.count === 2);
   const startY = dw.y;
-  for (let i = 0; i < 40; i++) eng.step(dropInput);
-  assert.ok(dw.y >= startY, `Dropped weapon should fall toward floor under Verlet gravity (startY=${startY}, y=${dw.y})`);
+  let maxY = startY;
+  for (let i = 0; i < 40; i++) {
+    eng.step(dropInput);
+    if (dw.y > maxY) maxY = dw.y;
+  }
+  assert.ok(maxY > startY + 2, `Dropped weapon should fall toward floor under Verlet gravity (startY=${startY}, maxY=${maxY}, endY=${dw.y})`);
 
   // Brutal death ragdoll severs [2, 4, 20, 21, 23] constraints & steps Verlet skeleton
   me.alive = true;
