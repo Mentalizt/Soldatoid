@@ -580,6 +580,7 @@ export interface KillFeedEntry {
   victimName: string;
   victimTeam: TeamId;
   weaponName: string;
+  weaponId?: WeaponId;
   headshot: boolean;
   isPlayerInvolved: boolean;
   timestamp: number;
@@ -670,6 +671,7 @@ export interface HudSnapshot {
     maxAmmo: number;
     reloading: boolean;
     reloadProgress: number;
+    fireCooldownRatio?: number;
     primaryId: WeaponId;
     secondaryId: WeaponId;
     bonus: BonusKind;

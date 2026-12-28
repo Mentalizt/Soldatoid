@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { getInterfaceGunSprite } from '../game/assetPack';
+import { getInterfaceGunSprite, getInterfaceSprite, onAssetPackChange } from '../game/assetPack';
 import type { WeaponId } from '../game/types';
 import { getWeaponDef, PRIMARY_WEAPON_IDS, SECONDARY_WEAPON_IDS } from '../game/weapons';
 import { SpriteIcon } from './SpriteIcon';
@@ -12,6 +12,16 @@ interface WeaponMenuProps {
   onClose: () => void;
 }
 
+function getSpriteDataUrl(sprite: HTMLImageElement | HTMLCanvasElement | null): string | null {
+  if (!sprite) return null;
+  if (sprite instanceof HTMLImageElement) return sprite.src || null;
+  try {
+    return sprite.toDataURL();
+  } catch {
+    return null;
+  }
+}
+
 export const WeaponMenu: React.FC<WeaponMenuProps> = ({
   primaryId,
   secondaryId,
@@ -21,6 +31,11 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
 }) => {
   const [selectedPrimary, setSelectedPrimary] = useState<WeaponId>(primaryId);
   const [selectedSecondary, setSelectedSecondary] = useState<WeaponId>(secondaryId);
+  const [, setAssetRev] = useState(0);
+
+  useEffect(() => {
+    return onAssetPackChange(() => setAssetRev((r) => r + 1));
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -43,115 +58,120 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [selectedPrimary, selectedSecondary, onConfirm]);
 
+  const textShadowStyle: React.CSSProperties = {
+    textShadow: '1px 1px 0 rgba(0,0,0,0.95)',
+  };
+
+  const backSpriteUrl = getSpriteDataUrl(getInterfaceSprite(['back']));
+  const panelStyle: React.CSSProperties | undefined = backSpriteUrl
+    ? {
+        backgroundImage: `url("${backSpriteUrl}")`,
+        backgroundSize: '100% 100%',
+      }
+    : undefined;
+
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-1.5 sm:p-4 bg-black/55 backdrop-blur-[2px]">
-      <div className="soldat-panel w-full max-w-[680px] max-h-[96dvh] flex flex-col rounded-md overflow-hidden">
-        <div className="px-3 py-2 sm:px-5 sm:py-3 border-b border-white/10 flex items-center justify-between bg-black/35 shrink-0">
+    <div className="fixed inset-0 z-40 flex items-center justify-center sm:items-start sm:justify-start sm:pl-[5.5%] sm:pt-[14%] p-2 bg-black/40 sm:bg-transparent pointer-events-auto">
+      {/* OpenSoldat LimboMenu (GameMenus.pas:160-170, InterfaceGraphics.pas:652-711) */}
+      <div
+        className="w-full max-w-[300px] sm:w-[270px] max-h-[92dvh] flex flex-col bg-black/68 border border-white/20 font-mono-hud px-3 py-2.5 overflow-y-auto"
+        style={panelStyle}
+      >
+        <div className="flex items-center justify-between mb-1.5 pb-1 border-b border-white/15">
+          <span className="text-[11px] font-bold text-[#eaeaea]" style={textShadowStyle}>
+            Primary Weapon:
+          </span>
           <div className="flex items-center gap-2">
-            <h2 className="text-sm sm:text-base font-bold tracking-[0.1em] uppercase text-[#f0ede0]">
-              Weapons
-            </h2>
-            <span className="text-[9px] sm:text-[10px] font-mono-hud px-1 py-0.5 rounded bg-white/10 text-[#b7c4b4]">
-              {realistic ? 'REAL' : 'NORM'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs font-mono-hud text-[#9aa898] hover:text-white cursor-pointer"
-          >
-            [X]
-          </button>
-        </div>
-
-        <div className="p-2 sm:p-4 grid grid-cols-2 gap-2 sm:gap-4 overflow-y-auto">
-          {/* Primary Column */}
-          <div>
-            <div className="text-[9px] sm:text-[10px] font-mono-hud uppercase tracking-widest text-[#e07d2a] mb-1 sm:mb-2">
-              Primary (1–0)
-            </div>
-            <div className="space-y-0.5 sm:space-y-1 max-h-[240px] sm:max-h-[300px] overflow-y-auto pr-0.5">
-              {PRIMARY_WEAPON_IDS.map((id, idx) => {
-                const w = getWeaponDef(id, realistic);
-                const selected = selectedPrimary === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setSelectedPrimary(id)}
-                    onDoubleClick={() => onConfirm(id, selectedSecondary)}
-                    className={`w-full px-3 py-1.5 rounded flex items-center justify-between text-left border text-xs cursor-pointer transition-colors ${
-                      selected
-                        ? 'bg-[#b85d19]/35 border-[#e07d2a] text-white'
-                        : 'bg-black/35 border-white/10 text-[#cbd4c8] hover:border-white/28'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span className="font-mono-hud text-[10px] text-[#8d9c8c] w-4 shrink-0">
-                        {(idx + 1) % 10}
-                      </span>
-                      <SpriteIcon sprite={getInterfaceGunSprite(id)} width={28} height={14} className="shrink-0" />
-                      <span className="font-bold truncate">{w.name}</span>
-                    </span>
-                    <span className="font-mono-hud text-[10px] text-[#9aa898] shrink-0">
-                      {w.ammo} rd
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Secondary Column + Preview */}
-          <div className="flex flex-col justify-between gap-3">
-            <div>
-              <div className="text-[10px] font-mono-hud uppercase tracking-widest text-[#7fb8e0] mb-2">
-                Secondary Weapons
-              </div>
-              <div className="space-y-1">
-                {SECONDARY_WEAPON_IDS.map((id) => {
-                  const w = getWeaponDef(id, realistic);
-                  const selected = selectedSecondary === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setSelectedSecondary(id)}
-                      className={`w-full px-3 py-1.5 rounded flex items-center justify-between text-left border text-xs cursor-pointer transition-colors ${
-                        selected
-                          ? 'bg-[#2a5e8f]/45 border-[#7fb8e0] text-white'
-                          : 'bg-black/35 border-white/10 text-[#cbd4c8] hover:border-white/28'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <SpriteIcon sprite={getInterfaceGunSprite(id)} width={24} height={14} className="shrink-0" />
-                        <span className="font-bold truncate">{w.name}</span>
-                      </span>
-                      <span className="font-mono-hud text-[10px] text-[#9aa898] shrink-0">
-                        {id === 'knife' ? 'MELEE' : `${w.ammo} rd`}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            {realistic && (
+              <span className="text-[9px] text-[#cc5e5e] uppercase font-bold" style={textShadowStyle}>
+                Realistic
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="text-[10px] text-[#b0bcb0] hover:text-white cursor-pointer"
+              style={textShadowStyle}
+            >
+              [ESC]
+            </button>
           </div>
         </div>
 
-        <div className="px-3 py-2 sm:px-5 sm:py-3 border-t border-white/10 flex items-center justify-end gap-2 bg-black/30 shrink-0">
+        <div className="flex flex-col">
+          {PRIMARY_WEAPON_IDS.map((id, idx) => {
+            const w = getWeaponDef(id, realistic);
+            const selected = selectedPrimary === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSelectedPrimary(id)}
+                onDoubleClick={() => onConfirm(id, selectedSecondary)}
+                className="flex items-center gap-2 py-[3px] px-1 text-left cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px] transition-transform"
+                style={{
+                  color: selected ? '#37a537' : '#ffffff',
+                  ...textShadowStyle,
+                }}
+              >
+                <span className="w-[38px] flex items-center justify-center shrink-0">
+                  <SpriteIcon sprite={getInterfaceGunSprite(id)} width={34} height={14} />
+                </span>
+                <span className="text-[12px] font-bold truncate flex-1">
+                  {(idx + 1) % 10} {w.name}
+                </span>
+                <span className="text-[10px] opacity-70 shrink-0">{w.ammo}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-2.5 mb-1 pt-1.5 border-t border-white/15">
+          <span className="text-[11px] font-bold text-[#d6d6d6]" style={textShadowStyle}>
+            Secondary Weapon:
+          </span>
+        </div>
+
+        <div className="flex flex-col">
+          {SECONDARY_WEAPON_IDS.map((id) => {
+            const w = getWeaponDef(id, realistic);
+            const selected = selectedSecondary === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSelectedSecondary(id)}
+                onDoubleClick={() => onConfirm(selectedPrimary, id)}
+                className="flex items-center gap-2 py-[3px] px-1 text-left cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px] transition-transform"
+                style={{
+                  color: selected ? '#37a537' : '#ffffff',
+                  ...textShadowStyle,
+                }}
+              >
+                <span className="w-[38px] flex items-center justify-center shrink-0">
+                  <SpriteIcon sprite={getInterfaceGunSprite(id)} width={30} height={14} />
+                </span>
+                <span className="text-[12px] font-bold truncate flex-1">{w.name}</span>
+                <span className="text-[10px] opacity-70 shrink-0">{id === 'knife' ? '—' : w.ammo}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-3 pt-2 border-t border-white/15 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="soldat-btn px-4 py-1.5 rounded text-xs font-bold uppercase tracking-wider text-[#cbd4c8] cursor-pointer"
+            className="px-2.5 py-1 text-[11px] bg-black/50 border border-white/20 text-[#d4dcd2] hover:text-white cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={() => onConfirm(selectedPrimary, selectedSecondary)}
-            className="soldat-btn-primary px-5 py-1.5 rounded text-xs font-bold uppercase tracking-wider text-white cursor-pointer"
+            className="soldat-btn-primary px-3.5 py-1 text-[11px] font-bold uppercase tracking-wider text-white cursor-pointer"
           >
-            Equip Now
+            Equip
           </button>
         </div>
       </div>

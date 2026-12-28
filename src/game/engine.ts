@@ -1221,7 +1221,7 @@ export class SoldatEngine {
     this.updateStationaryGuns();
 
     for (const { p, baseCtrl, ctrl, bothSides } of tickControls) {
-      this.updatePlayerMovement(p, ctrl, bothSides);
+      this.updatePlayerMovement(p, ctrl, bothSides, baseCtrl);
       this.updatePlayerCombat(p, ctrl, baseCtrl);
     }
     this.updateBullets();
@@ -1307,7 +1307,7 @@ export class SoldatEngine {
     const nx = ax / mag;
     const ny = ay / mag;
     p.aimAngle = Math.atan2(ny, nx);
-    p.aimDist = 180;
+    p.aimDist = 10000;
     p.facing = nx >= 0 ? 1 : -1;
   }
 
@@ -1318,10 +1318,15 @@ export class SoldatEngine {
     const origin = p.skeleton?.pos[15] ?? { x: p.x, y: shoulderY };
     p.aimAngle = Math.atan2(worldY - origin.y, worldX - origin.x);
     p.aimDist = dist(origin.x, origin.y, worldX, worldY);
-    p.facing = Math.cos(p.aimAngle) >= 0 ? 1 : -1;
+    p.facing = worldX >= p.x ? 1 : -1;
   }
 
-  private updatePlayerMovement(p: Player, ctrl: InputState, bothSides = ctrl.left && ctrl.right): void {
+  private updatePlayerMovement(
+    p: Player,
+    ctrl: InputState,
+    bothSides = ctrl.left && ctrl.right,
+    rawInput?: InputState
+  ): void {
     const hasFlag = p.carryingFlag !== 0 || p.carryingYellowFlag;
     const curLegsId = p.legsAnimId ?? ANIM_ID.STAND;
     // Exact Control.pas:350-406: backflip does not consume or require jet fuel
@@ -1609,10 +1614,34 @@ export class SoldatEngine {
       return;
     }
 
+    let worldCursor: { x: number; y: number } | undefined;
+    const usesTwinAim = Boolean(
+      rawInput &&
+        (((rawInput.instantThrowGrenade || rawInput.instantThrowWeapon) &&
+          (rawInput.instantThrowAimX || rawInput.instantThrowAimY)) ||
+          (rawInput.twinAimActive && (rawInput.twinAimX || rawInput.twinAimY)))
+    );
+    if (
+      !p.isBot &&
+      p.id === this.myPlayerId &&
+      !this.weaponMenuOpen &&
+      !this.chatOpen &&
+      rawInput &&
+      !this.touchMode &&
+      !usesTwinAim
+    ) {
+      const nextCam = this.computeNextCameraPose(rawInput);
+      const worldX = nextCam.x + (rawInput.mouseX - this.viewport.width / 2) / nextCam.zoom;
+      const worldY = nextCam.y + (rawInput.mouseY - this.viewport.height / 2) / nextCam.zoom;
+      worldCursor = { x: worldX, y: worldY };
+      p.facing = worldX >= p.x ? 1 : -1;
+    }
+
     if (!p.skeleton) p.skeleton = createGostekSkeleton(p.x, p.y, p.facing);
-    const aimAnchor = p.skeleton.pos[15] ?? { x: p.x, y: p.y - 18 };
-    const aimWorldX = aimAnchor.x + Math.cos(p.aimAngle) * (p.aimDist || 100);
-    const aimWorldY = aimAnchor.y + Math.sin(p.aimAngle) * (p.aimDist || 100);
+    const aimAnchorY = p.y - (p.prone ? 2 : p.crouching ? 10 : 12);
+    const aimDist = p.aimDist || 10000;
+    const aimWorldX = worldCursor ? worldCursor.x : p.x + Math.cos(p.aimAngle) * aimDist;
+    const aimWorldY = worldCursor ? worldCursor.y : aimAnchorY + Math.sin(p.aimAngle) * aimDist;
     updateGostekJoints(
       p.skeleton,
       p.x,
@@ -1626,6 +1655,10 @@ export class SoldatEngine {
       physState.bodyAnim,
       physState.positionMode
     );
+    if (worldCursor && p.skeleton.pos[15]) {
+      p.aimAngle = Math.atan2(worldCursor.y - p.skeleton.pos[15].y, worldCursor.x - p.skeleton.pos[15].x);
+      p.aimDist = dist(p.skeleton.pos[15].x, p.skeleton.pos[15].y, worldCursor.x, worldCursor.y);
+    }
 
     // Exact Sprites.pas:1312-1320: winter breath vapor in snow weather
     if (this.map.theme.weather === 'snow' && this.ticks % 160 === 0 && p.skeleton && p.skeleton.pos[9]) {
@@ -2578,9 +2611,10 @@ export class SoldatEngine {
     const aimY = Math.sin(p.aimAngle);
     const shoulderY = p.y - (p.prone ? 10 : p.crouching ? 20 : 25);
     const pos15 = p.skeleton?.pos[15] ?? { x: p.x, y: shoulderY };
-    // Exact Sprites.pas:4057-4058, 4128-4131 muzzle origin
+    // Exact Sprites.pas:4057-4058: a := Skeleton.Pos[15] - (b * 4) - (0, 2)
     let muzzleX = pos15.x - aimX * 4;
     let muzzleY = pos15.y - aimY * 4 - 2;
+    // Exact Sprites.pas:4128-4131: shift downward 2.5 if immediate map collision
     if (isPointSolid(muzzleX, muzzleY, this.map.polys, true, p.team)) {
       muzzleY += 2.5;
     }
@@ -3691,44 +3725,79 @@ export class SoldatEngine {
       }
 
       if (b.style === 'fragnade' || b.style === 'flame') {
-        // Exact Bullets.pas:599-600, 1146-1168, 1280-1305: DetAcc sub-steps & ClosestPerpendicular bounce
-        const runNadeProbe = (probeYOffset: number, startX: number, startY: number): boolean => {
-          const detAcc = Math.max(1, Math.trunc(Math.max(Math.abs(b.vx), Math.abs(b.vy)) / 2.5));
-          const stepX = (b.x - startX) / detAcc;
-          const stepY = (b.y - startY) / detAcc;
-          for (let step = 0; step <= detAcc; step++) {
-            const px = startX + step * stepX;
-            const py = startY + probeYOffset + step * stepY;
-            for (let w = 0; w < this.map.polys.length; w++) {
-              const poly = this.map.polys[w];
-              if (!polyBlocksBullet(poly, b.ownerTeam)) continue;
-              if (pointInPolyEdges(px, py, poly)) {
-                if (b.style === 'fragnade' && Math.hypot(b.vx, b.vy) > 1.5) {
-                  sound.playGrenadeBounce(this.getAttenuation(b.x, b.y) * 0.7);
-                }
-                const cp = closestPerpendicular(poly, { x: b.x, y: b.y });
-                const perpX = cp.perp.x * cp.d;
-                const perpY = cp.perp.y * cp.d;
-                b.x = px;
-                b.y = py;
-                b.vx = (b.vx - perpX) * GRENADE_SURFACECOEF;
-                b.vy = (b.vy - perpY) * GRENADE_SURFACECOEF;
-                if (b.style === 'flame' && b.timeout > 16) {
-                  b.timeout = 16;
-                }
-                return true;
-              }
+        // Swept raycastPolys + inside-polygon fallback so grenades never tunnel or sink through walls/floors
+        // Preserves Bullets.pas:599-600 dual probe (y-2 then y) for fragnade and flame timeout=16 cap
+        let bounced = false;
+        const probeOffsets = b.style === 'fragnade' ? [-2, 0] : [0];
+        const pushDist = 0.6;
+
+        const applyBounce = (nx: number, ny: number, hitX: number, hitY: number, yOff: number): void => {
+          if (b.style === 'fragnade' && Math.hypot(b.vx, b.vy) > 1.5) {
+            sound.playGrenadeBounce(this.getAttenuation(hitX, hitY) * 0.7);
+          }
+          b.x = hitX + nx * pushDist;
+          b.y = hitY + ny * pushDist - yOff;
+          const vn = b.vx * nx + b.vy * ny;
+          if (b.style === 'flame') {
+            if (vn < 0) {
+              b.vx -= vn * nx;
+              b.vy -= vn * ny;
+            }
+            b.vx *= GRENADE_SURFACECOEF;
+            b.vy *= GRENADE_SURFACECOEF;
+            if (b.timeout > 16) b.timeout = 16;
+          } else {
+            if (vn < 0) {
+              // Dampen tiny vertical floor jitter to rest while bouncing briskly off walls/floors/ceilings
+              const restitution = Math.abs(vn) < 0.75 ? 0 : 0.45;
+              b.vx -= (1 + restitution) * vn * nx;
+              b.vy -= (1 + restitution) * vn * ny;
+            }
+            // Tangential surface friction (GRENADE_SURFACECOEF)
+            b.vx *= GRENADE_SURFACECOEF;
+            b.vy *= GRENADE_SURFACECOEF;
+          }
+          bounced = true;
+        };
+
+        let curPx = b.px;
+        let curPy = b.py;
+        for (let iter = 0; iter < 2; iter++) {
+          let hitThisIter = false;
+          for (const yOff of probeOffsets) {
+            const swept = raycastPolys(curPx, curPy + yOff, b.x, b.y + yOff, this.map.polys, true, b.ownerTeam);
+            if (swept) {
+              applyBounce(swept.nx, swept.ny, swept.x, swept.y, yOff);
+              curPx = b.x;
+              curPy = b.y;
+              hitThisIter = true;
+              break;
             }
           }
-          return false;
-        };
-        if (b.style === 'fragnade') {
-          const hitUpper = runNadeProbe(-2, b.px, b.py);
-          const hitLower = runNadeProbe(0, hitUpper ? b.x : b.px, hitUpper ? b.y : b.py);
-          if (hitUpper || hitLower) b.bounces++;
-        } else {
-          if (runNadeProbe(0, b.px, b.py)) b.bounces++;
+          if (!hitThisIter) break;
         }
+
+        // Fallback push-out if grenade started or ended embedded inside a polygon (e.g. tight corner)
+        for (const yOff of probeOffsets) {
+          const testX = b.x;
+          const testY = b.y + yOff;
+          for (let w = 0; w < this.map.polys.length; w++) {
+            const poly = this.map.polys[w];
+            if (!polyBlocksBullet(poly, b.ownerTeam)) continue;
+            if (pointInPolyEdges(testX, testY, poly)) {
+              const cp = closestPerpendicular(poly, { x: testX, y: testY });
+              const outNx = -cp.perp.x;
+              const outNy = -cp.perp.y;
+              const outLen = Math.hypot(outNx, outNy) || 1;
+              const nx = outNx / outLen;
+              const ny = outNy / outLen;
+              applyBounce(nx, ny, testX + nx * cp.d, testY + ny * cp.d, yOff);
+              break;
+            }
+          }
+        }
+
+        if (bounced) b.bounces++;
         b.timeout--;
         if (b.timeout <= 0) {
           if (b.style === 'fragnade') {
@@ -4716,6 +4785,7 @@ export class SoldatEngine {
       victimName: victim.name,
       victimTeam: victim.team,
       weaponName: isSuicide ? 'Selfkill' : weaponName,
+      weaponId: isSuicide ? undefined : weaponId,
       headshot,
       isPlayerInvolved: victim.id === this.myPlayerId || attackerId === this.myPlayerId,
       timestamp: performance.now(),
@@ -5158,10 +5228,13 @@ export class SoldatEngine {
           gun.heat += 1;
           gun.overheated = gun.heat > M2GUN_OVERHEAT;
 
-          const mx = gun.x + 4;
-          const my = gun.y - 24;
           const dirX = Math.cos(gun.angle);
           const dirY = Math.sin(gun.angle);
+          // Exact Things.pas:2265-2266: Pos.x := Skeleton.Pos[4].X + 4; Pos.y := Skeleton.Pos[4].Y - 10;
+          const bvx = dirX * def.speed + jitter;
+          const bvy = dirY * def.speed + jitter;
+          const mx = gun.x + 4;
+          const my = gun.y - 24;
           this.bullets.push({
             id: this.nextId++,
             ownerId: op.id,
@@ -5177,8 +5250,8 @@ export class SoldatEngine {
             hitSpotX: mx,
             hitSpotY: my,
             degradeCount: 0,
-            vx: dirX * def.speed + jitter,
-            vy: dirY * def.speed + jitter,
+            vx: bvx,
+            vy: bvy,
             hitMultiply: def.hitMultiply,
             modHead: def.modHead,
             modChest: def.modChest,
@@ -5192,12 +5265,12 @@ export class SoldatEngine {
             bounces: 0,
             trail: [{ x: mx, y: my }],
           });
-          // Things.pas:2272-2274: M2 muzzle lilsmoke spark
+          // Exact Things.pas:2272-2274: Pos := Pos + Norm; Norm := Norm * 0.1; CreateSpark(Pos, Norm, 35, i, 15)
           this.particles.push({
-            x: gun.x + dirX * 18,
-            y: gun.y - 24 + dirY * 18,
-            vx: dirX * 1.4,
-            vy: dirY * 1.4 - 0.3,
+            x: mx + bvx,
+            y: my + bvy,
+            vx: bvx * 0.1,
+            vy: bvy * 0.1,
             size: 3.5,
             color: '#c8c8c8',
             alpha: 0.65,
@@ -5952,15 +6025,64 @@ export class SoldatEngine {
     }
   }
 
-  private updateCamera(input: InputState): void {
+  private computeNextCameraPose(input: InputState): {
+    x: number;
+    y: number;
+    zoom: number;
+    actualZoom: number;
+  } {
     const { vw, vh, gameWidth, gameWidthHalf, gameHeightHalf, baseScale } = this.getViewportMetrics();
     const me = this.getMyPlayer();
 
     // UpdateFrame.pas:351 EaseZoom toward r_zoom (0.0)
     const diff = 0 - this.camera.actualZoom;
     const nextZoom = this.camera.actualZoom + diff / 4;
-    this.camera.actualZoom = Math.abs(nextZoom) < 0.01 ? 0 : nextZoom;
-    this.camera.zoom = baseScale / Math.exp(this.camera.actualZoom);
+    const actualZoom = Math.abs(nextZoom) < 0.01 ? 0 : nextZoom;
+    const zoom = baseScale / Math.exp(actualZoom);
+
+    let x = this.camera.x;
+    let y = this.camera.y;
+
+    if (me) {
+      if (me.alive) {
+        if (this.touchMode) {
+          x = this.camera.x + (me.x - this.camera.x) * CAMSPEED;
+          y = this.camera.y + (me.y - this.camera.y) * CAMSPEED;
+        } else {
+          const mx = input.twinAimActive
+            ? gameWidthHalf + (input.twinAimX ?? 0) * 160
+            : gameWidthHalf + (input.mouseX - vw / 2) / baseScale;
+          const my = input.twinAimActive
+            ? gameHeightHalf + (input.twinAimY ?? 0) * 120
+            : gameHeightHalf + (input.mouseY - vh / 2) / baseScale;
+          const aimCoef = me.aimDistCoef ?? DEFAULTAIMDIST;
+          const zoomFactor = Math.exp(actualZoom);
+          const shiftX =
+            zoomFactor *
+            (((mx - gameWidthHalf) / aimCoef) *
+              ((2 * 640) / gameWidth -
+                1 +
+                ((gameWidth - 640) / gameWidth) * ((DEFAULTAIMDIST - aimCoef) / 6.8)));
+          const shiftY = zoomFactor * ((my - gameHeightHalf) / aimCoef);
+          x = this.camera.x + (me.x - this.camera.x) * CAMSPEED + shiftX;
+          y = this.camera.y + (me.y - this.camera.y) * CAMSPEED + shiftY;
+        }
+      } else {
+        const alive = this.players.find((p) => p.alive);
+        if (alive) {
+          x = this.camera.x + (alive.x - this.camera.x) * CAMSPEED;
+          y = this.camera.y + (alive.y - this.camera.y) * CAMSPEED;
+        }
+      }
+    }
+
+    return { x, y, zoom, actualZoom };
+  }
+
+  private updateCamera(input: InputState): void {
+    const nextCam = this.computeNextCameraPose(input);
+    this.camera.actualZoom = nextCam.actualZoom;
+    this.camera.zoom = nextCam.zoom;
 
     if (this.phase === 'menu') {
       let targetX = this.map.width / 2;
@@ -5973,39 +6095,10 @@ export class SoldatEngine {
       }
       this.camera.x = lerp(this.camera.x, targetX, 0.02);
       this.camera.y = lerp(this.camera.y, targetY, 0.02);
-    } else if (me) {
-      if (me.alive) {
-        if (this.touchMode) {
-          this.camera.x = this.camera.x + (me.x - this.camera.x) * CAMSPEED;
-          this.camera.y = this.camera.y + (me.y - this.camera.y) * CAMSPEED;
-        } else {
-          const mx = input.twinAimActive
-            ? gameWidthHalf + (input.twinAimX ?? 0) * 160
-            : gameWidthHalf + (input.mouseX - vw / 2) / baseScale;
-          const my = input.twinAimActive
-            ? gameHeightHalf + (input.twinAimY ?? 0) * 120
-            : gameHeightHalf + (input.mouseY - vh / 2) / baseScale;
-          const aimCoef = me.aimDistCoef ?? DEFAULTAIMDIST;
-          const zoomFactor = Math.exp(this.camera.actualZoom);
-          const shiftX =
-            zoomFactor *
-            (((mx - gameWidthHalf) / aimCoef) *
-              ((2 * 640) / gameWidth -
-                1 +
-                ((gameWidth - 640) / gameWidth) * ((DEFAULTAIMDIST - aimCoef) / 6.8)));
-          const shiftY = zoomFactor * ((my - gameHeightHalf) / aimCoef);
-          this.camera.x = this.camera.x + (me.x - this.camera.x) * CAMSPEED + shiftX;
-          this.camera.y = this.camera.y + (me.y - this.camera.y) * CAMSPEED + shiftY;
-        }
-      } else {
-        const alive = this.players.find((p) => p.alive);
-        if (alive) {
-          this.camera.x = this.camera.x + (alive.x - this.camera.x) * CAMSPEED;
-          this.camera.y = this.camera.y + (alive.y - this.camera.y) * CAMSPEED;
-        }
-      }
+    } else {
+      this.camera.x = nextCam.x;
+      this.camera.y = nextCam.y;
     }
-
   }
 
   // Exact OpenSoldat shared/AI.pas:57-85 CheckDistance
@@ -6908,6 +7001,7 @@ export class SoldatEngine {
             : slot.reloadMax > 0
               ? 1 - slot.reloadTimer / slot.reloadMax
               : 1,
+        fireCooldownRatio: wDef.fireInterval > 0 ? Math.max(0, Math.min(1, slot.fireTimer / wDef.fireInterval)) : 0,
         primaryId: me?.selectedPrimaryId ?? this.config.primaryWeapon,
         secondaryId: me?.selectedSecondaryId ?? this.config.secondaryWeapon,
         bonus: me?.bonus ?? 'none',

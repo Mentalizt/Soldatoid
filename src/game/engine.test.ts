@@ -54,6 +54,7 @@ import {
   JUMPSPEED,
   KILL_MESSAGE_COLOR,
   KILLMESSAGEWAIT,
+  M2BULLET_TIMEOUT,
   M2GUN_OVERAIM,
   MAX_VELOCITY,
   MULTIKILL_INTERVAL,
@@ -78,7 +79,7 @@ import {
   WEAPON_NOCOLLISION_SELF,
 } from './constants';
 import { SoldatEngine, type InputState } from './engine';
-import { ANIM_ID, checkThingMapCollision, createBoxSkeleton, createGostekSkeleton, createRifleSkeleton } from './physics';
+import { ANIM_ID, checkThingMapCollision, createBoxSkeleton, createGostekSkeleton, createRifleSkeleton, updateGostekJoints } from './physics';
 import {
   hasLineOfSight,
   polyBlocksBullet,
@@ -90,6 +91,7 @@ import {
 import { clearCustomMaps, EMPTY_MAP, MAPS, registerCustomMap } from './maps';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile } from './poaParser';
+import { drawBullet } from './renderer';
 import type { MapDef } from './types';
 import {
   calculateBink,
@@ -4923,10 +4925,10 @@ test('OpenSoldat full audit parity: custom-interfaces, shell/clip stems, M2 bree
   eng.particles = [];
   const m2Def = getWeaponDef('m2', false);
   eng.ticks = m2Def.fireInterval - 1; // step() increments ticks to fireInterval
-  eng.step({ ...makeEmptyInput(), fire: true, fireJustPressed: true });
+  eng.step({ ...makeEmptyInput(), twinAimActive: true, twinAimX: 1, twinAimY: 0, fire: true, fireJustPressed: true });
   const m2Bul = eng.bullets.find((b) => b.style === 'm2');
   assert.ok(m2Bul, 'Mounted M2 must fire bullet');
-  assert.equal(m2Bul!.startX, gun.x + 4, 'M2 bullet startX must be gun.x + 4 per Things.pas:2266');
+  assert.equal(m2Bul!.startX, gun.x + 4, 'M2 bullet startX must be gun.x + 4 when aiming right');
   assert.equal(m2Bul!.startY, gun.y - 24, 'M2 bullet startY must anchor at turret pivot');
   assert.ok(
     eng.particles.some((pt) => pt.kind === 'smoke' && pt.sparkKind === 'lilsmoke'),
@@ -5036,5 +5038,319 @@ test('OpenSoldat full audit parity: custom-interfaces, shell/clip stems, M2 bree
 
   setLoadedBotsForTest([]);
   clearCustomMaps();
+});
+
+test('OpenSoldat parity: fireWeapon muzzle formula, wall collision shift, and M2 spawn/smoke match upstream source', () => {
+  clearCustomMaps();
+  const arena: MapDef = {
+    ...makeFlatTestMap('muzzle_alignment_test'),
+    stationaryGuns: [{ x: 600, y: 496 }],
+  };
+  registerCustomMap(arena);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'muzzle_alignment_test', mode: 'dm', botCount: 0, stationaryGunsEnabled: true },
+    () => {}
+  );
+  eng.startMatch();
+  const me = eng.getMyPlayer()!;
+  me.invulnTimer = 0;
+
+  // 1. Exact Sprites.pas:687-743: Pos[15]/Pos[19] direction derives from animated Pos[15]/Pos[19] -> MouseAim
+  const sk = createGostekSkeleton(500, 400, 1);
+  updateGostekJoints(
+    sk,
+    500,
+    400,
+    0,
+    0,
+    1,
+    600,
+    400,
+    { id: ANIM_ID.STAND, currFrame: 1, count: 0 },
+    { id: ANIM_ID.CHANGE, currFrame: 1, count: 0 },
+    0
+  );
+  const basePos15X = sk.pos[15].x;
+  const basePos15Y = sk.pos[15].y;
+  const basePos16X = sk.pos[16].x;
+  const basePos16Y = sk.pos[16].y;
+  const mouseX = basePos15X + 100;
+  const mouseY = basePos15Y + 50;
+  const len = Math.hypot(basePos15X - mouseX, basePos15Y - mouseY);
+  const expX = basePos16X + ((basePos15X - mouseX) / len) * -7;
+  const expY = basePos16Y + ((basePos15Y - mouseY) / len) * -7;
+  updateGostekJoints(
+    sk,
+    500,
+    400,
+    0,
+    0,
+    1,
+    mouseX,
+    mouseY,
+    { id: ANIM_ID.STAND, currFrame: 1, count: 0 },
+    { id: ANIM_ID.STAND, currFrame: 1, count: 0 },
+    0
+  );
+  assert.ok(Math.abs(sk.pos[15].x - expX) < 1e-4, `pos[15].x must follow Sprites.pas:691-698`);
+  assert.ok(Math.abs(sk.pos[15].y - expY) < 1e-4, `pos[15].y must follow Sprites.pas:691-698`);
+
+  // 2. Exact Sprites.pas:4057-4058: a := Skeleton.Pos[15] - (b * 4) - (0, 2)
+  for (const [ax, ay] of [
+    [1, 0],
+    [-1, 0],
+    [0.7, -0.7],
+  ] as const) {
+    const al = Math.hypot(ax, ay);
+    const ux = ax / al;
+    const uy = ay / al;
+    me.x = 500;
+    me.y = 496;
+    me.vx = 0;
+    me.vy = 0;
+    me.primary = eng.makeSlot('ak74');
+    me.activeSlot = 'primary';
+    me.primary.fireTimer = 0;
+    eng.bullets = [];
+    for (let i = 0; i < 4; i++) {
+      eng.step({ ...makeEmptyInput(), twinAimActive: true, twinAimX: ax, twinAimY: ay });
+    }
+    const pos15BeforeFire = { x: me.skeleton!.pos[15].x, y: me.skeleton!.pos[15].y };
+    eng.step({ ...makeEmptyInput(), twinAimActive: true, twinAimX: ax, twinAimY: ay, fire: true, fireJustPressed: true });
+    const b = eng.bullets[0];
+    assert.ok(b, `Expected bullet for aim (${ax},${ay})`);
+    const expectedX = pos15BeforeFire.x - ux * 4;
+    const expectedY = pos15BeforeFire.y - uy * 4 - 2;
+    assert.ok(
+      Math.hypot(b.startX - expectedX, b.startY - expectedY) < 1.5,
+      `Bullet start (${b.startX.toFixed(1)},${b.startY.toFixed(1)}) must match Sprites.pas:4057-4058 (${expectedX.toFixed(1)},${expectedY.toFixed(1)})`
+    );
+  }
+
+  // 3. Exact Things.pas:2265-2274: M2 bullet spawns at (gun.x + 4, gun.y - 24) and smoke at (Pos + Norm) with vel Norm * 0.1
+  const gun = eng.stationaryGuns[0];
+  gun.operatorId = me.id;
+  gun.fireTimer = 0;
+  gun.heat = 0;
+  me.mountedGunId = gun.id;
+  me.x = gun.x;
+  me.y = gun.y;
+  me.legsAnimId = ANIM_ID.STAND;
+  eng.bullets = [];
+  eng.particles = [];
+  const m2Def = getWeaponDef('m2', false);
+  eng.ticks = m2Def.fireInterval - 1;
+  eng.step({ ...makeEmptyInput(), twinAimActive: true, twinAimX: -1, twinAimY: 0, fire: true, fireJustPressed: true });
+  const m2Left = eng.bullets.find((b) => b.style === 'm2');
+  assert.ok(m2Left, 'Mounted M2 aiming left must fire bullet');
+  assert.equal(m2Left!.startX, gun.x + 4, 'M2 bullet startX must be gun.x + 4 per Things.pas:2265');
+  assert.equal(m2Left!.startY, gun.y - 24, 'M2 bullet startY must be gun.y - 24 per Things.pas:2266');
+  const smoke = eng.particles.find((pt) => pt.kind === 'smoke' && pt.sparkKind === 'lilsmoke');
+  assert.ok(smoke, 'M2 shot must emit lilsmoke spark');
+  const bvx0 = m2Left!.vx / 0.99;
+  assert.ok(Math.abs(smoke!.vx - bvx0 * 0.1 * 0.94) < 0.01, 'M2 smoke vx must start at Norm * 0.1 per Things.pas:2273');
+  assert.ok(
+    Math.abs(smoke!.x - (m2Left!.startX + bvx0 + smoke!.vx)) < 0.01,
+    'M2 smoke x must spawn at Pos + Norm per Things.pas:2272'
+  );
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat parity: moving aim aligns with post-step render camera and twin-stick gun skeleton', () => {
+  clearCustomMaps();
+  const arena: MapDef = {
+    ...makeFlatTestMap('moving_aim_parity_test'),
+    jetFuel: 200,
+  };
+  registerCustomMap(arena);
+
+  const wrapDeg = (rad: number) => {
+    let deg = (rad * 180) / Math.PI;
+    while (deg > 180) deg -= 360;
+    while (deg < -180) deg += 360;
+    return deg;
+  };
+
+  // 1. Desktop mouse aim while running at full speed and jetting: aimAngle must track post-step camera worldCursor from pos[15]
+  for (const scenario of [
+    { name: 'running right', jet: false, mouseX: 640 + 80, mouseY: 360 - 40 },
+    { name: 'jetting up-right', jet: true, mouseX: 640 + 140, mouseY: 360 - 90 },
+  ]) {
+    const eng = new SoldatEngine(
+      { ...DEFAULT_CONFIG, mapId: 'moving_aim_parity_test', mode: 'dm', botCount: 0, realistic: false },
+      () => {}
+    );
+    eng.touchMode = false;
+    eng.viewport = { width: 1280, height: 720 };
+    eng.startMatch();
+    const me = eng.getMyPlayer()!;
+    me.x = 500;
+    me.y = 496;
+    me.vx = 0;
+    me.vy = 0;
+    me.jetFuel = 200;
+    me.invulnTimer = 0;
+    me.primary = eng.makeSlot('ak74');
+    me.activeSlot = 'primary';
+    eng.camera.x = me.x;
+    eng.camera.y = me.y;
+
+    const inp: InputState = {
+      ...makeEmptyInput(),
+      right: true,
+      jet: scenario.jet,
+      mouseX: scenario.mouseX,
+      mouseY: scenario.mouseY,
+    };
+    for (let t = 0; t < 30; t++) {
+      eng.step(inp);
+    }
+
+    const p15 = me.skeleton!.pos[15];
+    const worldCursorX = eng.camera.x + (inp.mouseX - 1280 / 2) / eng.camera.zoom;
+    const worldCursorY = eng.camera.y + (inp.mouseY - 720 / 2) / eng.camera.zoom;
+    const expectedAim = Math.atan2(worldCursorY - p15.y, worldCursorX - p15.x);
+    const errDeg = Math.abs(wrapDeg(me.aimAngle - expectedAim));
+    assert.ok(errDeg < 0.05, `${scenario.name}: aimAngle drifted from post-step cursor by ${errDeg.toFixed(4)} deg`);
+
+    // Bullet spawn must track current-tick pos[15] (not stale pre-move position)
+    me.primary.fireTimer = 0;
+    eng.bullets = [];
+    eng.step({ ...inp, fire: true, fireJustPressed: true });
+    const b = eng.bullets[0];
+    assert.ok(b, `${scenario.name}: expected bullet on fire`);
+    const postFireP15 = me.skeleton!.pos[15];
+    const expectedStartX = postFireP15.x - Math.cos(me.aimAngle) * 4;
+    const expectedStartY = postFireP15.y - Math.sin(me.aimAngle) * 4 - 2;
+    assert.ok(
+      Math.hypot(b.startX - expectedStartX, b.startY - expectedStartY) < 1.0,
+      `${scenario.name}: bullet start (${b.startX.toFixed(2)},${b.startY.toFixed(2)}) drifted from pos[15]-4*aim (${expectedStartX.toFixed(2)},${expectedStartY.toFixed(2)})`
+    );
+  }
+
+  // 2. Twin-stick aim while running & jetting: gun skeleton direction (pos[16] -> pos[15]) must match aimAngle
+  for (const scenario of [
+    { name: 'twin run aim up', jet: false, tx: 0.2, ty: -0.98 },
+    { name: 'twin jet aim diag', jet: true, tx: 0.707, ty: -0.707 },
+  ]) {
+    const eng = new SoldatEngine(
+      { ...DEFAULT_CONFIG, mapId: 'moving_aim_parity_test', mode: 'dm', botCount: 0, realistic: false },
+      () => {}
+    );
+    eng.touchMode = true;
+    eng.viewport = { width: 1280, height: 720 };
+    eng.startMatch();
+    const me = eng.getMyPlayer()!;
+    me.x = 500;
+    me.y = 496;
+    me.vx = 0;
+    me.vy = 0;
+    me.jetFuel = 200;
+    me.invulnTimer = 0;
+    me.primary = eng.makeSlot('ak74');
+    me.activeSlot = 'primary';
+
+    const inp: InputState = {
+      ...makeEmptyInput(),
+      right: true,
+      jet: scenario.jet,
+      twinAimActive: true,
+      twinAimX: scenario.tx,
+      twinAimY: scenario.ty,
+    };
+    for (let t = 0; t < 30; t++) {
+      eng.step(inp);
+    }
+    const p15 = me.skeleton!.pos[15];
+    const p16 = me.skeleton!.pos[16];
+    const gunAng = Math.atan2(p15.y - p16.y, p15.x - p16.x);
+    const gunErrDeg = Math.abs(wrapDeg(me.aimAngle - gunAng));
+    assert.ok(gunErrDeg < 0.1, `${scenario.name}: gun barrel diverged from aimAngle by ${gunErrDeg.toFixed(4)} deg`);
+  }
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat parity: drawBullet hides first 3 ticks inside barrel and draws from Pos+Vel without spawn-clamping', () => {
+  const ops: Array<{ op: string; x?: number; y?: number }> = [];
+  const mockCtx = {
+    save() {},
+    restore() {},
+    beginPath() {},
+    arc() {},
+    fill() {},
+    stroke() {},
+    ellipse() {},
+    fillRect() {},
+    translate(x: number, y: number) {
+      ops.push({ op: 'translate', x, y });
+    },
+    rotate() {},
+    moveTo(x: number, y: number) {
+      ops.push({ op: 'moveTo', x, y });
+    },
+    lineTo(x: number, y: number) {
+      ops.push({ op: 'lineTo', x, y });
+    },
+    drawImage() {},
+    globalAlpha: 1,
+    strokeStyle: '',
+    fillStyle: '',
+    lineWidth: 1,
+  } as unknown as CanvasRenderingContext2D;
+
+  const baseBullet: SoldatEngine['bullets'][number] = {
+    id: 1,
+    ownerId: 1,
+    ownerTeam: 0,
+    weaponId: 'ak74',
+    style: 'plain',
+    x: 120,
+    y: 200,
+    px: 100,
+    py: 200,
+    startX: 100,
+    startY: 200,
+    hitSpotX: 100,
+    hitSpotY: 200,
+    degradeCount: 0,
+    vx: 24,
+    vy: 0,
+    hitMultiply: 1,
+    modHead: 1,
+    modChest: 1,
+    modLegs: 1,
+    push: 0,
+    bink: 0,
+    baseSpeed: 24,
+    drag: 0.99,
+    timeout: BULLET_TIMEOUT,
+    maxTimeout: BULLET_TIMEOUT,
+    bounces: 0,
+    trail: [{ x: 100, y: 200 }],
+  };
+
+  // Ticks 0, 1, 2 (timeout >= BULLET_TIMEOUT - 2) must not render while bullet is still inside chest/barrel
+  for (const timeout of [BULLET_TIMEOUT, BULLET_TIMEOUT - 1, BULLET_TIMEOUT - 2]) {
+    ops.length = 0;
+    drawBullet(mockCtx, { ...baseBullet, timeout }, 10);
+    assert.equal(ops.length, 0, `plain bullet at timeout=${timeout} must not render inside barrel`);
+  }
+
+  // M2 must also skip timeout >= M2BULLET_TIMEOUT - 2
+  ops.length = 0;
+  drawBullet(mockCtx, { ...baseBullet, style: 'm2', weaponId: 'm2', timeout: M2BULLET_TIMEOUT - 2 }, 10);
+  assert.equal(ops.length, 0, 'M2 bullet at timeout=M2BULLET_TIMEOUT-2 must not render');
+
+  // Tick 3 (timeout = BULLET_TIMEOUT - 3): draws head at (b.x + b.vx, b.y + b.vy) and is NOT clamped back to startX
+  ops.length = 0;
+  drawBullet(mockCtx, { ...baseBullet, x: 172, y: 200, vx: 24, vy: 0, startX: 100, startY: 200, timeout: BULLET_TIMEOUT - 3 }, 10);
+  const moveOp = ops.find((o) => o.op === 'moveTo');
+  const lineOp = ops.find((o) => o.op === 'lineTo');
+  assert.ok(moveOp && lineOp, 'Expected line draw for fallback plain bullet at tick 3');
+  assert.equal(lineOp!.x, 196, 'Head x must be b.x + b.vx (Bullets.pas:819)');
+  assert.equal(moveOp!.x, 172, 'Tail x must be head - velLen, NOT pinned back to frozen startX');
 });
 

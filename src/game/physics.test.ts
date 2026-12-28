@@ -1318,3 +1318,150 @@ test('OpenSoldat Things.pas createBoxSkeleton kit.po scaling, gravity, and fall/
   assert.ok(soundsHard.includes('fall'));
 });
 
+test('Fragnade bounces cleanly off thin walls, floors, and corners without tunneling', () => {
+  const testMap: MapDef = {
+    id: 'test-nade-col',
+    name: 'TestNadeCol',
+    subtitle: 'Test',
+    modes: ['dm'],
+    width: 1000,
+    height: 700,
+    killY: 950,
+    theme: { skyTop: '#000', skyBottom: '#111', weather: 'none' },
+    jetAmount: 250,
+    polys: [
+      // Solid floor y=500..600
+      { points: [{ x: 0, y: 500 }, { x: 1000, y: 500 }, { x: 1000, y: 600 }, { x: 0, y: 600 }], type: 'normal', fill: '#444' },
+      // Thin vertical wall x=400..404, y=200..500
+      { points: [{ x: 400, y: 200 }, { x: 404, y: 200 }, { x: 404, y: 500 }, { x: 400, y: 500 }], type: 'normal', fill: '#666' },
+      // Ceiling y=196..200, x=0..500
+      { points: [{ x: 0, y: 196 }, { x: 500, y: 196 }, { x: 500, y: 200 }, { x: 0, y: 200 }], type: 'normal', fill: '#666' },
+    ],
+    spawns: [{ x: 200, y: 480, team: 0 }],
+    flagSpawns: {},
+    pickups: [],
+  };
+  registerCustomMap(testMap);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'test-nade-col', mode: 'dm', playerTeam: 0, botCount: 0 }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'test-nade-col', mode: 'dm', playerTeam: 0, botCount: 0 });
+  const me = eng.getMyPlayer()!;
+
+  // 1. Fast grenade thrown straight into thin 4px vertical wall must bounce back, never tunnel past x=400
+  eng.bullets = [
+    {
+      id: 10001,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'fragnade',
+      style: 'fragnade',
+      x: 392,
+      y: 350,
+      px: 392,
+      py: 350,
+      startX: 350,
+      startY: 350,
+      hitSpotX: 350,
+      hitSpotY: 350,
+      degradeCount: 0,
+      vx: 16,
+      vy: 0,
+      hitMultiply: 1500,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 5,
+      drag: 0.88,
+      timeout: 120,
+      maxTimeout: 150,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  for (let i = 0; i < 6; i++) eng.step(DEFAULT_INPUT);
+  const wallNade = eng.bullets.find((b) => b.id === 10001);
+  assert.ok(wallNade, 'Wall grenade should still be alive');
+  assert.ok(wallNade.bounces >= 1, 'Wall grenade must register bounce');
+  assert.ok(wallNade.x < 400, `Wall grenade tunneled through thin wall: x=${wallNade.x}`);
+  assert.ok(wallNade.vx < 0, `Wall grenade must reflect left: vx=${wallNade.vx}`);
+
+  // 2. Falling grenade must bounce and rest on top of floor (y < 500) without sinking through
+  eng.bullets = [
+    {
+      id: 10002,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'fragnade',
+      style: 'fragnade',
+      x: 250,
+      y: 440,
+      px: 250,
+      py: 440,
+      startX: 250,
+      startY: 440,
+      hitSpotX: 250,
+      hitSpotY: 440,
+      degradeCount: 0,
+      vx: 1.5,
+      vy: 8,
+      hitMultiply: 1500,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 5,
+      drag: 0.88,
+      timeout: 120,
+      maxTimeout: 150,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  for (let i = 0; i < 80; i++) eng.step(DEFAULT_INPUT);
+  const floorNade = eng.bullets.find((b) => b.id === 10002);
+  assert.ok(floorNade, 'Floor grenade should still be alive');
+  assert.ok(floorNade.y < 500, `Floor grenade sank through floor: y=${floorNade.y}`);
+  assert.ok(floorNade.x < 400, `Floor grenade should stay inside room wall: x=${floorNade.x}`);
+
+  // 3. Fast grenade thrown straight into top-right 90-degree corner (x=400, y=200) must stay contained
+  eng.bullets = [
+    {
+      id: 10003,
+      ownerId: me.id,
+      ownerTeam: me.team,
+      weaponId: 'fragnade',
+      style: 'fragnade',
+      x: 385,
+      y: 215,
+      px: 385,
+      py: 215,
+      startX: 360,
+      startY: 240,
+      hitSpotX: 360,
+      hitSpotY: 240,
+      degradeCount: 0,
+      vx: 18,
+      vy: -18,
+      hitMultiply: 1500,
+      modHead: 1,
+      modChest: 1,
+      modLegs: 1,
+      push: 0,
+      bink: 0,
+      baseSpeed: 5,
+      drag: 0.88,
+      timeout: 120,
+      maxTimeout: 150,
+      bounces: 0,
+      trail: [],
+    },
+  ];
+  for (let i = 0; i < 10; i++) eng.step(DEFAULT_INPUT);
+  const cornerNade = eng.bullets.find((b) => b.id === 10003);
+  assert.ok(cornerNade, 'Corner grenade should still be alive');
+  assert.ok(cornerNade.x < 400 && cornerNade.y > 200, `Corner grenade escaped corner: (${cornerNade.x}, ${cornerNade.y})`);
+
+  clearCustomMaps();
+});

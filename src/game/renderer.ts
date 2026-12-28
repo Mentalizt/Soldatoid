@@ -1759,7 +1759,7 @@ function drawWeaponSilhouette(
   ctx.restore();
 }
 
-function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][number], ticks: number): void {
+export function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][number], ticks: number): void {
   const degToRad = Math.PI / 180;
   const velLen = Math.hypot(b.vx, b.vy);
   const ang = Math.atan2(b.vy, b.vx);
@@ -1779,10 +1779,17 @@ function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][nu
       ctx.restore();
     }
     ctx.save();
-    ctx.translate(b.x - 1, b.y - 4);
+    ctx.translate(b.x, b.y - 2);
     const nadeSprite = getWeaponSprite('fragnade');
     if (nadeSprite) {
-      drawImgScaled(ctx, nadeSprite, 'weapons-gfx/frag-grenade', 0, 0);
+      const iw = nadeSprite instanceof HTMLImageElement ? nadeSprite.naturalWidth : nadeSprite.width;
+      const ih = nadeSprite instanceof HTMLImageElement ? nadeSprite.naturalHeight : nadeSprite.height;
+      if (iw > 0 && ih > 0) {
+        const sc = computeSpriteScale(iw, ih, 'weapons-gfx/frag-grenade', false, false, nadeSprite);
+        const dw = iw * sc;
+        const dh = ih * sc;
+        ctx.drawImage(nadeSprite, -dw * 0.5, -dh * 0.5, dw, dh);
+      }
     } else {
       ctx.fillStyle = '#4a5c3f';
       ctx.strokeStyle = '#141a12';
@@ -1799,14 +1806,22 @@ function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][nu
   if (b.style === 'clusternade' || b.style === 'cluster') {
     ctx.save();
     if (b.style === 'clusternade') {
-      ctx.translate(b.x, b.y - 3);
-      ctx.rotate(b.timeout * 5 * degToRad * (b.vx < 0 ? -1 : 1));
+      ctx.translate(b.x, b.y - 2);
+      ctx.rotate(-b.timeout * 5 * degToRad * (b.vx < 0 ? -1 : 1));
     } else {
       ctx.translate(b.x, b.y - 2);
     }
     const nadeSprite = getWeaponSprite(b.style === 'cluster' ? 'cluster' : 'clusternade');
     if (nadeSprite) {
-      drawImgScaled(ctx, nadeSprite, b.style === 'cluster' ? 'weapons-gfx/cluster' : 'weapons-gfx/cluster-grenade', 0, 0);
+      const iw = nadeSprite instanceof HTMLImageElement ? nadeSprite.naturalWidth : nadeSprite.width;
+      const ih = nadeSprite instanceof HTMLImageElement ? nadeSprite.naturalHeight : nadeSprite.height;
+      if (iw > 0 && ih > 0) {
+        const stem = b.style === 'cluster' ? 'weapons-gfx/cluster' : 'weapons-gfx/cluster-grenade';
+        const sc = computeSpriteScale(iw, ih, stem, false, false, nadeSprite);
+        const dw = iw * sc;
+        const dh = ih * sc;
+        ctx.drawImage(nadeSprite, -dw * 0.5, -dh * 0.5, dw, dh);
+      }
     } else {
       ctx.fillStyle = b.style === 'clusternade' ? '#d4a334' : '#e85d22';
       ctx.strokeStyle = '#141a12';
@@ -1821,78 +1836,105 @@ function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][nu
   }
 
   if (b.style === 'm79') {
-    if (b.timeout >= BULLET_TIMEOUT - 2) return;
-    if (b.timeout < BULLET_TIMEOUT - 4 && b.trail.length >= 2) {
-      const ox = b.vy > 0 ? -1 : 1;
-      const oy = b.vx > 0 ? 1 : -1;
+    if (b.timeout < BULLET_TIMEOUT - 2) {
       ctx.save();
-      ctx.globalAlpha = BULLETALPHA / 255;
-      ctx.strokeStyle = '#ffff55';
-      ctx.lineWidth = 2.0;
-      ctx.beginPath();
-      ctx.moveTo(b.trail[0].x + ox, b.trail[0].y + oy);
-      ctx.lineTo(b.x + ox, b.y + oy);
-      ctx.stroke();
+      ctx.translate(b.x, b.y + 1);
+      ctx.rotate(-b.timeout * 6 * degToRad);
+      ctx.globalAlpha = 252 / 255;
+      const projSprite = getWeaponSpriteByName(['m79-bullet']);
+      if (projSprite) {
+        const iw = projSprite instanceof HTMLImageElement ? projSprite.naturalWidth : projSprite.width;
+        const ih = projSprite instanceof HTMLImageElement ? projSprite.naturalHeight : projSprite.height;
+        if (iw > 0 && ih > 0) {
+          const sc = computeSpriteScale(iw, ih, 'weapons-gfx/m79-bullet', false, false, projSprite);
+          const dw = iw * sc;
+          const dh = ih * sc;
+          ctx.drawImage(projSprite, -dw * 0.5, -dh * 0.5, dw, dh);
+        }
+      } else {
+        ctx.fillStyle = '#f0c854';
+        ctx.beginPath();
+        ctx.ellipse(-4, 0, 5, 2.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2a2e30';
+        ctx.fillRect(-3, -2.5, 9, 5);
+      }
       ctx.restore();
+
+      if (b.timeout < BULLET_TIMEOUT - 4 && b.trail.length >= 2) {
+        const ox = b.vy > 0 ? -1 : 1;
+        const oy = b.vx > 0 ? 1 : -1;
+        ctx.save();
+        ctx.globalAlpha = BULLETALPHA / 255;
+        ctx.strokeStyle = '#ffff55';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(b.trail[0].x + ox, b.trail[0].y + oy);
+        ctx.lineTo(b.x + ox, b.y + oy);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
-    ctx.save();
-    ctx.translate(b.x, b.y + 1);
-    ctx.rotate(b.timeout * 6 * degToRad);
-    ctx.globalAlpha = 252 / 255;
-    const projSprite = getWeaponSpriteByName(['m79-bullet']);
-    if (projSprite) {
-      drawImgScaled(ctx, projSprite, 'weapons-gfx/m79-bullet', 0, 0);
-    } else {
-      ctx.fillStyle = '#f0c854';
-      ctx.beginPath();
-      ctx.ellipse(-4, 0, 5, 2.6, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#2a2e30';
-      ctx.fillRect(-3, -2.5, 9, 5);
-    }
-    ctx.restore();
     return;
   }
 
   if (b.style === 'law') {
-    if (b.timeout >= BULLET_TIMEOUT - 2) return;
-    if (b.timeout < BULLET_TIMEOUT - 7 && b.trail.length >= 2) {
+    if (b.timeout < BULLET_TIMEOUT - 2) {
+      const px = b.x + b.vx;
+      const py = b.y + b.vy;
       ctx.save();
-      ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(b.trail[0].x, b.trail[0].y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+      ctx.translate(px, py);
+      ctx.rotate(ang + Math.PI);
+      const projSprite = getWeaponSpriteByName(['missile']);
+      if (projSprite) {
+        const iw = projSprite instanceof HTMLImageElement ? projSprite.naturalWidth : projSprite.width;
+        const ih = projSprite instanceof HTMLImageElement ? projSprite.naturalHeight : projSprite.height;
+        if (iw > 0 && ih > 0) {
+          const sc = computeSpriteScale(iw, ih, 'weapons-gfx/missile', false, false, projSprite);
+          const dh = ih * sc;
+          ctx.drawImage(projSprite, 0, -dh * 0.5, iw * sc, dh);
+        }
+      } else {
+        ctx.fillStyle = '#ff9d2e';
+        ctx.beginPath();
+        ctx.ellipse(4, 0, 5, 2.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2a2e30';
+        ctx.fillRect(-6, -2.5, 9, 5);
+      }
       ctx.restore();
+
+      if (b.timeout < BULLET_TIMEOUT - 7 && b.trail.length >= 2) {
+        ctx.save();
+        ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(b.trail[0].x, b.trail[0].y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
-    ctx.save();
-    ctx.translate(b.x + b.vx, b.y + b.vy);
-    ctx.rotate(ang);
-    const projSprite = getWeaponSpriteByName(['missile']);
-    if (projSprite) {
-      drawImgScaled(ctx, projSprite, 'weapons-gfx/missile', 0, 0);
-    } else {
-      ctx.fillStyle = '#ff9d2e';
-      ctx.beginPath();
-      ctx.ellipse(-4, 0, 5, 2.6, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#2a2e30';
-      ctx.fillRect(-3, -2.5, 9, 5);
-    }
-    ctx.restore();
     return;
   }
 
   if (b.style === 'thrownknife') {
+    // Exact Bullets.pas:1063-1073: pivot (4, 1), GfxDrawSprite negates Roto
     const roto = b.timeout / Math.PI;
     ctx.save();
-    ctx.translate(b.x + b.vx, b.y + b.vy);
-    ctx.rotate(b.stuck ? ang : b.vx >= 0 ? roto : -roto);
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.stuck ? ang : b.vx >= 0 ? -roto : roto);
     const knifeSprite = getWeaponSpriteByName(b.vx >= 0 ? ['knife'] : ['knife2', 'knife']);
     if (knifeSprite) {
-      drawImgScaled(ctx, knifeSprite, b.vx >= 0 ? 'weapons-gfx/knife' : 'weapons-gfx/knife2', 0, 0, 1, 1, 0, 1, true);
+      const iw = knifeSprite instanceof HTMLImageElement ? knifeSprite.naturalWidth : knifeSprite.width;
+      const ih = knifeSprite instanceof HTMLImageElement ? knifeSprite.naturalHeight : knifeSprite.height;
+      if (iw > 0 && ih > 0) {
+        const stem = b.vx >= 0 ? 'weapons-gfx/knife' : 'weapons-gfx/knife2';
+        const sc = computeSpriteScale(iw, ih, stem, false, true, knifeSprite);
+        const dh = ih * sc;
+        ctx.drawImage(knifeSprite, -4, -dh * 0.5, iw * sc, dh);
+      }
     } else {
       ctx.fillStyle = '#2b241d';
       ctx.fillRect(-7, -1.6, 5, 3.2);
@@ -1909,42 +1951,57 @@ function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][nu
   }
 
   if (b.style === 'arrow' || b.style === 'flamearrow') {
-    if (b.timeout >= BULLET_TIMEOUT - 2) return;
-    if (b.style === 'arrow' && b.timeout > ARROW_RESIST && b.trail.length >= 2) {
+    if (b.timeout < BULLET_TIMEOUT - 2) {
+      const px = b.x + b.vx;
+      const py = b.y + b.vy;
       ctx.save();
-      ctx.globalAlpha = Math.trunc(BULLETALPHA / 7) / 255;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(b.trail[0].x, b.trail[0].y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+      ctx.translate(px, py);
+      ctx.rotate(ang + Math.PI);
+      const arrowSprite = getWeaponSpriteByName(['arrow']);
+      if (arrowSprite) {
+        const iw = arrowSprite instanceof HTMLImageElement ? arrowSprite.naturalWidth : arrowSprite.width;
+        const ih = arrowSprite instanceof HTMLImageElement ? arrowSprite.naturalHeight : arrowSprite.height;
+        if (iw > 0 && ih > 0) {
+          const sc = computeSpriteScale(iw, ih, 'weapons-gfx/arrow', false, false, arrowSprite);
+          const dh = ih * sc;
+          ctx.drawImage(arrowSprite, 0, -dh * 0.5, iw * sc, dh);
+        }
+      } else {
+        ctx.strokeStyle = b.style === 'flamearrow' ? '#ff9624' : '#e6eef2';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(16, 0);
+        ctx.stroke();
+      }
       ctx.restore();
+
+      if (b.style === 'arrow' && b.timeout > ARROW_RESIST && b.trail.length >= 2) {
+        ctx.save();
+        ctx.globalAlpha = Math.trunc(BULLETALPHA / 7) / 255;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(b.trail[0].x, b.trail[0].y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
-    ctx.save();
-    ctx.translate(b.x + b.vx, b.y + b.vy);
-    ctx.rotate(ang);
-    const arrowSprite = getWeaponSpriteByName(['arrow']);
-    if (arrowSprite) {
-      drawImgScaled(ctx, arrowSprite, 'weapons-gfx/arrow', 0, 0);
-    } else {
-      ctx.strokeStyle = b.style === 'flamearrow' ? '#ff9624' : '#e6eef2';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(-10, 0);
-      ctx.lineTo(6, 0);
-      ctx.stroke();
-    }
-    ctx.restore();
     return;
   }
 
   if (b.style === 'flame') {
-    // Exact Bullets.pas:959-962: sparks-gfx/flames/explode{16 - trunc(timeout / 2)}
+    // Exact Bullets.pas:982-989: (x - 8, y - 17), sparks-gfx/flames/explode{16 - trunc(timeout / 2)}
     const frame = Math.max(1, Math.min(16, 16 - Math.trunc(b.timeout / 2)));
     const flameSprite = getSparkSprite(`flames/explode${frame}`);
     if (flameSprite) {
-      drawImgScaled(ctx, flameSprite, `sparks-gfx/flames/explode${frame}`, b.x, b.y);
+      const iw = flameSprite instanceof HTMLImageElement ? flameSprite.naturalWidth : flameSprite.width;
+      const ih = flameSprite instanceof HTMLImageElement ? flameSprite.naturalHeight : flameSprite.height;
+      if (iw > 0 && ih > 0) {
+        const sc = computeSpriteScale(iw, ih, `sparks-gfx/flames/explode${frame}`, false, false, flameSprite);
+        ctx.drawImage(flameSprite, b.x - 8, b.y - 17, iw * sc, ih * sc);
+      }
     } else {
       ctx.fillStyle = frame > 8 ? 'rgba(255, 130, 28, 0.85)' : 'rgba(255, 232, 95, 0.9)';
       ctx.beginPath();
@@ -1955,19 +2012,161 @@ function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][nu
   }
 
   if (b.style === 'shotgun') {
-    if (b.timeout >= BULLET_TIMEOUT - 2) return;
-    // Exact Bullets.pas:927-945: weapons-gfx/spas12-bullet sprite + white trail
-    const spasSprite = getWeaponSpriteByName(['spas12-bullet']);
-    if (spasSprite) {
+    // Exact Bullets.pas:925-946: skip first 3 ticks while inside barrel, draw from BulletPos + BulletVel
+    if (b.timeout < BULLET_TIMEOUT - 2) {
+      const px = b.x + b.vx;
+      const py = b.y + b.vy;
+      const spasSprite = getWeaponSpriteByName(['spas12-bullet']);
+      if (spasSprite) {
+        const iw = spasSprite instanceof HTMLImageElement ? spasSprite.naturalWidth : spasSprite.width;
+        const ih = spasSprite instanceof HTMLImageElement ? spasSprite.naturalHeight : spasSprite.height;
+        if (iw > 0 && ih > 0) {
+          const sc = computeSpriteScale(iw, ih, 'weapons-gfx/spas12-bullet', false, false, spasSprite);
+          const drawLen = iw * sc;
+          const dh = ih * sc;
+          ctx.save();
+          ctx.globalAlpha = 150 / 255;
+          ctx.translate(px, py);
+          ctx.rotate(ang + Math.PI);
+          ctx.drawImage(spasSprite, 0, -dh * 0.5, drawLen, dh);
+          ctx.restore();
+        }
+      } else {
+        const tailLen = Math.max(velLen, 6);
+        const tx = px - Math.cos(ang) * tailLen;
+        const ty = py - Math.sin(ang) * tailLen;
+        ctx.save();
+        ctx.globalAlpha = 180 / 255;
+        ctx.strokeStyle = '#ffdf9a';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (b.timeout < BULLET_TIMEOUT - 3 && b.trail.length >= 2) {
+        ctx.save();
+        ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(b.trail[0].x, b.trail[0].y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    return;
+  }
+
+  if (b.style === 'm2') {
+    // Exact Bullets.pas:1075-1106: skip first 3 ticks, draw from BulletPos + BulletVel
+    if (b.timeout < M2BULLET_TIMEOUT - 2) {
+      const px = b.x + b.vx;
+      const py = b.y + b.vy;
+      const bulletSprite = getWeaponSpriteByName(['bullet']);
+      const scaleX = Math.abs(velLen / BULLETTRAIL);
       ctx.save();
-      ctx.globalAlpha = 150 / 255;
-      drawImgScaled(ctx, spasSprite, 'weapons-gfx/spas12-bullet', b.x + b.vx, b.y + b.vy, 1, 1, ang);
+      ctx.globalAlpha = Math.min(255, BULLETALPHA * 2) / 255;
+      if (bulletSprite) {
+        const tinted = tintSprite(bulletSprite, 'bullet_m2', '#ffbf77') ?? bulletSprite;
+        const iw = tinted instanceof HTMLImageElement ? tinted.naturalWidth : tinted.width;
+        const ih = tinted instanceof HTMLImageElement ? tinted.naturalHeight : tinted.height;
+        if (iw > 0 && ih > 0) {
+          const sc = computeSpriteScale(iw, ih, 'weapons-gfx/bullet', false, false, bulletSprite);
+          const drawLen = iw * sc * scaleX;
+          const dh = ih * sc * 1.2;
+          ctx.translate(px, py);
+          ctx.rotate(ang + Math.PI);
+          ctx.drawImage(tinted, 0, -dh * 0.5, drawLen, dh);
+        }
+      } else {
+        const tailLen = Math.max(velLen, 10);
+        const tx = px - Math.cos(ang) * tailLen;
+        const ty = py - Math.sin(ang) * tailLen;
+        ctx.strokeStyle = '#ffbf77';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      if (b.timeout < M2BULLET_TIMEOUT - 13 && b.trail.length >= 2) {
+        ctx.save();
+        ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(b.trail[0].x, b.trail[0].y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.restore();
+
+        const smudge = getWeaponSpriteByName(['smudge']);
+        if (smudge) {
+          const iw = smudge instanceof HTMLImageElement ? smudge.naturalWidth : smudge.width;
+          const ih = smudge instanceof HTMLImageElement ? smudge.naturalHeight : smudge.height;
+          if (iw > 0 && ih > 0) {
+            const sVar = 1 + 0.35 * Math.sin(ticks * 0.25);
+            const sc = computeSpriteScale(iw, ih, 'weapons-gfx/smudge', false, false, smudge);
+            const sx = Math.abs(velLen / (sVar + 2.5));
+            const dh = ih * sc * sVar;
+            ctx.save();
+            ctx.globalAlpha = Math.trunc(BULLETALPHA / 6) / 255;
+            ctx.translate(b.x, b.y);
+            ctx.rotate(ang + Math.PI);
+            ctx.drawImage(smudge, 0, -dh * 0.5, iw * sc * sx, dh);
+            ctx.restore();
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  // Exact Bullets.pas:814-890: BULLET_STYLE_PLAIN — skip first 3 ticks while inside barrel, draw from BulletPos + BulletVel
+  if (b.timeout < BULLET_TIMEOUT - 2) {
+    const px = b.x + b.vx;
+    const py = b.y + b.vy;
+    const scaleX = velLen / BULLETTRAIL;
+    const rawAlpha = ((b.hitMultiply * scaleX * scaleX) / 4.63) * 255;
+    const alphaByte = Math.max(50, Math.min(230, Math.round(rawAlpha)));
+    const plainSprite = getWeaponBulletSprite(b.weaponId);
+    if (plainSprite) {
+      const iw = plainSprite instanceof HTMLImageElement ? plainSprite.naturalWidth : plainSprite.width;
+      const ih = plainSprite instanceof HTMLImageElement ? plainSprite.naturalHeight : plainSprite.height;
+      if (iw > 0 && ih > 0) {
+        const sc = computeSpriteScale(iw, ih, `weapons-gfx/${b.weaponId}-bullet`, false, false, plainSprite);
+        const drawLen = iw * sc * scaleX;
+        const dh = ih * sc;
+        ctx.save();
+        ctx.globalAlpha = alphaByte / 255;
+        ctx.translate(px, py);
+        ctx.rotate(ang + Math.PI);
+        ctx.drawImage(plainSprite, 0, -dh * 0.5, drawLen, dh);
+        ctx.restore();
+      }
+    } else {
+      const tailLen = Math.max(velLen, 10);
+      const tx = px - Math.cos(ang) * tailLen;
+      const ty = py - Math.sin(ang) * tailLen;
+      ctx.save();
+      ctx.globalAlpha = alphaByte / 255;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = b.weaponId === 'barrett' ? 2.4 : 1.6;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(px, py);
+      ctx.stroke();
       ctx.restore();
     }
-    if (b.timeout < BULLET_TIMEOUT - 3 && b.trail.length >= 2) {
+    if (b.trail.length >= 2 && b.timeout < BULLET_TIMEOUT - 7) {
       ctx.save();
-      ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
-      ctx.strokeStyle = '#ffffff';
+      ctx.globalAlpha = Math.trunc(BULLETALPHA / 2) / 255;
+      ctx.strokeStyle = (b.hitBodyId ?? 0) > 0 ? '#ffdddd' : '#ffffff';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.moveTo(b.trail[0].x, b.trail[0].y);
@@ -1975,98 +2174,6 @@ function drawBullet(ctx: CanvasRenderingContext2D, b: SoldatEngine['bullets'][nu
       ctx.stroke();
       ctx.restore();
     }
-    return;
-  }
-
-  if (b.style === 'm2') {
-    if (b.timeout >= M2BULLET_TIMEOUT - 2) return;
-    const bulletSprite = getWeaponSpriteByName(['bullet']);
-    const scaleX = velLen / BULLETTRAIL;
-    ctx.save();
-    ctx.globalAlpha = Math.min(255, BULLETALPHA * 2) / 255;
-    if (bulletSprite) {
-      const tinted = tintSprite(bulletSprite, 'bullet_m2', '#ffbf77') ?? bulletSprite;
-      ctx.translate(b.x + b.vx, b.y + b.vy);
-      ctx.rotate(ang);
-      const iw = tinted instanceof HTMLImageElement ? tinted.naturalWidth : tinted.width;
-      const ih = tinted instanceof HTMLImageElement ? tinted.naturalHeight : tinted.height;
-      if (iw > 0 && ih > 0) {
-        const sc = computeSpriteScale(iw, ih, 'weapons-gfx/bullet', false, false, bulletSprite);
-        ctx.drawImage(tinted, -iw * sc * scaleX * 0.5, -ih * sc * 0.6, iw * sc * scaleX, ih * sc * 1.2);
-      }
-    } else {
-      ctx.strokeStyle = '#ffbf77';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(b.x - b.vx, b.y - b.vy);
-      ctx.lineTo(b.x + b.vx, b.y + b.vy);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    if (b.timeout < M2BULLET_TIMEOUT - 13 && b.trail.length >= 2) {
-      ctx.save();
-      ctx.globalAlpha = Math.trunc(BULLETALPHA / 5) / 255;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(b.trail[0].x, b.trail[0].y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-      ctx.restore();
-
-      const smudge = getWeaponSpriteByName(['smudge']);
-      if (smudge) {
-        ctx.save();
-        ctx.globalAlpha = Math.trunc(BULLETALPHA / 6) / 255;
-        ctx.translate(b.x, b.y);
-        ctx.rotate(ang);
-        const sVar = 1 + 0.35 * Math.sin(ticks * 0.25);
-        const iw = smudge instanceof HTMLImageElement ? smudge.naturalWidth : smudge.width;
-        const ih = smudge instanceof HTMLImageElement ? smudge.naturalHeight : smudge.height;
-        if (iw > 0 && ih > 0) {
-          const sc = computeSpriteScale(iw, ih, 'weapons-gfx/smudge', false, false, smudge);
-          const sx = Math.abs(velLen / (sVar + 2.5));
-          ctx.drawImage(smudge, -iw * sc * sx * 0.5, -ih * sc * sVar * 0.5, iw * sc * sx, ih * sc * sVar);
-        }
-        ctx.restore();
-      }
-    }
-    return;
-  }
-
-  // Exact Bullets.pas:814-889 BULLET_STYLE_PLAIN (draw weapon *-bullet sprite when loaded)
-  if (b.timeout >= BULLET_TIMEOUT - 2) return;
-  const scaleX = velLen / BULLETTRAIL;
-  const rawAlpha = ((b.hitMultiply * scaleX * scaleX) / 4.63) * 255;
-  const alphaByte = Math.max(50, Math.min(230, Math.round(rawAlpha)));
-  const plainSprite = getWeaponBulletSprite(b.weaponId);
-  if (plainSprite) {
-    ctx.save();
-    ctx.globalAlpha = alphaByte / 255;
-    drawImgScaled(ctx, plainSprite, `weapons-gfx/${b.weaponId}-bullet`, b.x + b.vx, b.y + b.vy, scaleX, 1, ang);
-    ctx.restore();
-  } else if (b.trail.length >= 2) {
-    ctx.save();
-    ctx.globalAlpha = alphaByte / 255;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = b.weaponId === 'barrett' ? 2.4 : 1.6;
-    ctx.beginPath();
-    ctx.moveTo(b.x - b.vx, b.y - b.vy);
-    ctx.lineTo(b.x + b.vx, b.y + b.vy);
-    ctx.stroke();
-    ctx.restore();
-  }
-  if (b.trail.length >= 2 && b.timeout < BULLET_TIMEOUT - 7) {
-    ctx.save();
-    ctx.globalAlpha = Math.trunc(BULLETALPHA / 2) / 255;
-    ctx.strokeStyle = (b.hitBodyId ?? 0) > 0 ? '#ffdddd' : '#ffffff';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(b.trail[0].x, b.trail[0].y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-    ctx.restore();
   }
 }
 
