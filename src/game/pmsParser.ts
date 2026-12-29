@@ -533,6 +533,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     weatherCode === 1 ? 'rain' : weatherCode === 2 ? 'sandstorm' : weatherCode === 3 ? 'snow' : 'none';
 
   const cleanTitle = mapNameRec.value || fileName.replace(/\.pms$/i, '') || 'Custom Map';
+  const cleanFileStem = fileName.replace(/\.pms$/i, '');
   const id = `pms_${fileName.replace(/[^a-z0-9]/gi, '_').toLowerCase()}`;
 
   const skyTop = bgraToCss(bgColorTop, 1);
@@ -541,6 +542,7 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
   const map: MapDef = {
     id,
     name: cleanTitle,
+    fileName: cleanFileStem,
     subtitle: `Imported .PMS (v${version}) · ${polyCount} polys`,
     modes,
     width,

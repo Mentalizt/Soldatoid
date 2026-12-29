@@ -159,6 +159,7 @@ import type {
   DroppedWeapon,
   FlagState,
   GameConfig,
+  GameMode,
   HudSnapshot,
   KillFeedEntry,
   MapDef,
@@ -179,6 +180,7 @@ import {
   getWeaponDef,
   getWeaponKillName,
   PRIMARY_WEAPON_IDS,
+  SECONDARY_WEAPON_IDS,
 } from './weapons';
 
 export interface InputState {
@@ -266,7 +268,8 @@ export class SoldatEngine {
     this.map = getMapById(config.mapId);
     this.onHudUpdate = onHudUpdate;
     sound.setEnabled(config.soundEnabled);
-    sound.setVolume((config.soundVolume ?? 100) / 100);
+    sound.setVolume((config.soundVolume ?? 50) / 100);
+    sound.setDistantBattle(Boolean(config.distantBattle));
     this.svSniperLine = Boolean(config.sniperLine);
     this.uiSniperLine = Boolean(config.sniperLine);
     this.setupDemoMatch();
@@ -279,6 +282,17 @@ export class SoldatEngine {
     }
     if (partial.soundVolume !== undefined) {
       sound.setVolume(partial.soundVolume / 100);
+    }
+    if (partial.distantBattle !== undefined) {
+      sound.setDistantBattle(partial.distantBattle);
+    }
+    if (partial.botDifficulty !== undefined) {
+      const diffScale = partial.botDifficulty / BOTS_DIFFICULTY;
+      for (const p of this.players) {
+        if (!p.isBot) continue;
+        const baseAcc = p.bot.rawAccuracy ?? p.bot.accuracy;
+        p.bot.accuracy = Math.trunc(baseAcc * diffScale);
+      }
     }
     if (partial.sniperLine !== undefined) {
       this.svSniperLine = partial.sniperLine;
@@ -338,7 +352,8 @@ export class SoldatEngine {
     }
     sound.unlock();
     sound.setEnabled(this.config.soundEnabled);
-    sound.setVolume((this.config.soundVolume ?? 100) / 100);
+    sound.setVolume((this.config.soundVolume ?? 50) / 100);
+    sound.setDistantBattle(Boolean(this.config.distantBattle));
 
     this.map = getMapById(this.config.mapId);
     this.config.mapId = this.map.id;
@@ -369,13 +384,15 @@ export class SoldatEngine {
         : 0;
 
     // Create local player
+    const primaryWep = this.resolveAllowedWeapon(this.config.primaryWeapon, 'primary');
+    const secondaryWep = this.resolveAllowedWeapon(this.config.secondaryWeapon, 'secondary');
     const me = this.createPlayer(
       1,
       this.config.playerName.trim() || 'Major',
       false,
       playerTeam,
-      this.config.primaryWeapon,
-      this.config.secondaryWeapon,
+      primaryWep,
+      secondaryWep,
       {
         shirt: this.config.shirtColor,
         pants: this.config.pantsColor,
@@ -394,25 +411,51 @@ export class SoldatEngine {
 
     // Spawn bots balanced across teams (strictly from uploaded .bot files)
     const loadedBots = getLoadedBots();
-    if (loadedBots.length > 0 && this.config.botCount > 0) {
-      const teamCounts: Record<1 | 2 | 3 | 4, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
-      if (playerTeam >= 1 && playerTeam <= 4) {
-        teamCounts[playerTeam as 1 | 2 | 3 | 4] = 1;
-      }
-      const eligibleTeams: (1 | 2 | 3 | 4)[] = isFourTeam ? [1, 2, 3, 4] : [1, 2];
-      for (let i = 0; i < this.config.botCount; i++) {
-        let team: TeamId = 0;
-        if (isTeam) {
-          let bestTeam = eligibleTeams[0];
-          for (const t of eligibleTeams) {
-            if (teamCounts[t] < teamCounts[bestTeam]) {
-              bestTeam = t;
-            }
-          }
-          team = bestTeam;
-          teamCounts[bestTeam]++;
+    const selNames = this.config.selectedBots;
+    const selSet = selNames && selNames.length > 0 ? new Set(selNames) : null;
+    const matchedSelected = selSet ? loadedBots.filter((b) => selSet.has(b.name)) : [];
+    const hasSelectedBots = matchedSelected.length > 0;
+    const botPool = hasSelectedBots ? matchedSelected : loadedBots;
+    if (botPool.length > 0 && isTeam && !hasSelectedBots && this.config.teamBotMode) {
+      const plan: { team: 1 | 2 | 3 | 4; count: number }[] = isFourTeam
+        ? [
+            { team: 1, count: Math.max(0, this.config.botsAlpha ?? 0) },
+            { team: 2, count: Math.max(0, this.config.botsBravo ?? 0) },
+            { team: 3, count: Math.max(0, this.config.botsCharlie ?? 0) },
+            { team: 4, count: Math.max(0, this.config.botsDelta ?? 0) },
+          ]
+        : [
+            { team: 1, count: Math.max(0, this.config.botsAlpha ?? 0) },
+            { team: 2, count: Math.max(0, this.config.botsBravo ?? 0) },
+          ];
+      let spawnedIdx = 0;
+      for (const entry of plan) {
+        for (let k = 0; k < entry.count; k++) {
+          this.spawnBot(spawnedIdx++, entry.team);
         }
-        this.spawnBot(i, team);
+      }
+    } else {
+      const botTargetCount = hasSelectedBots ? botPool.length : this.config.botCount;
+      if (botPool.length > 0 && botTargetCount > 0) {
+        const teamCounts: Record<1 | 2 | 3 | 4, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
+        if (playerTeam >= 1 && playerTeam <= 4) {
+          teamCounts[playerTeam as 1 | 2 | 3 | 4] = 1;
+        }
+        const eligibleTeams: (1 | 2 | 3 | 4)[] = isFourTeam ? [1, 2, 3, 4] : [1, 2];
+        for (let i = 0; i < botTargetCount; i++) {
+          let team: TeamId = 0;
+          if (isTeam) {
+            let bestTeam = eligibleTeams[0];
+            for (const t of eligibleTeams) {
+              if (teamCounts[t] < teamCounts[bestTeam]) {
+                bestTeam = t;
+              }
+            }
+            team = bestTeam;
+            teamCounts[bestTeam]++;
+          }
+          this.spawnBot(i, team);
+        }
       }
     }
 
@@ -424,9 +467,33 @@ export class SoldatEngine {
 
   public nextMap(): void {
     if (MAPS.length === 0) return;
-    const idx = MAPS.findIndex((m) => m.id === this.config.mapId);
-    const next = MAPS[(idx + 1) % MAPS.length];
+    const rotIds = this.config.mapRotation ?? [];
+    const pool =
+      rotIds.length > 0 ? MAPS.filter((m) => rotIds.includes(m.id)) : MAPS;
+    const activePool = pool.length > 0 ? pool : MAPS;
+    const idx = activePool.findIndex((m) => m.id === this.config.mapId);
+    const next = activePool[(idx + 1) % activePool.length];
     this.startMatch({ mapId: next.id });
+  }
+
+  private getActiveBotPool() {
+    const loaded = getLoadedBots();
+    const sel = this.config.selectedBots;
+    if (sel && sel.length > 0) {
+      const set = new Set(sel);
+      const filtered = loaded.filter((b) => set.has(b.name));
+      if (filtered.length > 0) return filtered;
+    }
+    return loaded;
+  }
+
+  private resolveAllowedWeapon(id: WeaponId, category: 'primary' | 'secondary'): WeaponId {
+    const disabled = this.config.disabledWeapons;
+    if (!disabled || disabled.length === 0) return id;
+    const disabledSet = new Set(disabled);
+    if (!disabledSet.has(id)) return id;
+    const list = category === 'primary' ? PRIMARY_WEAPON_IDS : SECONDARY_WEAPON_IDS;
+    return list.find((w) => !disabledSet.has(w)) ?? id;
   }
 
   public setPaused(paused: boolean): void {
@@ -436,27 +503,33 @@ export class SoldatEngine {
   }
 
   public toggleWeaponMenu(force?: boolean): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'menu') return;
     this.weaponMenuOpen = force !== undefined ? force : !this.weaponMenuOpen;
     this.emitHud();
   }
 
   public selectLoadout(primary: WeaponId, secondary: WeaponId, applyNow = false): void {
-    this.config.primaryWeapon = primary;
-    this.config.secondaryWeapon = secondary;
-    const me = this.getMyPlayer();
-    if (me) {
-      me.selectedPrimaryId = primary;
-      me.selectedSecondaryId = secondary;
-      if (applyNow && me.alive) {
-        const pDef = getWeaponDef(primary, this.config.realistic);
-        const sDef = getWeaponDef(secondary, this.config.realistic);
-        if (!me.holdingBow) {
-          me.primary = this.makeSlot(pDef.id);
+    const allowedPrimary = this.resolveAllowedWeapon(primary, 'primary');
+    const allowedSecondary = this.resolveAllowedWeapon(secondary, 'secondary');
+    this.config.primaryWeapon = allowedPrimary;
+    this.config.secondaryWeapon = allowedSecondary;
+    if (this.phase === 'playing') {
+      const me = this.getMyPlayer();
+      if (me) {
+        me.selectedPrimaryId = allowedPrimary;
+        me.selectedSecondaryId = allowedSecondary;
+        if (applyNow && me.alive) {
+          const pDef = getWeaponDef(allowedPrimary, this.config.realistic);
+          const sDef = getWeaponDef(allowedSecondary, this.config.realistic);
+          const advanceReq = Math.max(1, this.config.advanceAmount ?? 2);
+          const primaryUnlocked = !this.config.advanceMode || me.kills >= advanceReq;
+          if (!me.holdingBow) {
+            me.primary = primaryUnlocked ? this.makeSlot(pDef.id) : this.makeSlot('noweapon');
+            me.activeSlot = primaryUnlocked ? 'primary' : 'secondary';
+          }
+          me.secondary = this.makeSlot(sDef.id);
+          sound.playWeaponSwitch();
         }
-        me.secondary = this.makeSlot(sDef.id);
-        me.activeSlot = 'primary';
-        sound.playWeaponSwitch();
       }
     }
     this.weaponMenuOpen = false;
@@ -917,6 +990,7 @@ export class SoldatEngine {
         favSecondary: secondaryId,
         friend: look.friend,
         accuracy: look.accuracy,
+        rawAccuracy: (look as { rawAccuracy?: number }).rawAccuracy ?? look.accuracy,
         grenadeFreq: look.grenadeFreq ?? 0,
         onStartUse: look.onStartUse ?? 0,
         camper: look.camper ?? 0,
@@ -944,13 +1018,18 @@ export class SoldatEngine {
   }
 
   private spawnBot(rosterIdx: number, team: TeamId): Player | null {
-    const loadedBots = getLoadedBots();
-    if (loadedBots.length === 0) return null;
-    const info = loadedBots[rosterIdx % loadedBots.length];
+    const pool = this.getActiveBotPool();
+    if (pool.length === 0) return null;
+    const info = pool[rosterIdx % pool.length];
     const diffScale = (this.config.botDifficulty ?? BOTS_DIFFICULTY) / BOTS_DIFFICULTY;
-    const botLook = diffScale === 1 ? info : { ...info, accuracy: Math.trunc(info.accuracy * diffScale) };
+    const botLook = {
+      ...info,
+      rawAccuracy: info.accuracy,
+      accuracy: Math.trunc(info.accuracy * diffScale),
+    };
     const id = this.nextId++;
-    const p = this.createPlayer(id, info.name, true, team, info.favPrimary, info.favSecondary, botLook);
+    const favSecondary = this.resolveAllowedWeapon(info.favSecondary, 'secondary');
+    const p = this.createPlayer(id, info.name, true, team, info.favPrimary, favSecondary, botLook);
     if (info.jetColor) p.jetColor = info.jetColor;
     this.players.push(p);
     this.placeAtSpawn(p);
@@ -1047,6 +1126,16 @@ export class SoldatEngine {
     p.hasCigar = 0;
     p.idleTime = DEFAULT_IDLETIME;
     p.idleRandom = -1;
+    // Exact Sprites.pas:3738-3750 OnStartUse smoke/cigar idle pose override for bots
+    if (p.isBot && p.bot.onStartUse !== undefined && p.bot.onStartUse !== 255) {
+      if (p.bot.onStartUse === 1) {
+        p.idleTime = 0;
+        p.idleRandom = 1;
+      } else if (p.bot.onStartUse === 2) {
+        p.idleTime = 0;
+        p.idleRandom = 0;
+      }
+    }
     this.healthCooldowns.delete(p.id);
     p.holdingBow = false;
     p.hasKnife = true;
@@ -1063,9 +1152,82 @@ export class SoldatEngine {
       p.bot.currentWaypoint = 0;
       p.bot.fallSave = 0;
     }
-    p.primary = this.makeSlot(p.selectedPrimaryId);
-    p.secondary = this.makeSlot(p.selectedSecondaryId);
-    p.activeSlot = 'primary';
+    const advanceReq = Math.max(1, this.config.advanceAmount ?? 2);
+    const primaryUnlocked = !this.config.advanceMode || p.kills >= advanceReq;
+    if (p.isBot) {
+      // Exact Sprites.pas:3678-3757 bot weapon selection & randomization on every respawn
+      const disabledSet = new Set(this.config.disabledWeapons ?? []);
+      const isAllowed = (id: WeaponId) => !disabledSet.has(id);
+      const allowedPrimaries = PRIMARY_WEAPON_IDS.filter((w) => isAllowed(w));
+      const allowedSecondaries = SECONDARY_WEAPON_IDS.filter((w) => isAllowed(w));
+      const weaponsInGame = allowedPrimaries.length + allowedSecondaries.length;
+      const fav = p.bot.favPrimary;
+      const isSecondaryFav =
+        fav === 'colt' || fav === 'knife' || fav === 'chainsaw' || fav === 'law';
+      let chosenPrimary: WeaponId = p.selectedPrimaryId;
+      let chosenSecondary: WeaponId = isAllowed(p.selectedSecondaryId)
+        ? p.selectedSecondaryId
+        : 'noweapon';
+
+      if (
+        fav !== 'noweapon' &&
+        fav !== 'knife' &&
+        fav !== 'chainsaw' &&
+        fav !== 'law' &&
+        !p.dummy
+      ) {
+        if (allowedPrimaries.length > 0) {
+          let guard = 0;
+          do {
+            if (Math.floor(Math.random() * 2) === 0) {
+              chosenPrimary = fav;
+            } else {
+              chosenPrimary = PRIMARY_WEAPON_IDS[Math.floor(Math.random() * 9)];
+            }
+            if (weaponsInGame < 6 && isAllowed('minigun')) {
+              chosenPrimary = 'minigun';
+            }
+            if (this.config.advanceMode) {
+              chosenPrimary = allowedPrimaries[0] ?? 'noweapon';
+              break;
+            }
+            guard++;
+          } while (
+            guard < 64 &&
+            chosenPrimary !== 'noweapon' &&
+            !isAllowed(chosenPrimary) &&
+            !this.config.advanceMode
+          );
+          if (chosenPrimary !== 'noweapon' && !isAllowed(chosenPrimary)) {
+            chosenPrimary = allowedPrimaries[0] ?? 'noweapon';
+          }
+        }
+      }
+      if (allowedPrimaries.length === 0) {
+        chosenPrimary = 'noweapon';
+      }
+      if (fav === 'noweapon' || isSecondaryFav || p.dummy) {
+        chosenPrimary = fav;
+        chosenSecondary = 'noweapon';
+      }
+      if (PRIMARY_WEAPON_IDS.includes(chosenPrimary) && !isAllowed(chosenPrimary)) {
+        chosenPrimary = 'noweapon';
+      }
+      if (weaponsInGame === 0) {
+        chosenPrimary = 'noweapon';
+      }
+      const effectivePrimary: WeaponId =
+        !primaryUnlocked && PRIMARY_WEAPON_IDS.includes(chosenPrimary)
+          ? 'noweapon'
+          : chosenPrimary;
+      p.primary = this.makeSlot(effectivePrimary);
+      p.secondary = this.makeSlot(chosenSecondary);
+      p.activeSlot = effectivePrimary !== 'noweapon' || chosenSecondary === 'noweapon' ? 'primary' : 'secondary';
+    } else {
+      p.primary = primaryUnlocked ? this.makeSlot(p.selectedPrimaryId) : this.makeSlot('noweapon');
+      p.secondary = this.makeSlot(p.selectedSecondaryId);
+      p.activeSlot = primaryUnlocked ? 'primary' : 'secondary';
+    }
     // Exact Sprites.pas:3858-3869: spawn parachute when clear air below exceeds PARA_DISTANCE - 10
     const groundBelow = raycastPolys(p.x, p.y, p.x, p.y + PARA_DISTANCE, this.map.polys, false, p.team, false);
     p.hasParachute = !groundBelow || dist(p.x, p.y, groundBelow.x, groundBelow.y) > PARA_DISTANCE - 10;
@@ -1291,10 +1453,12 @@ export class SoldatEngine {
     this.updateCursorText(input);
     this.updateCamera(input);
 
-    // Prune old killfeed & chat entries
+    // Prune old killfeed & chat entries (Cvar.pas:852,854 range 0..50)
     const now = performance.now();
-    this.killFeed = this.killFeed.filter((k) => now - k.timestamp < 9000).slice(-6);
-    this.chatMessages = this.chatMessages.filter((c) => now - c.timestamp < 14000).slice(-6);
+    const kfCap = Math.max(0, Math.min(50, this.config.killFeedLength ?? 15));
+    const chatCap = Math.max(0, Math.min(50, this.config.chatLength ?? 6));
+    this.killFeed = kfCap === 0 ? [] : this.killFeed.filter((k) => now - k.timestamp < 9000).slice(-kfCap);
+    this.chatMessages = chatCap === 0 ? [] : this.chatMessages.filter((c) => now - c.timestamp < 14000).slice(-chatCap);
 
     // Check HUD emit
     this.hudThrottle++;
@@ -3694,21 +3858,23 @@ export class SoldatEngine {
             }
           }
         }
-        for (const dw of this.droppedWeapons) {
-          if (!dw.collideWithBullets || !dw.skeleton) continue;
-          if ((dw.collideCount ?? 0) > 0) continue;
-          for (let part = 1; part <= 2; part++) {
-            const dp = dw.skeleton.pos[part];
-            const tHit = segmentCircleHit(b.px, b.py, b.x, b.y, dp.x, dp.y, FLAG_PART_RADIUS);
-            if (tHit.hit && dist(b.px, b.py, tHit.x, tHit.y) <= obstacleDist) {
-              const tvx = dp.x - dw.skeleton.oldPos[part].x;
-              const tvy = dp.y - dw.skeleton.oldPos[part].y;
-              dw.skeleton.pos[part].x += (b.vx - tvx) * pushScale;
-              dw.skeleton.pos[part].y += (b.vy - tvy) * pushScale;
-              dw.staticType = false;
-              dw.collideCount = THING_COLLISION_COOLDOWN;
-              sound.playBodyFall(false, this.getAttenuation(tHit.x, tHit.y));
-              break;
+        if (this.config.gunsCollide) {
+          for (const dw of this.droppedWeapons) {
+            if (!dw.collideWithBullets || !dw.skeleton) continue;
+            if ((dw.collideCount ?? 0) > 0) continue;
+            for (let part = 1; part <= 2; part++) {
+              const dp = dw.skeleton.pos[part];
+              const tHit = segmentCircleHit(b.px, b.py, b.x, b.y, dp.x, dp.y, FLAG_PART_RADIUS);
+              if (tHit.hit && dist(b.px, b.py, tHit.x, tHit.y) <= obstacleDist) {
+                const tvx = dp.x - dw.skeleton.oldPos[part].x;
+                const tvy = dp.y - dw.skeleton.oldPos[part].y;
+                dw.skeleton.pos[part].x += (b.vx - tvx) * pushScale;
+                dw.skeleton.pos[part].y += (b.vy - tvy) * pushScale;
+                dw.staticType = false;
+                dw.collideCount = THING_COLLISION_COOLDOWN;
+                sound.playBodyFall(false, this.getAttenuation(tHit.x, tHit.y));
+                break;
+              }
             }
           }
         }
@@ -4185,6 +4351,7 @@ export class SoldatEngine {
     // Exact Bullets.pas:2650-2656 ear-ringing trigger
     const meForHum = this.getMyPlayer();
     if (
+      Boolean(this.config.explosionEffect) &&
       this.phase === 'playing' &&
       meForHum &&
       meForHum.health > -50 &&
@@ -4389,19 +4556,21 @@ export class SoldatEngine {
         }
       }
     }
-    for (const dw of this.droppedWeapons) {
-      if (!dw.collideWithBullets || !dw.skeleton) continue;
-      for (let j = 1; j <= 4; j++) {
-        if (!dw.skeleton.active[j]) continue;
-        const ax = x - dw.skeleton.pos[j].x;
-        const ay = y - dw.skeleton.pos[j].y;
-        const sSq = ax * ax + ay * ay;
-        if (sSq < radiusSq) {
-          const s = Math.sqrt(sSq);
-          const scale = 0.5 * (1 / (s + 1)) * EXPLOSION_IMPACT_MULTIPLY;
-          dw.skeleton.oldPos[j].x += ax * scale;
-          dw.skeleton.oldPos[j].y += ay * scale;
-          dw.staticType = false;
+    if (this.config.gunsCollide) {
+      for (const dw of this.droppedWeapons) {
+        if (!dw.collideWithBullets || !dw.skeleton) continue;
+        for (let j = 1; j <= 4; j++) {
+          if (!dw.skeleton.active[j]) continue;
+          const ax = x - dw.skeleton.pos[j].x;
+          const ay = y - dw.skeleton.pos[j].y;
+          const sSq = ax * ax + ay * ay;
+          if (sSq < radiusSq) {
+            const s = Math.sqrt(sSq);
+            const scale = 0.5 * (1 / (s + 1)) * EXPLOSION_IMPACT_MULTIPLY;
+            dw.skeleton.oldPos[j].x += ax * scale;
+            dw.skeleton.oldPos[j].y += ay * scale;
+            dw.staticType = false;
+          }
         }
       }
     }
@@ -4573,9 +4742,20 @@ export class SoldatEngine {
     victim.alive = false;
     victim.deadTime = 0;
     victim.deaths++;
+    const isTeamMode =
+      this.config.mode === 'tm' ||
+      this.config.mode === 'ctf' ||
+      this.config.mode === 'inf' ||
+      this.config.mode === 'htf';
     victim.respawnTimer = this.config.survival
       ? SURVIVAL_RESPAWNTIME
-      : (this.config.respawnTimeSec !== undefined ? Math.max(0, this.config.respawnTimeSec) * TICK_RATE : DEFAULT_RESPAWN_TIME);
+      : isTeamMode
+        ? (this.config.waveRespawnTimeSec !== undefined
+            ? Math.max(0, this.config.waveRespawnTimeSec) * TICK_RATE
+            : 300)
+        : (this.config.respawnTimeSec !== undefined
+            ? Math.max(0, this.config.respawnTimeSec) * TICK_RATE
+            : DEFAULT_RESPAWN_TIME);
 
     if (victim.mountedGunId !== null) {
       const gun = this.stationaryGuns.find((g) => g.id === victim.mountedGunId);
@@ -4836,9 +5016,34 @@ export class SoldatEngine {
           }
         }
         const nextMultikill = attacker.multikillTimer > 0 ? attacker.multikillCount + 1 : 1;
+        const prevKills = attacker.kills;
         attacker.kills += pts;
         attacker.multikillCount = nextMultikill;
         attacker.multikillTimer = MULTIKILL_INTERVAL;
+
+        if (this.config.advanceMode) {
+          const advanceReq = Math.max(1, this.config.advanceAmount ?? 2);
+          if (
+            prevKills < advanceReq &&
+            attacker.kills >= advanceReq &&
+            attacker.alive &&
+            attacker.primary.id === 'noweapon' &&
+            !attacker.holdingBow
+          ) {
+            const unlockedId = this.resolveAllowedWeapon(attacker.selectedPrimaryId, 'primary');
+            attacker.primary = this.makeSlot(unlockedId);
+            attacker.activeSlot = 'primary';
+            if (attacker.id === this.myPlayerId) {
+              sound.playWeaponSwitch();
+              this.showBigMessage(
+                `${getWeaponDef(unlockedId, this.config.realistic).name} unlocked!`,
+                undefined,
+                BONUS_MESSAGE_COLOR,
+                KILLMESSAGEWAIT
+              );
+            }
+          }
+        }
 
         if (this.config.mode === 'tm') {
           if (attacker.team === 1) this.alphaScore++;
@@ -5110,6 +5315,11 @@ export class SoldatEngine {
         ) {
           continue;
         }
+        if (item.kind === 'berserker' && this.config.bonusBerserker === false) continue;
+        if (item.kind === 'predator' && this.config.bonusPredator === false) continue;
+        if (item.kind === 'flamegod' && this.config.bonusFlamegod === false) continue;
+        if (item.kind === 'vest' && this.config.bonusVest === false) continue;
+        if (item.kind === 'clusters' && this.config.bonusCluster === false) continue;
         if (item.kind === 'medkit' && (p.health >= p.maxHealth || (this.healthCooldowns.get(p.id) ?? 0) > 0)) continue;
         if (
           item.kind === 'grenades' &&
@@ -6065,11 +6275,12 @@ export class SoldatEngine {
 
       kept.push(pt);
     }
-    this.particles = kept.slice(-420);
+    const maxP = Math.max(0, Math.min(557, this.config.maxParticles ?? 557));
+    this.particles = maxP === 0 ? [] : kept.slice(-maxP);
   }
 
   private updateWeather(): void {
-    if (this.map.theme.weather === 'none') return;
+    if (this.map.theme.weather === 'none' || this.config.weatherEffects === false) return;
     for (const d of this.weatherDrops) {
       d.x += d.drift;
       d.y += d.speed;
@@ -6659,9 +6870,6 @@ export class SoldatEngine {
           if (this.config.mode === 'rambo' && !bot.holdingBow) {
             continue;
           }
-          if (isTeam && bot.team !== 0 && p.team === bot.team) {
-            continue;
-          }
           b.targetId = p.id;
           target = p;
           if (p.alive) dBest = d2;
@@ -6670,6 +6878,10 @@ export class SoldatEngine {
           if (!p.alive) {
             out.grenade = false;
             out.dropWeapon = false;
+          }
+          // Exact AI.pas:617-620: closer teammate in LOS masks targets behind them
+          if (isTeam && bot.team !== 0 && p.team === bot.team) {
+            seeClosest = false;
           }
         }
       }
@@ -6838,12 +7050,13 @@ export class SoldatEngine {
           }
 
           const slot = this.getActiveSlot(bot);
+          const holstered = bot.activeSlot === 'primary' ? bot.secondary : bot.primary;
           const effId: WeaponId = slot.id === 'knife' && !bot.hasKnife ? 'noweapon' : slot.id;
           const botsDifficulty = this.config.botDifficulty ?? BOTS_DIFFICULTY;
           if (
             botsDifficulty < 201 &&
             (effId === 'colt' || effId === 'noweapon' || effId === 'knife' || effId === 'chainsaw' || effId === 'law') &&
-            bot.secondary.id !== 'noweapon'
+            holstered.id !== 'noweapon'
           ) {
             out.switchWeapon = true;
           }
@@ -7250,7 +7463,7 @@ export class SoldatEngine {
           if (teamAlive[1]) this.alphaScore++;
           if (teamAlive[2]) this.bravoScore++;
         } else if (this.config.mode === 'inf') {
-          if (teamAlive[1]) this.alphaScore += INF_REDAWARD;
+          if (teamAlive[1]) this.alphaScore += this.config.infRedAward ?? INF_REDAWARD;
           const alphaCount = this.players.filter((pl) => pl.team === 1).length;
           const bravoCount = this.players.filter((pl) => pl.team === 2).length;
           if (alphaCount > bravoCount) {
@@ -7422,7 +7635,8 @@ export class SoldatEngine {
       isSystem,
       timestamp: performance.now(),
     });
-    this.chatMessages = this.chatMessages.slice(-8);
+    const chatCap = Math.max(0, Math.min(50, this.config.chatLength ?? 6));
+    this.chatMessages = chatCap === 0 ? [] : this.chatMessages.slice(-chatCap);
     this.emitHud();
   }
 
@@ -7653,11 +7867,33 @@ export class SoldatEngine {
           this.startMatch({ survival: arg === '1' });
         }
         break;
+      case 'advance':
+      case 'sv_advancemode':
+        if (arg === '0' || arg === '1') {
+          this.startMatch({ advanceMode: arg === '1' });
+        }
+        break;
       case 'sv_friendlyfire':
         if (arg === '0' || arg === '1') {
           this.config.friendlyFire = arg === '1';
         }
         break;
+      case 'respawntime':
+      case 'sv_respawntime': {
+        const s = parseInt(arg, 10);
+        if (!Number.isNaN(s) && s >= 0 && s <= 60) {
+          this.config.respawnTimeSec = s;
+        }
+        break;
+      }
+      case 'waverespawntime':
+      case 'sv_waverespawntime': {
+        const s = parseInt(arg, 10);
+        if (!Number.isNaN(s) && s >= 0 && s <= 60) {
+          this.config.waveRespawnTimeSec = s;
+        }
+        break;
+      }
       case 'sv_bonus_frequency': {
         const val = parseInt(arg, 10);
         if (val >= 0 && val <= 5) {
@@ -7691,7 +7927,27 @@ export class SoldatEngine {
       case 'sv_htf_limit': {
         const n = parseInt(arg, 10);
         if (!Number.isNaN(n) && n >= 0 && n <= 9999) {
-          this.config.scoreLimit = n;
+          const targetMode: GameMode =
+            cmd === 'sv_dm_limit'
+              ? 'dm'
+              : cmd === 'sv_pm_limit'
+                ? 'pm'
+                : cmd === 'sv_tm_limit'
+                  ? 'tm'
+                  : cmd === 'sv_ctf_limit'
+                    ? 'ctf'
+                    : cmd === 'sv_rm_limit'
+                      ? 'rambo'
+                      : cmd === 'sv_inf_limit'
+                        ? 'inf'
+                        : 'htf';
+          this.config.modeScoreLimits = {
+            ...(this.config.modeScoreLimits ?? {}),
+            [targetMode]: n,
+          };
+          if (this.config.mode === targetMode) {
+            this.config.scoreLimit = n;
+          }
         }
         break;
       }

@@ -8,6 +8,10 @@ interface HudOverlayProps {
   hud: HudSnapshot;
   soundEnabled: boolean;
   showKillFeed?: boolean;
+  killFeedLength?: number;
+  showChat?: boolean;
+  chatLength?: number;
+  statusAlpha?: number;
   touchEnabled: boolean;
   chatOpen: boolean;
   chatInitialValue: string;
@@ -48,6 +52,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   hud,
   soundEnabled,
   showKillFeed = true,
+  killFeedLength = 15,
+  showChat = true,
+  chatLength = 6,
+  statusAlpha = 78,
   touchEnabled,
   chatOpen,
   chatInitialValue,
@@ -238,9 +246,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
 
         {/* Classic OpenSoldat left-aligned text console */}
-        {(hud.chatMessages.length > 0 || chatOpen) && (
+        {((showChat && hud.chatMessages.length > 0) || chatOpen) && (
           <div className="pointer-events-none flex flex-col gap-0.5 mt-0.5">
-            {hud.chatMessages.map((msg) => (
+            {(showChat && Math.max(0, Math.min(50, chatLength)) > 0
+              ? hud.chatMessages.slice(-Math.max(0, Math.min(50, chatLength)))
+              : []
+            ).map((msg) => (
               <div
                 key={msg.id}
                 className="text-[10px] sm:text-[11px] leading-tight font-mono-hud text-[#f0f0f0]"
@@ -299,7 +310,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             : { right: pctX(640 - 595), top: pctY(60) }
         }
       >
-        {hud.killFeed.slice(touchEnabled ? -3 : -6).map((entry) => {
+        {(Math.max(0, Math.min(50, killFeedLength)) > 0
+          ? hud.killFeed.slice(-Math.max(0, Math.min(50, killFeedLength)))
+          : []
+        ).map((entry) => {
           const entryGun = entry.weaponId ? getInterfaceGunSprite(entry.weaponId) : null;
           return (
             <div
@@ -456,7 +470,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* DESKTOP BOTTOM INTERFACE — EXACT OpenSoldat InterfaceGraphics.pas 640x480 proportional positions */}
       {!touchEnabled ? (
-        <div className="fixed inset-0 z-10 pointer-events-none">
+        <div
+          className="fixed inset-0 z-10 pointer-events-none"
+          style={{ opacity: Math.min(1, Math.max(0.2, statusAlpha / 100)) }}
+        >
           {/* HealthIco (5, 439) */}
           <div className="absolute" style={{ left: pctX(5), top: pctY(439) }}>
             {healthIco ? (
@@ -628,7 +645,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       ) : (
         /* TOUCH MODE: Keep bottom-left joystick & bottom-right buttons untouched — compact centered OpenSoldat bar strip with .smod textures */
-        <div className="fixed bottom-1.5 left-1/2 -translate-x-1/2 z-10 pointer-events-none flex flex-col items-center gap-[3px] w-[204px]">
+        <div
+          className="fixed bottom-1.5 left-1/2 -translate-x-1/2 z-10 pointer-events-none flex flex-col items-center gap-[3px] w-[204px]"
+          style={{ opacity: Math.min(1, Math.max(0.2, statusAlpha / 100)) }}
+        >
           <div className="flex items-center gap-1 w-full">
             {healthIco && <SpriteIcon sprite={healthIco} width={12} height={12} className="shrink-0" />}
             <div className="flex-1 h-[8px] relative overflow-hidden">

@@ -12,6 +12,7 @@ class SoundEngine {
   private masterGain: GainNode | null = null;
   private lastJetTick = 0;
   private grenadeEffectTimer = 0;
+  private distantBattle = true;
 
   private rawSoundBytes = new Map<string, ArrayBuffer>();
   private decodedSounds = new Map<string, AudioBuffer>();
@@ -51,6 +52,10 @@ class SoundEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.enabled ? 0.45 * this.volume : 0, this.ctx.currentTime, 0.02);
     }
+  }
+
+  public setDistantBattle(enabled: boolean): void {
+    this.distantBattle = enabled;
   }
 
   public registerCustomSound(stem: string, data: ArrayBuffer): void {
@@ -548,7 +553,7 @@ class SoundEngine {
   }
 
   public playDistGun(distRatio: number): void {
-    if (distRatio <= 0.5) return;
+    if (!this.distantBattle || distRatio <= 0.5) return;
     const att = distRatio > 1 ? distRatio - 1 : 1 - 2 * distRatio;
     if (att > 1) return;
     const vol = Math.min(1, 1 - Math.max(0, att));
@@ -558,7 +563,7 @@ class SoundEngine {
   }
 
   public playDistExplosion(kind: 'fragnade' | 'm79' | 'cluster' | 'clustergrenade' | 'm2', distRatio: number): void {
-    if (distRatio <= 0.5) return;
+    if (!this.distantBattle || distRatio <= 0.5) return;
     const att = distRatio > 1 ? distRatio - 1 : 1 - 2 * distRatio;
     if (att > 1) return;
     const vol = Math.min(1, 1 - Math.max(0, att));

@@ -1,10 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getAssetSummary, importGameFiles, onAssetPackChange } from '../game/assetPack';
+import { getAssetSummary, getLoadedBots, importGameFiles, onAssetPackChange } from '../game/assetPack';
 import { BOTS_DIFFICULTY, DEFAULT_MAX_GRENADES, DEFAULT_SKINCOLOR, INF_REDAWARD } from '../game/constants';
-import { MAPS } from '../game/maps';
-import type { GameConfig, GameMode, TeamId } from '../game/types';
-import { getWeaponDef } from '../game/weapons';
+import {
+  filterMapsBySearch,
+  getDefaultMapFilterForMode,
+  MAPS,
+  pickPreferredMapForMode,
+} from '../game/maps';
+import type { GameConfig, GameMode, TeamId, WeaponId } from '../game/types';
+import { getWeaponDef, PRIMARY_WEAPON_IDS, SECONDARY_WEAPON_IDS } from '../game/weapons';
 import { GameFilesModal } from './GameFilesModal';
+import { PlayerPreview } from './PlayerPreview';
 
 interface MainMenuProps {
   config: GameConfig;
@@ -26,11 +32,11 @@ const MODES: { id: GameMode; label: string; desc: string; defaultScore: number }
 ];
 
 const BOT_DIFFICULTIES: { value: number; label: string }[] = [
-  { value: 300, label: 'Acemi' },
+  { value: 300, label: 'Çok Kolay' },
   { value: 200, label: 'Kolay' },
-  { value: 150, label: 'Orta' },
   { value: 100, label: 'Normal' },
-  { value: 50, label: 'İmkansız' },
+  { value: 50, label: 'Zor' },
+  { value: 10, label: 'İmkansız' },
 ];
 
 const TIME_LIMITS_MIN = [3, 5, 10, 15, 20, 30];
@@ -106,7 +112,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [pmsStatus, setPmsStatus] = useState<{ text: string; isError: boolean } | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [weaponsExpanded, setWeaponsExpanded] = useState(false);
+  const [botListMode, setBotListMode] = useState<boolean>(() => {
+    if (!config.selectedBots || config.selectedBots.length === 0) return false;
+    const loadedNames = new Set(getLoadedBots().map((b) => b.name));
+    return config.selectedBots.some((name) => loadedNames.has(name));
+  });
   const [assetSummary, setAssetSummary] = useState(() => getAssetSummary());
+  const [mapSearch, setMapSearch] = useState<string>(() => getDefaultMapFilterForMode(config.mode));
+  const prevModeRef = useRef<GameMode>(config.mode);
+
+  useEffect(() => {
+    if (prevModeRef.current !== config.mode) {
+      prevModeRef.current = config.mode;
+      setMapSearch(getDefaultMapFilterForMode(config.mode));
+    }
+  }, [config.mode]);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => {
     if (typeof document === 'undefined') return false;
     const doc = document as Document & { webkitFullscreenElement?: Element | null };
@@ -117,6 +138,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     setAssetSummary(getAssetSummary());
     return onAssetPackChange(() => setAssetSummary(getAssetSummary()));
   }, []);
+
+  useEffect(() => {
+    if (config.teamBotMode || !config.selectedBots || config.selectedBots.length === 0) return;
+    const loadedNames = new Set(getLoadedBots().map((b) => b.name));
+    if (config.selectedBots.some((name) => loadedNames.has(name))) {
+      setBotListMode(true);
+    }
+  }, [assetSummary, config.selectedBots, config.teamBotMode]);
 
   useEffect(() => {
     const syncFullscreen = () => {
@@ -165,7 +194,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       const res = await importGameFiles(files);
       e.target.value = '';
       if (res.firstMapId) {
-        onChange({ mapId: res.firstMapId });
+        const preferred = pickPreferredMapForMode(MAPS, config.mode, config.mapId);
+        onChange({ mapId: preferred?.id ?? res.firstMapId });
       }
       setPmsStatus({
         text:
@@ -188,19 +218,89 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const currentBotDifficulty = config.botDifficulty ?? BOTS_DIFFICULTY;
   const currentMaxGrenades = config.maxGrenades ?? DEFAULT_MAX_GRENADES;
   const currentRespawnSec = config.respawnTimeSec ?? 3;
+  const currentWaveRespawnSec = config.waveRespawnTimeSec ?? 4;
   const currentHealthCooldownSec = config.healthCooldownSec ?? 2;
   const currentBonusFrequency = config.bonusFrequency ?? (config.bonusesEnabled ? 3 : 0);
   const currentInfRedAward = config.infRedAward ?? INF_REDAWARD;
   const currentInfBlueLimitSec = config.infBlueLimitSec ?? 5;
   const currentHtfPointsTimeSec = config.htfPointsTimeSec ?? 5;
-  const currentSoundVolume = config.soundVolume ?? 100;
-  const currentMinimapAlpha = config.minimapAlpha ?? 72;
-  const currentMinimapScale = config.minimapScale ?? 100;
+  const currentSoundVolume = config.soundVolume ?? 50;
+  const currentMinimapAlpha = config.minimapAlpha ?? 90;
+  const currentStatusAlpha = config.statusAlpha ?? 78;
   const currentCameraZoom = config.cameraZoom ?? 0;
+  const currentForceBgColor1 = config.forceBgColor1 ?? '#0000ff';
+  const currentForceBgColor2 = config.forceBgColor2 ?? '#0000ff';
+  const currentAdvanceAmount = config.advanceAmount ?? 2;
+  const currentMaxParticles = config.maxParticles ?? 557;
+  const currentChatLength = config.chatLength ?? 6;
+  const currentKillFeedLength = config.killFeedLength ?? 15;
+  const loadedBots = getLoadedBots();
+  const loadedBotNames = new Set(loadedBots.map((b) => b.name));
+  const rawSelectedBots = config.selectedBots ?? [];
+  const currentSelectedBots = rawSelectedBots.filter((n) => loadedBotNames.has(n));
+  const loadedMapIds = new Set(MAPS.map((m) => m.id));
+  const filteredMaps = filterMapsBySearch(MAPS, mapSearch);
+  const currentMapRotation = (config.mapRotation ?? []).filter((id) => loadedMapIds.has(id));
+  const currentDisabledWeapons = config.disabledWeapons ?? [];
+  const currentTeamBotMode = Boolean(config.teamBotMode && isTeam && !botListMode);
+  const currentBotsAlpha = config.botsAlpha ?? 0;
+  const currentBotsBravo = config.botsBravo ?? 0;
+  const currentBotsCharlie = config.botsCharlie ?? 0;
+  const currentBotsDelta = config.botsDelta ?? 0;
+  const currentTeamBotTotal =
+    config.mode === 'tm'
+      ? currentBotsAlpha + currentBotsBravo + currentBotsCharlie + currentBotsDelta
+      : currentBotsAlpha + currentBotsBravo;
   const currentTimeMin = Math.round(config.timeLimitSec / 60);
   const currentSkinColor = config.skinColor ?? DEFAULT_SKINCOLOR;
   const currentHairStyle = config.hairStyle ?? 0;
   const currentChainStyle = config.chainStyle ?? 0;
+
+  const mergeSortedNums = (base: number[], extra: number) =>
+    Number.isFinite(extra) ? Array.from(new Set([...base, extra])).sort((a, b) => a - b) : base;
+
+  const totalWeaponsCount = PRIMARY_WEAPON_IDS.length + SECONDARY_WEAPON_IDS.length;
+  const enabledWeaponsCount =
+    totalWeaponsCount -
+    currentDisabledWeapons.filter(
+      (id) => PRIMARY_WEAPON_IDS.includes(id) || SECONDARY_WEAPON_IDS.includes(id)
+    ).length;
+
+  const toggleMapRotation = (mapId: string) => {
+    const exists = currentMapRotation.includes(mapId);
+    const next = exists
+      ? currentMapRotation.filter((id) => id !== mapId)
+      : [...currentMapRotation, mapId];
+    onChange({ mapRotation: next });
+  };
+
+  const toggleSelectedBot = (name: string) => {
+    const exists = currentSelectedBots.includes(name);
+    const next = exists
+      ? currentSelectedBots.filter((n) => n !== name)
+      : [...currentSelectedBots, name];
+    onChange({ selectedBots: next, botCount: next.length });
+  };
+
+  const toggleWeaponAllowed = (id: WeaponId, category: 'primary' | 'secondary') => {
+    const list = category === 'primary' ? PRIMARY_WEAPON_IDS : SECONDARY_WEAPON_IDS;
+    const isDisabled = currentDisabledWeapons.includes(id);
+    if (!isDisabled) {
+      const remaining = list.filter((w) => w !== id && !currentDisabledWeapons.includes(w));
+      if (remaining.length === 0) return;
+      const nextDisabled = [...currentDisabledWeapons, id];
+      const patch: Partial<GameConfig> = { disabledWeapons: nextDisabled };
+      if (category === 'primary' && config.primaryWeapon === id) {
+        patch.primaryWeapon = remaining[0];
+      }
+      if (category === 'secondary' && config.secondaryWeapon === id) {
+        patch.secondaryWeapon = remaining[0];
+      }
+      onChange(patch);
+    } else {
+      onChange({ disabledWeapons: currentDisabledWeapons.filter((w) => w !== id) });
+    }
+  };
 
   const navItems: { id: MenuTab; label: string }[] = [
     { id: 'game', label: 'Oyun' },
@@ -329,16 +429,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const savedLimit = config.modeScoreLimits?.[m.id];
+                        const nextFilter = getDefaultMapFilterForMode(m.id);
+                        setMapSearch(nextFilter);
+                        prevModeRef.current = m.id;
+                        const preferredMap = pickPreferredMapForMode(MAPS, m.id, config.mapId);
                         onChange({
                           mode: m.id,
                           playerTeam:
                             m.id !== 'tm' && (config.playerTeam === 3 || config.playerTeam === 4)
                               ? 1
                               : config.playerTeam,
-                          scoreLimit: m.defaultScore,
-                        })
-                      }
+                          scoreLimit: savedLimit !== undefined ? savedLimit : m.defaultScore,
+                          ...(preferredMap && preferredMap.id !== config.mapId ? { mapId: preferredMap.id } : {}),
+                        });
+                      }}
                       className={`min-h-[44px] [@media(max-height:520px)]:min-h-[38px] text-xs font-bold border whitespace-nowrap cursor-pointer transition-colors ${
                         config.mode === m.id
                           ? 'bg-[#b85d19] border-[#f4b876] text-white'
@@ -424,14 +530,32 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     <h2 className="text-[13px] font-bold text-[#f2eee0] truncate">
                       Harita {selectedMap ? `· ${selectedMap.name}` : ''}
                     </h2>
+                    {MAPS.length > 0 && (
+                      <div className="text-[11px] text-[#9aa898] tabular-nums">
+                        {currentMapRotation.length > 0
+                          ? `Rotasyon: ${currentMapRotation.length} harita`
+                          : 'Rotasyon: tüm haritalar'}
+                      </div>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => fileRef.current?.click()}
-                    className="min-h-[36px] px-2.5 text-xs font-bold text-[#f4c76c] border border-[#f4c76c]/45 bg-black/40 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Dosya Yükle
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {currentMapRotation.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ mapRotation: [] })}
+                        className="min-h-[36px] px-2 text-[11px] font-bold text-[#b8c4b6] border border-white/20 bg-black/40 whitespace-nowrap cursor-pointer"
+                      >
+                        Temizle
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      className="min-h-[36px] px-2.5 text-xs font-bold text-[#f4c76c] border border-[#f4c76c]/45 bg-black/40 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Dosya Yükle
+                    </button>
+                  </div>
                 </div>
 
                 {MAPS.length === 0 ? (
@@ -449,28 +573,75 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="max-h-[196px] [@media(max-height:520px)]:max-h-[140px] overflow-y-auto border border-white/15 bg-black/50 divide-y divide-white/10">
-                    {MAPS.map((m) => {
-                      const selected = config.mapId === m.id;
-                      return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={mapSearch}
+                        onChange={(e) => setMapSearch(e.target.value)}
+                        placeholder="Harita ara..."
+                        aria-label="Harita filtrele"
+                        className="flex-1 min-w-0 min-h-[36px] px-2.5 bg-black/55 border border-white/15 text-xs text-[#f2eee0] placeholder-[#7f8d7d] focus:outline-none focus:border-[#f4b876]"
+                      />
+                      {mapSearch !== '' && (
                         <button
-                          key={m.id}
                           type="button"
-                          onClick={() => onChange({ mapId: m.id })}
-                          className={`w-full min-h-[46px] px-3 py-2 flex items-center gap-2.5 text-left cursor-pointer ${
-                            selected ? 'bg-[#e07d2a]/28 text-white font-bold' : 'text-[#d0dad0]'
-                          }`}
+                          onClick={() => setMapSearch('')}
+                          aria-label="Harita filtresini temizle"
+                          className="min-h-[36px] px-2.5 text-[11px] font-bold text-[#b8c4b6] border border-white/20 bg-black/40 whitespace-nowrap cursor-pointer"
                         >
-                          <span
-                            className="w-4 h-4 shrink-0 border border-white/25"
-                            style={{
-                              background: `linear-gradient(180deg, ${m.theme.skyTop} 0%, ${m.theme.skyBottom} 100%)`,
-                            }}
-                          />
-                          <span className="text-sm truncate">{m.name}</span>
+                          Temizle
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
+                    <div className="max-h-[196px] [@media(max-height:520px)]:max-h-[140px] overflow-y-auto border border-white/15 bg-black/50 divide-y divide-white/10">
+                      {filteredMaps.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-xs text-[#9aa898]">
+                          Harita bulunamadı
+                        </div>
+                      ) : (
+                        filteredMaps.map((m) => {
+                          const selected = config.mapId === m.id;
+                          const inRotation = currentMapRotation.includes(m.id);
+                          return (
+                            <div
+                              key={m.id}
+                              className={`flex items-stretch ${selected ? 'bg-[#e07d2a]/28' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onChange({ mapId: m.id })}
+                                className={`flex-1 min-w-0 min-h-[46px] px-3 py-2 flex items-center gap-2.5 text-left cursor-pointer ${
+                                  selected ? 'text-white font-bold' : 'text-[#d0dad0]'
+                                }`}
+                              >
+                                <span
+                                  className="w-4 h-4 shrink-0 border border-white/25"
+                                  style={{
+                                    background: `linear-gradient(180deg, ${m.theme.skyTop} 0%, ${m.theme.skyBottom} 100%)`,
+                                  }}
+                                />
+                                <span className="text-sm truncate">{m.name}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleMapRotation(m.id)}
+                                aria-pressed={inRotation}
+                                aria-label={`${m.name} haritasını rotasyona ${inRotation ? 'çıkar' : 'ekle'}`}
+                                title={inRotation ? 'Rotasyondan çıkar' : 'Rotasyona ekle'}
+                                className={`min-w-[46px] min-h-[46px] px-2 border-l border-white/10 text-[11px] font-bold flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                                  inRotation
+                                    ? 'bg-[#2c5c3e] text-[#c9ffd2]'
+                                    : 'bg-black/30 text-[#8a9888]'
+                                }`}
+                              >
+                                {inRotation ? '✓' : '+'}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
                   </div>
                 )}
               </section>
@@ -480,13 +651,25 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 <h2 className="text-[13px] font-bold text-[#f2eee0]">Maç Ayarları</h2>
                 <div className="grid grid-cols-2 [@media(min-width:560px)]:grid-cols-3 gap-2.5">
                   <div className="col-span-2 [@media(min-width:560px)]:col-span-1 space-y-1">
-                    <div className="flex items-center justify-between text-xs text-[#b8c4b6]">
-                      <span>Bot Sayısı</span>
+                    <div className="flex items-center justify-between gap-2 text-xs text-[#b8c4b6]">
+                      <span>
+                        {botListMode && loadedBots.length > 0
+                          ? 'Seçili Botlar'
+                          : currentTeamBotMode
+                            ? 'Takım Botları'
+                            : 'Bot Sayısı'}
+                      </span>
                       <span className="font-mono-hud tabular-nums font-bold text-[#f2eee0]">
-                        {assetSummary.botCount === 0 ? 0 : config.botCount}
+                        {loadedBots.length === 0
+                          ? 0
+                          : botListMode
+                            ? currentSelectedBots.length
+                            : currentTeamBotMode
+                              ? currentTeamBotTotal
+                              : config.botCount}
                       </span>
                     </div>
-                    {assetSummary.botCount === 0 ? (
+                    {loadedBots.length === 0 ? (
                       <button
                         type="button"
                         onClick={() => setFilesOpen(true)}
@@ -495,14 +678,78 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         .bot dosyası yükle
                       </button>
                     ) : (
-                      <input
-                        type="range"
-                        min={0}
-                        max={31}
-                        value={config.botCount}
-                        onChange={(e) => onChange({ botCount: Number(e.target.value) })}
-                        className="w-full accent-[#e07d2a] cursor-pointer h-10"
-                      />
+                      <div className="space-y-1.5">
+                        <div className={`grid gap-1 ${isTeam ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBotListMode(false);
+                              const patch: Partial<GameConfig> = { teamBotMode: false };
+                              if (rawSelectedBots.length > 0) patch.selectedBots = [];
+                              onChange(patch);
+                            }}
+                            className={`min-h-[36px] text-[11px] font-bold border cursor-pointer truncate px-1 ${
+                              !botListMode && !currentTeamBotMode
+                                ? 'bg-[#b85d19] border-[#f4b876] text-white'
+                                : 'bg-black/45 border-white/15 text-[#9aa898]'
+                            }`}
+                          >
+                            Rastgele
+                          </button>
+                          {isTeam && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBotListMode(false);
+                                const patch: Partial<GameConfig> = { teamBotMode: true };
+                                if (rawSelectedBots.length > 0) patch.selectedBots = [];
+                                onChange(patch);
+                              }}
+                              className={`min-h-[36px] text-[11px] font-bold border cursor-pointer truncate px-1 ${
+                                currentTeamBotMode
+                                  ? 'bg-[#466344] border-[#8cc284] text-white'
+                                  : 'bg-black/45 border-white/15 text-[#9aa898]'
+                              }`}
+                            >
+                              Takım
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBotListMode(true);
+                              if (config.teamBotMode) onChange({ teamBotMode: false });
+                            }}
+                            className={`min-h-[36px] text-[11px] font-bold border cursor-pointer truncate px-1 ${
+                              botListMode
+                                ? 'bg-[#2c5c3e] border-[#7ce098] text-white'
+                                : 'bg-black/45 border-white/15 text-[#9aa898]'
+                            }`}
+                          >
+                            Liste
+                          </button>
+                        </div>
+                        {!botListMode && !currentTeamBotMode ? (
+                          <input
+                            type="range"
+                            min={0}
+                            max={32}
+                            value={config.botCount}
+                            onChange={(e) => onChange({ botCount: Number(e.target.value) })}
+                            className="w-full accent-[#e07d2a] cursor-pointer h-10"
+                          />
+                        ) : currentTeamBotMode ? (
+                          <div className="min-h-[40px] px-2.5 bg-black/45 border border-white/15 flex items-center text-[11px] text-[#c9ffd2]">
+                            Aşağıdan takım botlarını ayarlayın
+                          </div>
+                        ) : (
+                          <div className="min-h-[40px] px-2.5 bg-black/45 border border-white/15 flex items-center text-[11px] text-[#c9ffd2]">
+                            {currentSelectedBots.length > 0
+                              ? `${currentSelectedBots.length} bot seçili`
+                              : 'Aşağıdan bot seçin'}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -518,6 +765,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                           {d.label}
                         </option>
                       ))}
+                      {!BOT_DIFFICULTIES.some((d) => d.value === currentBotDifficulty) && (
+                        <option value={currentBotDifficulty}>Özel ({currentBotDifficulty})</option>
+                      )}
                     </select>
                   </label>
 
@@ -527,25 +777,41 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     </span>
                     <select
                       value={config.scoreLimit}
-                      onChange={(e) => onChange({ scoreLimit: Number(e.target.value) })}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        onChange({
+                          scoreLimit: val,
+                          modeScoreLimits: { ...(config.modeScoreLimits ?? {}), [config.mode]: val },
+                        });
+                      }}
                       className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
                     >
-                      {(config.mode === 'ctf' ? [3, 5, 10, 15, 20] : [10, 15, 25, 30, 40, 60, 80, 90, 120]).map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
+                      {Array.from(
+                        new Set([
+                          ...(config.mode === 'ctf' ? [3, 5, 10, 15, 20] : [10, 15, 25, 30, 40, 60, 80, 90, 120]),
+                          config.scoreLimit,
+                        ])
+                      )
+                        .sort((a, b) => a - b)
+                        .map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
                     </select>
                   </label>
 
                   <label className="block space-y-1">
                     <span className="block text-xs text-[#b8c4b6]">Süre Limiti</span>
                     <select
-                      value={TIME_LIMITS_MIN.includes(currentTimeMin) ? currentTimeMin : 10}
+                      value={Number.isFinite(currentTimeMin) && currentTimeMin > 0 ? currentTimeMin : 10}
                       onChange={(e) => onChange({ timeLimitSec: Number(e.target.value) * 60 })}
                       className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
                     >
-                      {TIME_LIMITS_MIN.map((min) => (
+                      {mergeSortedNums(
+                        TIME_LIMITS_MIN,
+                        Number.isFinite(currentTimeMin) && currentTimeMin > 0 ? currentTimeMin : 10
+                      ).map((min) => (
                         <option key={min} value={min}>
                           {min} dk
                         </option>
@@ -554,13 +820,21 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   </label>
 
                   <label className="block space-y-1">
-                    <span className="block text-xs text-[#b8c4b6]">Doğma Süresi</span>
+                    <span className="block text-xs text-[#b8c4b6]">
+                      {isTeam ? 'Dalga Doğma Süresi' : 'Doğma Süresi'}
+                    </span>
                     <select
-                      value={currentRespawnSec}
-                      onChange={(e) => onChange({ respawnTimeSec: Number(e.target.value) })}
+                      value={isTeam ? currentWaveRespawnSec : currentRespawnSec}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        onChange(isTeam ? { waveRespawnTimeSec: val } : { respawnTimeSec: val });
+                      }}
                       className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
                     >
-                      {[1, 2, 3, 4, 5, 6, 8, 10].map((s) => (
+                      {mergeSortedNums(
+                        isTeam ? [0, 1, 2, 3, 4, 5, 6, 8, 10, 15] : [0, 1, 2, 3, 4, 5, 6, 8, 10],
+                        isTeam ? currentWaveRespawnSec : currentRespawnSec
+                      ).map((s) => (
                         <option key={s} value={s}>
                           {s} sn
                         </option>
@@ -575,7 +849,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       onChange={(e) => onChange({ maxGrenades: Number(e.target.value) })}
                       className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
                     >
-                      {[0, 1, 2, 3, 4, 5].map((g) => (
+                      {mergeSortedNums([0, 1, 2, 3, 4, 5], currentMaxGrenades).map((g) => (
                         <option key={g} value={g}>
                           {g}
                         </option>
@@ -590,7 +864,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       onChange={(e) => onChange({ healthCooldownSec: Number(e.target.value) })}
                       className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
                     >
-                      {[0, 1, 2, 3, 5, 10].map((s) => (
+                      {mergeSortedNums([0, 1, 2, 3, 5, 10], currentHealthCooldownSec).map((s) => (
                         <option key={s} value={s}>
                           {s} sn
                         </option>
@@ -613,6 +887,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                           {bf.label}
                         </option>
                       ))}
+                      {!BONUS_FREQUENCIES.some((bf) => bf.value === currentBonusFrequency) && (
+                        <option value={currentBonusFrequency}>{currentBonusFrequency}</option>
+                      )}
                     </select>
                   </label>
 
@@ -625,7 +902,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                           onChange={(e) => onChange({ infRedAward: Number(e.target.value) })}
                           className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
                         >
-                          {[10, 20, 30, 40, 50].map((n) => (
+                          {mergeSortedNums([10, 20, 30, 40, 50], currentInfRedAward).map((n) => (
                             <option key={n} value={n}>
                               {n}
                             </option>
@@ -639,7 +916,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                           onChange={(e) => onChange({ infBlueLimitSec: Number(e.target.value) })}
                           className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
                         >
-                          {[1, 2, 3, 5, 10, 15, 20, 30].map((s) => (
+                          {mergeSortedNums([1, 2, 3, 5, 10, 15, 20, 30], currentInfBlueLimitSec).map((s) => (
                             <option key={s} value={s}>
                               {s} sn
                             </option>
@@ -657,7 +934,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         onChange={(e) => onChange({ htfPointsTimeSec: Number(e.target.value) })}
                         className="w-full min-h-[44px] px-2.5 bg-black/60 border border-white/20 text-sm text-[#f0f2ec] tabular-nums focus:outline-none focus:border-[#e07d2a]"
                       >
-                        {[1, 2, 3, 5, 10, 15, 20, 30].map((s) => (
+                        {mergeSortedNums([1, 2, 3, 5, 10, 15, 20, 30], currentHtfPointsTimeSec).map((s) => (
                           <option key={s} value={s}>
                             {s} sn
                           </option>
@@ -667,17 +944,100 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   )}
                 </div>
 
+                {botListMode && loadedBots.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-white/10">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#b8c4b6]">
+                        Bot Listesi ({currentSelectedBots.length}/{loadedBots.length})
+                      </span>
+                      {currentSelectedBots.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onChange({ selectedBots: [], botCount: 0 })}
+                          className="min-h-[32px] px-2 text-[11px] font-bold text-[#b8c4b6] border border-white/20 bg-black/40 cursor-pointer"
+                        >
+                          Temizle
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-[180px] overflow-y-auto border border-white/15 bg-black/50 divide-y divide-white/10 grid grid-cols-1 [@media(min-width:480px)]:grid-cols-2">
+                      {loadedBots.map((b) => {
+                        const active = currentSelectedBots.includes(b.name);
+                        return (
+                          <button
+                            key={b.name}
+                            type="button"
+                            onClick={() => toggleSelectedBot(b.name)}
+                            aria-pressed={active}
+                            className={`w-full min-h-[44px] px-3 flex items-center justify-between gap-2 text-left text-xs cursor-pointer border-r border-white/5 ${
+                              active ? 'bg-[#2c5c3e]/55 text-white font-bold' : 'text-[#c2cec0]'
+                            }`}
+                          >
+                            <span className="truncate">{b.name}</span>
+                            <span className="shrink-0 font-bold text-[11px]">
+                              {active ? '✓' : '+'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {currentTeamBotMode && loadedBots.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-white/10">
+                    <div className="text-xs font-semibold text-[#b8c4b6]">Takıma Göre Botlar</div>
+                    <div className={`grid gap-2 ${config.mode === 'tm' ? 'grid-cols-2 [@media(min-width:560px)]:grid-cols-4' : 'grid-cols-2'}`}>
+                      {(
+                        [
+                          { key: 'botsAlpha' as const, label: 'Alpha', value: currentBotsAlpha, tone: 'border-[#ff8686]/60 text-[#ffb8b8]' },
+                          { key: 'botsBravo' as const, label: 'Bravo', value: currentBotsBravo, tone: 'border-[#7fb2ff]/60 text-[#bad5ff]' },
+                          ...(config.mode === 'tm'
+                            ? [
+                                { key: 'botsCharlie' as const, label: 'Charlie', value: currentBotsCharlie, tone: 'border-[#f4f470]/60 text-[#ffffb8]' },
+                                { key: 'botsDelta' as const, label: 'Delta', value: currentBotsDelta, tone: 'border-[#74ff74]/60 text-[#b8ffb8]' },
+                              ]
+                            : []),
+                        ]
+                      ).map((tb) => (
+                        <div key={tb.key} className={`bg-black/45 border ${tb.tone} p-1.5 flex items-center justify-between gap-1`}>
+                          <button
+                            type="button"
+                            onClick={() => onChange({ [tb.key]: Math.max(0, tb.value - 1) })}
+                            aria-label={`${tb.label} bot azalt`}
+                            className="w-10 min-h-[42px] bg-black/50 border border-white/15 text-base font-bold text-white cursor-pointer"
+                          >
+                            -
+                          </button>
+                          <div className="text-center min-w-0">
+                            <div className="text-[10px] font-bold uppercase truncate">{tb.label}</div>
+                            <div className="font-mono-hud tabular-nums text-sm font-bold text-white">{tb.value}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onChange({ [tb.key]: Math.min(32, tb.value + 1) })}
+                            aria-label={`${tb.label} bot artır`}
+                            className="w-10 min-h-[42px] bg-black/50 border border-white/15 text-base font-bold text-white cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {currentBonusFrequency > 0 && (
                   <div className="space-y-1.5 pt-2 border-t border-white/10">
                     <div className="text-xs font-semibold text-[#b8c4b6]">Bonus Türleri</div>
                     <div className="grid grid-cols-3 [@media(min-width:560px)]:grid-cols-5 gap-1.5">
                       {(
                         [
-                          { key: 'bonusBerserker' as const, label: 'Berserker', active: config.bonusBerserker !== false },
-                          { key: 'bonusPredator' as const, label: 'Predator', active: config.bonusPredator !== false },
-                          { key: 'bonusFlamegod' as const, label: 'Flame God', active: config.bonusFlamegod !== false },
-                          { key: 'bonusVest' as const, label: 'Yelek', active: config.bonusVest !== false },
-                          { key: 'bonusCluster' as const, label: 'Cluster', active: config.bonusCluster !== false },
+                          { key: 'bonusBerserker' as const, label: 'Berserker', active: Boolean(config.bonusBerserker) },
+                          { key: 'bonusPredator' as const, label: 'Predator', active: Boolean(config.bonusPredator) },
+                          { key: 'bonusFlamegod' as const, label: 'Flame God', active: Boolean(config.bonusFlamegod) },
+                          { key: 'bonusVest' as const, label: 'Yelek', active: Boolean(config.bonusVest) },
+                          { key: 'bonusCluster' as const, label: 'Cluster', active: Boolean(config.bonusCluster) },
                         ]
                       ).map((b) => (
                         <button
@@ -711,6 +1071,33 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
                   )}
                   {renderToggleRow(
+                    'Advance Modu',
+                    'Oyuncular ikincil silahla başlar; yeterli öldürmede birincil silah açılır',
+                    Boolean(config.advanceMode),
+                    () => onChange({ advanceMode: !config.advanceMode }),
+                    'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                  )}
+                  {config.advanceMode && (
+                    <div className="min-h-[52px] px-3 py-2 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-[#f2eee0]">Advance Öldürme</div>
+                        <div className="text-[11px] text-[#9aa898] mt-0.5">Birincil silah için gereken öldürme sayısı</div>
+                      </div>
+                      <select
+                        value={currentAdvanceAmount}
+                        onChange={(e) => onChange({ advanceAmount: Number(e.target.value) })}
+                        className="min-h-[42px] px-3 bg-black/55 border border-white/20 text-xs font-bold text-[#ffe8a3] cursor-pointer shrink-0"
+                        aria-label="Advance Öldürme"
+                      >
+                        {mergeSortedNums([1, 2, 3, 4, 5], currentAdvanceAmount).map((n) => (
+                          <option key={n} value={n} className="bg-[#121614] text-[#f2eee0]">
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {renderToggleRow(
                     'Dost Ateşi',
                     'Takım arkadaşlarına hasar verilebilir',
                     config.friendlyFire,
@@ -737,26 +1124,111 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     config.botsChat !== false,
                     () => onChange({ botsChat: config.botsChat === false })
                   )}
+                  {renderToggleRow(
+                    'Silah Çarpışması',
+                    'Yerdeki silahlar mermi ve patlamalardan savrulsun',
+                    Boolean(config.gunsCollide),
+                    () => onChange({ gunsCollide: !config.gunsCollide })
+                  )}
                 </div>
+              </section>
+
+              {/* Allowed Weapons */}
+              <section className="pt-1 border-t border-white/10 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setWeaponsExpanded((v) => !v)}
+                  aria-expanded={weaponsExpanded}
+                  className="w-full min-h-[48px] px-3 bg-black/40 border border-white/15 flex items-center justify-between gap-2 text-left cursor-pointer"
+                >
+                  <span className="text-[13px] font-bold text-[#f2eee0]">İzinli Silahlar</span>
+                  <span className="text-xs font-mono-hud tabular-nums text-[#ffe8a3] whitespace-nowrap">
+                    {enabledWeaponsCount}/{totalWeaponsCount} {weaponsExpanded ? '▲' : '▼'}
+                  </span>
+                </button>
+                {weaponsExpanded && (
+                  <div className="bg-black/35 border border-white/10 p-3 space-y-3">
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-bold text-[#b8c4b6]">Birincil</div>
+                      <div className="grid grid-cols-2 [@media(min-width:560px)]:grid-cols-3 gap-1.5">
+                        {PRIMARY_WEAPON_IDS.map((id) => {
+                          const enabled = !currentDisabledWeapons.includes(id);
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => toggleWeaponAllowed(id, 'primary')}
+                              aria-pressed={enabled}
+                              className={`min-h-[42px] px-2 text-xs font-bold border text-left truncate cursor-pointer ${
+                                enabled
+                                  ? 'bg-[#2c5c3e] border-[#7ce098] text-white'
+                                  : 'bg-black/45 border-white/15 text-[#7f8e7d] line-through'
+                              }`}
+                            >
+                              {getWeaponDef(id, config.realistic).name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="space-y-1.5 pt-2 border-t border-white/10">
+                      <div className="text-[11px] font-bold text-[#b8c4b6]">İkincil</div>
+                      <div className="grid grid-cols-2 [@media(min-width:560px)]:grid-cols-4 gap-1.5">
+                        {SECONDARY_WEAPON_IDS.map((id) => {
+                          const enabled = !currentDisabledWeapons.includes(id);
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => toggleWeaponAllowed(id, 'secondary')}
+                              aria-pressed={enabled}
+                              className={`min-h-[42px] px-2 text-xs font-bold border text-left truncate cursor-pointer ${
+                                enabled
+                                  ? 'bg-[#2c5c3e] border-[#7ce098] text-white'
+                                  : 'bg-black/45 border-white/15 text-[#7f8e7d] line-through'
+                              }`}
+                            >
+                              {getWeaponDef(id, config.realistic).name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </section>
             </>
           )}
 
           {tab === 'player' && (
             <div className="space-y-4">
-              <section className="space-y-1.5">
-                <label className="block text-[13px] font-bold text-[#f2eee0]" htmlFor="player-name-input">
-                  Oyuncu Adı
-                </label>
-                <input
-                  id="player-name-input"
-                  type="text"
-                  maxLength={24}
-                  value={config.playerName}
-                  onChange={(e) => onChange({ playerName: e.target.value })}
-                  className="w-full min-h-[46px] px-3 bg-black/55 border border-white/20 text-sm text-[#f4f6f0] focus:outline-none focus:border-[#e07d2a]"
-                  placeholder="Major"
+              <section className="flex items-end gap-3">
+                <PlayerPreview
+                  shirtColor={config.shirtColor}
+                  pantsColor={config.pantsColor}
+                  skinColor={currentSkinColor}
+                  hairColor={config.hairColor}
+                  jetColor={config.jetColor}
+                  hairStyle={currentHairStyle}
+                  chainStyle={currentChainStyle}
+                  headStyle={config.headStyle}
+                  primaryWeapon={config.primaryWeapon}
+                  secondaryWeapon={config.secondaryWeapon}
                 />
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <label className="block text-[13px] font-bold text-[#f2eee0]" htmlFor="player-name-input">
+                    Oyuncu Adı
+                  </label>
+                  <input
+                    id="player-name-input"
+                    type="text"
+                    maxLength={24}
+                    value={config.playerName}
+                    onChange={(e) => onChange({ playerName: e.target.value })}
+                    className="w-full min-h-[46px] px-3 bg-black/55 border border-white/20 text-sm text-[#f4f6f0] focus:outline-none focus:border-[#e07d2a]"
+                    placeholder="Major"
+                  />
+                </div>
               </section>
 
               <section className="pt-1 border-t border-white/10">
@@ -897,6 +1369,18 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       className="w-full accent-[#e07d2a] cursor-pointer h-8"
                     />
                   </div>
+                  {renderToggleRow(
+                    'Patlama Efekti',
+                    'Yakın patlamada kulak çınlaması ve ses boğuklaşması',
+                    Boolean(config.explosionEffect),
+                    () => onChange({ explosionEffect: !config.explosionEffect })
+                  )}
+                  {renderToggleRow(
+                    'Uzak Çatışma Sesleri',
+                    'Uzak mesafedeki silah ve patlama ortam seslerini çal',
+                    Boolean(config.distantBattle),
+                    () => onChange({ distantBattle: !config.distantBattle })
+                  )}
                 </div>
               </section>
 
@@ -910,38 +1394,21 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     () => onChange({ showMinimap: !config.showMinimap })
                   )}
                   {config.showMinimap && (
-                    <>
-                      <div className="px-3 py-2.5 space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-[#f2eee0] font-semibold">Mini Harita Saydamlığı</span>
-                          <span className="font-mono-hud tabular-nums text-[#ffe8a3]">%{currentMinimapAlpha}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={20}
-                          max={100}
-                          step={5}
-                          value={currentMinimapAlpha}
-                          onChange={(e) => onChange({ minimapAlpha: Number(e.target.value) })}
-                          className="w-full accent-[#e07d2a] cursor-pointer h-8"
-                        />
+                    <div className="px-3 py-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#f2eee0] font-semibold">Mini Harita Saydamlığı</span>
+                        <span className="font-mono-hud tabular-nums text-[#ffe8a3]">%{currentMinimapAlpha}</span>
                       </div>
-                      <div className="px-3 py-2.5 space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-[#f2eee0] font-semibold">Mini Harita Ölçeği</span>
-                          <span className="font-mono-hud tabular-nums text-[#ffe8a3]">%{currentMinimapScale}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={50}
-                          max={150}
-                          step={10}
-                          value={currentMinimapScale}
-                          onChange={(e) => onChange({ minimapScale: Number(e.target.value) })}
-                          className="w-full accent-[#e07d2a] cursor-pointer h-8"
-                        />
-                      </div>
-                    </>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={currentMinimapAlpha}
+                        onChange={(e) => onChange({ minimapAlpha: Number(e.target.value) })}
+                        className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                      />
+                    </div>
                   )}
                   <div className="px-3 py-2.5 space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
@@ -972,12 +1439,79 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     config.showKillFeed !== false,
                     () => onChange({ showKillFeed: config.showKillFeed === false })
                   )}
+                  {config.showKillFeed !== false && (
+                    <div className="px-3 py-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#f2eee0] font-semibold">Öldürme Listesi Satır Sayısı</span>
+                        <span className="font-mono-hud tabular-nums text-[#ffe8a3]">{currentKillFeedLength}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={50}
+                        step={1}
+                        value={currentKillFeedLength}
+                        onChange={(e) => onChange({ killFeedLength: Number(e.target.value) })}
+                        className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                      />
+                    </div>
+                  )}
+                  {renderToggleRow(
+                    'Sohbet Konsolu',
+                    'Sol üstteki sistem ve bot mesajlarını göster',
+                    config.showChat !== false,
+                    () => onChange({ showChat: config.showChat === false })
+                  )}
+                  {config.showChat !== false && (
+                    <div className="px-3 py-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#f2eee0] font-semibold">Sohbet Satır Sayısı</span>
+                        <span className="font-mono-hud tabular-nums text-[#ffe8a3]">{currentChatLength}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={50}
+                        step={1}
+                        value={currentChatLength}
+                        onChange={(e) => onChange({ chatLength: Number(e.target.value) })}
+                        className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                      />
+                    </div>
+                  )}
                   {renderToggleRow(
                     'Ekran Dışı Göstergeler',
                     'Bayrak ve takım arkadaşı yön oklarını göster',
                     config.showPlayerIndicator !== false,
                     () => onChange({ showPlayerIndicator: config.showPlayerIndicator === false })
                   )}
+                  {renderToggleRow(
+                    'Hava Efektleri',
+                    'Yağmur, kar ve kum fırtınası efektlerini göster',
+                    config.weatherEffects !== false,
+                    () => onChange({ weatherEffects: config.weatherEffects === false })
+                  )}
+                  {renderToggleRow(
+                    'Yumuşak Kenarlar',
+                    'Harita poligon kenarlarını kenar dokusuyla yumuşat',
+                    Boolean(config.smoothEdges),
+                    () => onChange({ smoothEdges: !config.smoothEdges })
+                  )}
+                  <div className="px-3 py-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#f2eee0] font-semibold">Parçacık Limiti</span>
+                      <span className="font-mono-hud tabular-nums text-[#ffe8a3]">{currentMaxParticles}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={557}
+                      step={1}
+                      value={currentMaxParticles}
+                      onChange={(e) => onChange({ maxParticles: Number(e.target.value) })}
+                      className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                    />
+                  </div>
                   {renderToggleRow(
                     'Sniper Çizgisi',
                     'Nişan hattında kılavuz çizgisi göster',
@@ -991,6 +1525,50 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     Boolean(config.screenShake),
                     () => onChange({ screenShake: !config.screenShake }),
                     'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                  )}
+                  <div className="px-3 py-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#f2eee0] font-semibold">HUD Saydamlığı</span>
+                      <span className="font-mono-hud tabular-nums text-[#ffe8a3]">%{currentStatusAlpha}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={currentStatusAlpha}
+                      onChange={(e) => onChange({ statusAlpha: Number(e.target.value) })}
+                      className="w-full accent-[#e07d2a] cursor-pointer h-8"
+                    />
+                  </div>
+                  {renderToggleRow(
+                    'Özel Arka Plan',
+                    'Harita gökyüzü yerine sabit renk geçişi kullan',
+                    Boolean(config.forceBg),
+                    () => onChange({ forceBg: !config.forceBg }),
+                    'bg-[#466344] border-[#8cc284] text-white'
+                  )}
+                  {config.forceBg && (
+                    <div className="px-3 py-2.5 grid grid-cols-2 gap-2">
+                      <label className="min-h-[44px] px-2.5 bg-black/45 border border-white/15 flex items-center justify-between gap-2 text-xs text-[#e0e8de] cursor-pointer">
+                        <span>Üst Renk</span>
+                        <input
+                          type="color"
+                          value={currentForceBgColor1}
+                          onChange={(e) => onChange({ forceBgColor1: e.target.value })}
+                          className="w-8 h-7 bg-transparent border-0 cursor-pointer"
+                        />
+                      </label>
+                      <label className="min-h-[44px] px-2.5 bg-black/45 border border-white/15 flex items-center justify-between gap-2 text-xs text-[#e0e8de] cursor-pointer">
+                        <span>Alt Renk</span>
+                        <input
+                          type="color"
+                          value={currentForceBgColor2}
+                          onChange={(e) => onChange({ forceBgColor2: e.target.value })}
+                          className="w-8 h-7 bg-transparent border-0 cursor-pointer"
+                        />
+                      </label>
+                    </div>
                   )}
                 </div>
               </section>
@@ -1084,6 +1662,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
       {filesOpen && (
         <GameFilesModal
+          mode={config.mode}
           selectedMapId={config.mapId}
           onSelectMap={(mapId) => onChange({ mapId })}
           onClose={() => setFilesOpen(false)}

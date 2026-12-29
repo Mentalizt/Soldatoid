@@ -136,6 +136,7 @@ export interface MapTheme {
 export interface MapDef {
   id: string;
   name: string;
+  fileName?: string;
   subtitle: string;
   modes: GameMode[];
   width: number;
@@ -350,6 +351,7 @@ export interface Player {
     favPrimary: WeaponId;
     favSecondary: WeaponId;
     accuracy: number; // SharedConfig.pas:183-184 integer scaled by bots_difficulty / 100
+    rawAccuracy?: number; // Original unscaled Accuracy value from .bot file
     grenadeFreq: number; // SharedConfig.pas:186 Grenade_Frequency
     camper?: number; // SharedConfig.pas:195 Camping
     chatFreq?: number; // SharedConfig.pas:188-189
@@ -634,16 +636,26 @@ export interface GameConfig {
   headStyle: 'helmet' | 'hat' | 'none';
   soundEnabled: boolean;
   soundVolume?: number;
+  explosionEffect?: boolean;
+  distantBattle?: boolean;
   showMinimap: boolean;
   minimapAlpha?: number;
-  minimapScale?: number;
+  statusAlpha?: number;
+  forceBg?: boolean;
+  forceBgColor1?: string;
+  forceBgColor2?: string;
   showNames: boolean;
   showKillFeed?: boolean;
   showPlayerIndicator?: boolean;
   cameraZoom?: number;
+  mapRotation?: string[];
+  selectedBots?: string[];
+  disabledWeapons?: WeaponId[];
   botDifficulty?: number;
   botsChat?: boolean;
   respawnTimeSec?: number;
+  waveRespawnTimeSec?: number;
+  gunsCollide?: boolean;
   maxGrenades?: number;
   healthCooldownSec?: number;
   infRedAward?: number;
@@ -660,6 +672,20 @@ export interface GameConfig {
   chainStyle?: number;
   sniperLine?: boolean;
   screenShake?: boolean;
+  teamBotMode?: boolean;
+  botsAlpha?: number;
+  botsBravo?: number;
+  botsCharlie?: number;
+  botsDelta?: number;
+  modeScoreLimits?: Partial<Record<GameMode, number>>;
+  weatherEffects?: boolean;
+  smoothEdges?: boolean;
+  maxParticles?: number;
+  advanceMode?: boolean;
+  advanceAmount?: number;
+  showChat?: boolean;
+  chatLength?: number;
+  killFeedLength?: number;
 }
 
 export type AppPhase = 'menu' | 'playing' | 'paused' | 'ended';

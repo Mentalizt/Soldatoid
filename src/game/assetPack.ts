@@ -1252,6 +1252,18 @@ export function getTextureImage(name?: string): HTMLImageElement | HTMLCanvasEle
   );
 }
 
+export function getEdgeTextureImage(name?: string): HTMLImageElement | HTMLCanvasElement | null {
+  if (!name || PATH_IMAGE_CACHE.size === 0) return null;
+  const key = name.replace(/\\/g, '/').toLowerCase();
+  const base = baseName(key);
+  const stem = stripExt(base);
+  return (
+    PATH_IMAGE_CACHE.get(`textures/edges/${stem}`)?.img ??
+    PATH_IMAGE_CACHE.get(`textures/edges/${base}`)?.img ??
+    null
+  );
+}
+
 export function getTexturePattern(
   ctx: CanvasRenderingContext2D,
   name?: string

@@ -27,14 +27,36 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = f
   const bytesPerPixel = bpp >> 3;
   if (bytesPerPixel < 1 || bytesPerPixel > 4) return null;
 
-  let offset = 18 + idLength;
+  const colorMapEntryBytes = Math.ceil(colorMapDepth / 8);
+  const colorMapOffset = 18 + idLength;
+  let offset = colorMapOffset;
   if (colorMapType === 1) {
-    offset += colorMapLength * Math.ceil(colorMapDepth / 8);
+    offset += colorMapLength * colorMapEntryBytes;
   }
   if (offset >= bytes.length) return null;
 
+  const isIndexed = imageType === 1 || imageType === 9;
+  if (isIndexed && (colorMapType !== 1 || colorMapLength <= 0 || colorMapEntryBytes < 2 || colorMapEntryBytes > 4)) {
+    return null;
+  }
+
   const totalPixels = width * height;
   const rgba = new Uint8ClampedArray(totalPixels * 4);
+
+  const decodeColorAt = (srcOff: number, entryBytes: number): [number, number, number, number] => {
+    if (entryBytes === 4) {
+      return [bytes[srcOff + 2], bytes[srcOff + 1], bytes[srcOff], bytes[srcOff + 3]];
+    }
+    if (entryBytes === 3) {
+      return [bytes[srcOff + 2], bytes[srcOff + 1], bytes[srcOff], 255];
+    }
+    if (entryBytes === 2) {
+      const v = bytes[srcOff] | (bytes[srcOff + 1] << 8);
+      return [((v >> 10) & 0x1f) << 3, ((v >> 5) & 0x1f) << 3, (v & 0x1f) << 3, 255];
+    }
+    const lum = bytes[srcOff];
+    return [lum, lum, lum, 255];
+  };
 
   const writePixel = (pixIdx: number, srcOff: number): void => {
     const x = pixIdx % width;
@@ -47,23 +69,18 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = f
     let b = 0;
     let a = 255;
 
-    if (bytesPerPixel === 4) {
-      b = bytes[srcOff];
-      g = bytes[srcOff + 1];
-      r = bytes[srcOff + 2];
-      a = bytes[srcOff + 3];
-    } else if (bytesPerPixel === 3) {
-      b = bytes[srcOff];
-      g = bytes[srcOff + 1];
-      r = bytes[srcOff + 2];
-    } else if (bytesPerPixel === 2) {
-      const v = bytes[srcOff] | (bytes[srcOff + 1] << 8);
-      b = (v & 0x1f) << 3;
-      g = ((v >> 5) & 0x1f) << 3;
-      r = ((v >> 10) & 0x1f) << 3;
-      a = (v & 0x8000) !== 0 ? 255 : 255;
+    if (isIndexed) {
+      const paletteIdx = bytesPerPixel === 2
+        ? (bytes[srcOff] | (bytes[srcOff + 1] << 8))
+        : bytes[srcOff];
+      if (paletteIdx < colorMapLength) {
+        const palOff = colorMapOffset + paletteIdx * colorMapEntryBytes;
+        if (palOff + colorMapEntryBytes <= bytes.length) {
+          [r, g, b, a] = decodeColorAt(palOff, colorMapEntryBytes);
+        }
+      }
     } else {
-      r = g = b = bytes[srcOff];
+      [r, g, b, a] = decodeColorAt(srcOff, bytesPerPixel);
     }
 
     rgba[dst] = r;
@@ -72,15 +89,15 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = f
     rgba[dst + 3] = a;
   };
 
-  if (imageType === 2 || imageType === 3) {
-    // Uncompressed true-color (2) or grayscale (3)
+  if (imageType === 1 || imageType === 2 || imageType === 3) {
+    // Uncompressed color-mapped (1), true-color (2), or grayscale (3)
     for (let i = 0; i < totalPixels; i++) {
       if (offset + bytesPerPixel > bytes.length) break;
       writePixel(i, offset);
       offset += bytesPerPixel;
     }
-  } else if (imageType === 10 || imageType === 11) {
-    // RLE true-color (10) or grayscale (11)
+  } else if (imageType === 9 || imageType === 10 || imageType === 11) {
+    // RLE color-mapped (9), true-color (10), or grayscale (11)
     let pixIdx = 0;
     while (pixIdx < totalPixels && offset < bytes.length) {
       const header = bytes[offset++];

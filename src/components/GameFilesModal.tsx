@@ -7,8 +7,11 @@ import {
   type AssetPackSummary,
   type ImportProgress,
 } from '../game/assetPack';
+import { MAPS, pickPreferredMapForMode } from '../game/maps';
+import type { GameMode } from '../game/types';
 
 interface GameFilesModalProps {
+  mode?: GameMode;
   selectedMapId: string;
   onSelectMap: (mapId: string) => void;
   onClose?: () => void;
@@ -22,6 +25,7 @@ function formatBytes(bytes: number): string {
 }
 
 export const GameFilesModal: React.FC<GameFilesModalProps> = ({
+  mode = 'ctf',
   selectedMapId,
   onSelectMap,
   onClose,
@@ -61,7 +65,8 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
           isError: false,
         });
         if (res.firstMapId) {
-          onSelectMap(res.firstMapId);
+          const preferred = pickPreferredMapForMode(MAPS, mode, selectedMapId);
+          onSelectMap(preferred?.id ?? res.firstMapId);
         }
       }
     } catch (err) {

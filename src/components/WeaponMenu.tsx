@@ -8,6 +8,7 @@ interface WeaponMenuProps {
   primaryId: WeaponId;
   secondaryId: WeaponId;
   realistic: boolean;
+  disabledWeapons?: WeaponId[];
   onConfirm: (primary: WeaponId, secondary: WeaponId) => void;
   onClose: () => void;
 }
@@ -26,11 +27,19 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
   primaryId,
   secondaryId,
   realistic,
+  disabledWeapons = [],
   onConfirm,
   onClose,
 }) => {
-  const [selectedPrimary, setSelectedPrimary] = useState<WeaponId>(primaryId);
-  const [selectedSecondary, setSelectedSecondary] = useState<WeaponId>(secondaryId);
+  const disabledSet = new Set(disabledWeapons);
+  const firstPrimary = PRIMARY_WEAPON_IDS.find((w) => !disabledSet.has(w)) ?? primaryId;
+  const firstSecondary = SECONDARY_WEAPON_IDS.find((w) => !disabledSet.has(w)) ?? secondaryId;
+  const [selectedPrimary, setSelectedPrimary] = useState<WeaponId>(
+    disabledSet.has(primaryId) ? firstPrimary : primaryId
+  );
+  const [selectedSecondary, setSelectedSecondary] = useState<WeaponId>(
+    disabledSet.has(secondaryId) ? firstSecondary : secondaryId
+  );
   const [, setAssetRev] = useState(0);
 
   useEffect(() => {
@@ -48,7 +57,7 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
         const digit = parseInt(e.code.replace('Digit', ''), 10);
         const idx = digit === 0 ? 9 : digit - 1;
         const wId = PRIMARY_WEAPON_IDS[idx];
-        if (wId) {
+        if (wId && !disabledWeapons.includes(wId)) {
           e.preventDefault();
           setSelectedPrimary(wId);
         }
@@ -56,7 +65,7 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedPrimary, selectedSecondary, onConfirm]);
+  }, [selectedPrimary, selectedSecondary, onConfirm, disabledWeapons]);
 
   const textShadowStyle: React.CSSProperties = {
     textShadow: '1px 1px 0 rgba(0,0,0,0.95)',
@@ -101,14 +110,18 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
         <div className="flex flex-col [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-2 [@media(max-height:560px)]:gap-x-2 [@media(max-height:560px)]:gap-y-[1px]">
           {PRIMARY_WEAPON_IDS.map((id, idx) => {
             const w = getWeaponDef(id, realistic);
-            const selected = selectedPrimary === id;
+            const isDisabled = disabledSet.has(id);
+            const selected = selectedPrimary === id && !isDisabled;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setSelectedPrimary(id)}
-                onDoubleClick={() => onConfirm(id, selectedSecondary)}
-                className="flex items-center gap-2 [@media(max-height:560px)]:gap-1.5 py-[3px] [@media(max-height:560px)]:py-[2px] px-1 text-left cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px] transition-transform"
+                disabled={isDisabled}
+                onClick={() => !isDisabled && setSelectedPrimary(id)}
+                onDoubleClick={() => !isDisabled && onConfirm(id, selectedSecondary)}
+                className={`flex items-center gap-2 [@media(max-height:560px)]:gap-1.5 py-[3px] [@media(max-height:560px)]:py-[2px] px-1 text-left transition-transform ${
+                  isDisabled ? 'opacity-30 cursor-not-allowed line-through' : 'cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px]'
+                }`}
                 style={{
                   color: selected ? '#37a537' : '#ffffff',
                   ...textShadowStyle,
@@ -135,14 +148,18 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
         <div className="flex flex-col [@media(max-height:560px)]:grid [@media(max-height:560px)]:grid-cols-2 [@media(max-height:560px)]:gap-x-2 [@media(max-height:560px)]:gap-y-[1px]">
           {SECONDARY_WEAPON_IDS.map((id) => {
             const w = getWeaponDef(id, realistic);
-            const selected = selectedSecondary === id;
+            const isDisabled = disabledSet.has(id);
+            const selected = selectedSecondary === id && !isDisabled;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setSelectedSecondary(id)}
-                onDoubleClick={() => onConfirm(selectedPrimary, id)}
-                className="flex items-center gap-2 [@media(max-height:560px)]:gap-1.5 py-[3px] [@media(max-height:560px)]:py-[2px] px-1 text-left cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px] transition-transform"
+                disabled={isDisabled}
+                onClick={() => !isDisabled && setSelectedSecondary(id)}
+                onDoubleClick={() => !isDisabled && onConfirm(selectedPrimary, id)}
+                className={`flex items-center gap-2 [@media(max-height:560px)]:gap-1.5 py-[3px] [@media(max-height:560px)]:py-[2px] px-1 text-left transition-transform ${
+                  isDisabled ? 'opacity-30 cursor-not-allowed line-through' : 'cursor-pointer hover:translate-x-[1px] hover:-translate-y-[1px]'
+                }`}
                 style={{
                   color: selected ? '#37a537' : '#ffffff',
                   ...textShadowStyle,

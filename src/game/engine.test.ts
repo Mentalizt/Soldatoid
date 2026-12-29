@@ -10,6 +10,7 @@ import {
   clearWeaponSpritesForTest,
   decodeIniText,
   getAssetSummary,
+  getEdgeTextureImage,
   getGostekCenterOverride,
   getGostekSprite,
   getGostekSpriteKeyForFacing,
@@ -113,10 +114,19 @@ import {
   segmentCircleHit,
   testCirclePoly,
 } from './geometry';
-import { clearCustomMaps, EMPTY_MAP, MAPS, registerCustomMap } from './maps';
+import {
+  clearCustomMaps,
+  EMPTY_MAP,
+  filterMapsBySearch,
+  getDefaultMapFilterForMode,
+  MAPS,
+  pickPreferredMapForMode,
+  registerCustomMap,
+} from './maps';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile } from './poaParser';
 import { drawBullet } from './renderer';
+import { decodeTgaToCanvas } from './tgaDecoder';
 import type { MapDef } from './types';
 import {
   calculateBink,
@@ -1283,6 +1293,7 @@ test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x 
   assert.ok(engine.particles.length > prevParticles, 'M2 timeout must spawn flak explosion particles');
 
   // Bonus pickup blocked during spawn protection (Things.pas:1716-1719) & heals to maxHealth (Things.pas:2121)
+  engine.config.bonusBerserker = true;
   engine.pickups = [{ id: 1, kind: 'berserker', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   me.invulnTimer = 30;
   me.health = 50;
@@ -2201,6 +2212,7 @@ test('OpenSoldat develop sync: PMS collider radius/1.7, unclamped bounciness, se
   me.primary = { ...me.primary, id: 'barrett', ammo: 10, maxAmmo: 10 };
   me.secondary = { ...me.secondary, id: 'eagle', ammo: 7, maxAmmo: 7 };
   eng.config.bonusesEnabled = true;
+  eng.config.bonusFlamegod = true;
   eng.pickups = [{ id: 10, kind: 'flamegod', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   eng.step(empty);
   assert.equal(me.bonus, 'flamegod');
@@ -2692,6 +2704,7 @@ test('OpenSoldat 1:1 Round 7: Ruger full reload, CheckOutOfBounds, grenade rayca
   assert.equal(bot.helmetOn, true, 'HeadCap=0 (headStyle=none) must not drop helmet');
 
   // 5. Bonus kit (vest) is consumed instead of instantly respawning (Things.pas:2041-2131)
+  eng.config.bonusVest = true;
   me.x = 300;
   me.y = 490;
   me.vest = 0;
@@ -3326,8 +3339,8 @@ test('OpenSoldat deep re-scan parity: PMS box counts, spawn filters, BigMessage 
   };
   registerCustomMap(pmsMap);
 
-  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', bonusesEnabled: true }, () => {});
-  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusesEnabled: true });
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', bonusesEnabled: true, bonusCluster: true, bonusBerserker: true }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusesEnabled: true, bonusCluster: true, bonusBerserker: true });
   assert.equal(eng.pickups.filter((p) => p.kind === 'medkit').length, 1, 'Should spawn exact medikits count');
   assert.equal(eng.pickups.filter((p) => p.kind === 'grenades').length, 2, 'Should spawn exact grenadePacks count');
   assert.equal(eng.pickups.filter((p) => p.kind === 'vest' || p.kind === 'berserker').length, 0, 'Should not pre-spawn bonus kits at start');
@@ -3342,7 +3355,7 @@ test('OpenSoldat deep re-scan parity: PMS box counts, spawn filters, BigMessage 
   me.vest = 0;
   me.hasClusters = false;
   me.grenades = 0;
-  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusesEnabled: true });
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusesEnabled: true, bonusCluster: true, bonusBerserker: true });
   const me2 = eng.getMyPlayer()!;
   me2.invulnTimer = 0;
   me2.vest = 0;
@@ -4660,10 +4673,10 @@ test('engine grenadeEffectTimer, 1-tick fired flag, cigar idle machine, and snip
   };
   registerCustomMap(flatMap);
   const eng = new SoldatEngine(
-    { ...DEFAULT_CONFIG, mapId: 'parity_test_map', mode: 'dm', botCount: 0 },
+    { ...DEFAULT_CONFIG, mapId: 'parity_test_map', mode: 'dm', botCount: 0, explosionEffect: true },
     () => {}
   );
-  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'parity_test_map', mode: 'dm', botCount: 0 });
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'parity_test_map', mode: 'dm', botCount: 0, explosionEffect: true });
   const me = eng.getMyPlayer()!;
 
   // 1. /sv_sniperline and /ui_sniperline gate hud.sniperLine
@@ -4801,6 +4814,7 @@ test('GOSTEK_SPRITES 131-entry parity, feet-to-kit pickup collision, bot teammat
 
   // Closest eligible player wins, skipping invulnerable player for bonus kits (Things.pas:1716-1719)
   eng.config.bonusesEnabled = true;
+  eng.config.bonusBerserker = true;
   me.bonus = 'none';
   me.invulnTimer = 30;
   botA.x = 405;
@@ -4824,22 +4838,26 @@ test('GOSTEK_SPRITES 131-entry parity, feet-to-kit pickup collision, bot teammat
   assert.equal(me.bonus, 'none', 'Invulnerable player must be skipped for bonus kit pickup');
   assert.equal(botA.bonus, 'berserker', 'Eligible nearby player must pick up berserker kit');
 
-  // 3. Teammate-shadowing regression: closer teammate (me) must NOT hide farther enemy (botB)
+  // 3. AI.pas:617-620: closer teammate (me) in LOS masks farther enemy (botB) and suppresses fire
   botA.x = 300;
   botA.y = 496;
+  if (botA.skeleton?.pos[12]) { botA.skeleton.pos[12].x = 300; botA.skeleton.pos[12].y = 472; }
   botA.alive = true;
   botA.invulnTimer = 0;
   me.x = 360;
   me.y = 496;
+  if (me.skeleton?.pos[12]) { me.skeleton.pos[12].x = 360; me.skeleton.pos[12].y = 472; }
   me.alive = true;
   me.invulnTimer = 0;
   botB.x = 500;
   botB.y = 496;
+  if (botB.skeleton?.pos[12]) { botB.skeleton.pos[12].x = 500; botB.skeleton.pos[12].y = 472; }
   botB.alive = true;
   botB.invulnTimer = 0;
   botA.bot.targetId = -1;
-  (eng as unknown as { computeBotInput: (p: typeof botA) => InputState }).computeBotInput(botA);
-  assert.equal(botA.bot.targetId, botB.id, 'Closer teammate must not shadow farther visible enemy');
+  const maskInput = (eng as unknown as { computeBotInput: (p: typeof botA) => InputState }).computeBotInput(botA);
+  assert.equal(botA.bot.targetId, me.id, 'AI.pas:617-620 sets TargetNum to closer teammate in LOS');
+  assert.equal(maskInput.fire, false, 'Closer teammate in LOS must suppress bot fire (seeClosest = false)');
 
   // 4. applyMouseAim aims from p.skeleton.pos[15] (Sprites.pas:4917)
   if (me.skeleton && me.skeleton.pos[15]) {
@@ -6252,7 +6270,735 @@ test('OpenSoldat offline menu settings wire bonusFrequency, healthCooldownSec, i
   clearCustomMaps();
 });
 
+test('OpenSoldat offline menu parity: mapRotation, selectedBots, disabledWeapons, bonus pickup gates, and survival INF infRedAward', () => {
+  clearCustomMaps();
+  const mapA = makeFlatTestMap('rot_map_a');
+  const mapB = makeFlatTestMap('rot_map_b');
+  const mapC = makeFlatTestMap('rot_map_c');
+  registerCustomMap(mapA);
+  registerCustomMap(mapB);
+  registerCustomMap(mapC);
 
+  const bot1 = parseBotFile(`[BOT]\nName=AlphaBot\nColor1=$00112233\nColor2=$00445566\nAccuracy=20\n`, 'AlphaBot.bot');
+  const bot2 = parseBotFile(`[BOT]\nName=BravoBot\nColor1=$00332211\nColor2=$00665544\nAccuracy=20\n`, 'BravoBot.bot');
+  const bot3 = parseBotFile(`[BOT]\nName=CharlieBot\nColor1=$00223311\nColor2=$00556644\nAccuracy=20\n`, 'CharlieBot.bot');
+  setLoadedBotsForTest([bot1, bot2, bot3]);
+
+  try {
+    // 1. mapRotation cycles only through listed maps
+    const rotEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'rot_map_a',
+        mapRotation: ['rot_map_a', 'rot_map_c'],
+        mode: 'dm',
+        botCount: 0,
+      },
+      () => {}
+    );
+    rotEng.startMatch();
+    assert.equal(rotEng.map.id, 'rot_map_a');
+    rotEng.nextMap();
+    assert.equal(rotEng.map.id, 'rot_map_c', 'nextMap must skip maps outside mapRotation');
+    rotEng.nextMap();
+    assert.equal(rotEng.map.id, 'rot_map_a', 'nextMap must wrap back to start of mapRotation');
+
+    // 2. selectedBots spawns exact matching profiles
+    const botEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'rot_map_a',
+        mode: 'dm',
+        botCount: 3,
+        selectedBots: ['AlphaBot', 'CharlieBot'],
+      },
+      () => {}
+    );
+    botEng.startMatch();
+    const spawnedBotNames = botEng.players.filter((p) => p.isBot).map((p) => p.name).sort();
+    assert.deepEqual(spawnedBotNames, ['AlphaBot', 'CharlieBot']);
+
+    // 3. disabledWeapons falls back in startMatch and selectLoadout
+    const wepEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'rot_map_a',
+        mode: 'dm',
+        botCount: 0,
+        primaryWeapon: 'ak74',
+        secondaryWeapon: 'eagle',
+        disabledWeapons: ['ak74', 'eagle'],
+      },
+      () => {}
+    );
+    wepEng.startMatch();
+    const me = wepEng.getMyPlayer()!;
+    assert.notEqual(me.primary.id, 'ak74', 'Disallowed primary weapon must fall back on startMatch');
+    assert.notEqual(me.secondary.id, 'eagle', 'Disallowed secondary weapon must fall back on startMatch');
+    wepEng.selectLoadout('ak74', 'eagle');
+    assert.notEqual(me.pendingPrimary, 'ak74', 'Disallowed primary weapon must fall back in selectLoadout');
+    assert.notEqual(me.pendingSecondary, 'eagle', 'Disallowed secondary weapon must fall back in selectLoadout');
+
+    // 4. Individual bonus toggles prevent picking up disabled bonus kits
+    const bonusEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'rot_map_a',
+        mode: 'dm',
+        botCount: 0,
+        bonusesEnabled: true,
+        bonusFrequency: 3,
+        bonusBerserker: false,
+        bonusVest: true,
+      },
+      () => {}
+    );
+    bonusEng.startMatch();
+    const bMe = bonusEng.getMyPlayer()!;
+    const bPriv = bonusEng as unknown as {
+      pickups: Array<{ id: number; kind: string; x: number; y: number; spawnX: number; spawnY: number; active: boolean; respawnTimer: number; bobOffset: number }>;
+      updatePickups: () => void;
+    };
+    bMe.bonus = 'none';
+    bMe.vest = 0;
+    bPriv.pickups = [
+      { id: 1, kind: 'berserker', x: bMe.x, y: bMe.y, spawnX: bMe.x, spawnY: bMe.y, active: true, respawnTimer: 0, bobOffset: 0 },
+    ];
+    bPriv.updatePickups();
+    assert.equal(bMe.bonus, 'none', 'Disabled berserker kit must not be picked up');
+    assert.equal(bPriv.pickups.length, 1, 'Disabled berserker kit must stay untouched');
+    bPriv.pickups = [
+      { id: 2, kind: 'vest', x: bMe.x, y: bMe.y, spawnX: bMe.x, spawnY: bMe.y, active: true, respawnTimer: 0, bobOffset: 0 },
+    ];
+    bPriv.updatePickups();
+    assert.equal(bMe.vest, 100, 'Enabled vest kit must be picked up');
+
+    // 5. Survival INF round end awards config.infRedAward instead of hardcoded INF_REDAWARD
+    const infEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'rot_map_a',
+        mode: 'inf',
+        survival: true,
+        playerTeam: 1,
+        botCount: 1,
+        selectedBots: ['AlphaBot'],
+        infRedAward: 45,
+      },
+      () => {}
+    );
+    infEng.startMatch();
+    const iMe = infEng.getMyPlayer()!;
+    const iBot = infEng.players.find((p) => p.isBot)!;
+    iMe.team = 1;
+    iBot.team = 2;
+    iMe.alive = true;
+    iBot.alive = false;
+    infEng.alphaScore = 0;
+    infEng.survivalResetTimer = 0;
+    (infEng as unknown as { checkSurvivalRoundEnd: () => void }).checkSurvivalRoundEnd();
+    assert.equal(infEng.alphaScore, 45, 'INF survival round win must award configured infRedAward');
+  } finally {
+    setLoadedBotsForTest([]);
+    clearCustomMaps();
+  }
+});
+
+test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode, weatherEffects, and console lengths', () => {
+  clearCustomMaps();
+  const rainMap = {
+    ...makeFlatTestMap('extras_menu_map'),
+    theme: { skyTop: '#334455', skyBottom: '#112233', weather: 'rain' as const },
+  };
+  registerCustomMap(rainMap);
+  const bot = parseBotFile(`[BOT]\nName=TeamBot\nColor1=$00112233\nColor2=$00445566\nAccuracy=20\n`, 'TeamBot.bot');
+  setLoadedBotsForTest([bot]);
+
+  try {
+    // 1. teamBotMode spawns exact counts per team in CTF (2 teams) and TM (4 teams)
+    const ctfEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'extras_menu_map',
+        mode: 'ctf',
+        playerTeam: 1,
+        teamBotMode: true,
+        selectedBots: [],
+        botsAlpha: 1,
+        botsBravo: 3,
+      },
+      () => {}
+    );
+    ctfEng.startMatch();
+    const ctfBots = ctfEng.players.filter((p) => p.isBot);
+    assert.equal(ctfBots.filter((b) => b.team === 1).length, 1);
+    assert.equal(ctfBots.filter((b) => b.team === 2).length, 3);
+
+    const tmEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'extras_menu_map',
+        mode: 'tm',
+        playerTeam: 1,
+        teamBotMode: true,
+        selectedBots: [],
+        botsAlpha: 1,
+        botsBravo: 2,
+        botsCharlie: 1,
+        botsDelta: 2,
+      },
+      () => {}
+    );
+    tmEng.startMatch();
+    const tmBots = tmEng.players.filter((p) => p.isBot);
+    assert.equal(tmBots.filter((b) => b.team === 1).length, 1);
+    assert.equal(tmBots.filter((b) => b.team === 2).length, 2);
+    assert.equal(tmBots.filter((b) => b.team === 3).length, 1);
+    assert.equal(tmBots.filter((b) => b.team === 4).length, 2);
+
+    // 2. modeScoreLimits synced via /sv_ctf_limit and /sv_dm_limit
+    ctfEng.sendChatOrCommand('/sv_ctf_limit 15');
+    assert.equal(ctfEng.config.scoreLimit, 15);
+    assert.equal(ctfEng.config.modeScoreLimits?.ctf, 15);
+    ctfEng.sendChatOrCommand('/sv_dm_limit 42');
+    assert.equal(ctfEng.config.scoreLimit, 15, 'Changing DM limit while in CTF must not overwrite active scoreLimit');
+    assert.equal(ctfEng.config.modeScoreLimits?.dm, 42);
+
+    // 3. Default 557 particle cap (r_maxsparks) & weatherEffects: false
+    const pEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'extras_menu_map',
+        mode: 'dm',
+        botCount: 0,
+        weatherEffects: false,
+        chatLength: 2,
+        killFeedLength: 2,
+      },
+      () => {}
+    );
+    pEng.startMatch();
+    const priv = pEng as unknown as {
+      particles: Array<{ x: number; y: number; vx: number; vy: number; size: number; color: string; alpha: number; life: number; maxLife: number; gravity: number; drag: number; kind: 'smoke' }>;
+      weatherDrops: Array<{ x: number; y: number; speed: number; len: number; drift: number }>;
+      updateParticles: () => void;
+      updateWeather: () => void;
+    };
+    priv.particles = Array.from({ length: 600 }, () => ({
+      x: 100,
+      y: 100,
+      vx: 0,
+      vy: 0,
+      size: 2,
+      color: '#ffffff',
+      alpha: 1,
+      life: 0,
+      maxLife: 60,
+      gravity: 0,
+      drag: 1,
+      kind: 'smoke' as const,
+    }));
+    priv.updateParticles();
+    assert.equal(priv.particles.length, 557, 'Particles must use OpenSoldat default r_maxsparks = 557 cap');
+
+    const dropBeforeY = priv.weatherDrops[0]?.y;
+    priv.updateWeather();
+    assert.equal(priv.weatherDrops[0]?.y, dropBeforeY, 'weatherEffects=false must freeze weather updates');
+
+    // 4. chatLength caps pushChat
+    pEng.pushChat('A', 0, '1');
+    pEng.pushChat('A', 0, '2');
+    pEng.pushChat('A', 0, '3');
+    assert.equal(pEng.chatMessages.length, 2, 'chatLength must cap stored chat messages');
+
+    // 5. Advance Mode spawns with secondary only, unlocks primary after advanceAmount kills, and /advance 0 disables it
+    const advEng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'extras_menu_map',
+        mode: 'dm',
+        primaryWeapon: 'ak74',
+        secondaryWeapon: 'colt',
+        botCount: 1,
+        selectedBots: ['TeamBot'],
+        advanceMode: true,
+        advanceAmount: 2,
+      },
+      () => {}
+    );
+    advEng.startMatch();
+    const advMe = advEng.getMyPlayer()!;
+    const advBot = advEng.players.find((p) => p.isBot)!;
+    assert.equal(advMe.primary.id, 'noweapon', 'Advance Mode must start players without a primary weapon');
+    assert.equal(advMe.activeSlot, 'secondary', 'Advance Mode must activate secondary weapon at spawn');
+
+    const empty = makeEmptyInput();
+    advBot.alive = true;
+    advBot.health = 10;
+    advBot.invulnTimer = 0;
+    advBot.vest = 0;
+    advEng.bullets = [
+      {
+        id: 9901,
+        ownerId: advMe.id,
+        ownerTeam: advMe.team,
+        weaponId: 'barrett',
+        style: 'plain',
+        x: advBot.x + 2,
+        y: advBot.y - 8,
+        px: advBot.x - 10,
+        py: advBot.y - 8,
+        startX: advBot.x - 10,
+        startY: advBot.y - 8,
+        degradeCount: 0,
+        vx: 30,
+        vy: 0,
+        hitMultiply: 4.45,
+        modHead: 1,
+        modChest: 1,
+        modLegs: 1,
+        push: 0,
+        bink: 0,
+        baseSpeed: 55,
+        drag: 1,
+        timeout: 100,
+        maxTimeout: BULLET_TIMEOUT,
+        bounces: 0,
+        trail: [],
+      },
+    ];
+    advEng.step(empty);
+    assert.equal(advMe.kills, 1);
+    assert.equal(advMe.primary.id, 'noweapon', 'Primary weapon stays locked below advanceAmount kills');
+
+    advBot.alive = true;
+    advBot.health = 10;
+    advBot.invulnTimer = 0;
+    advBot.vest = 0;
+    advEng.bullets = [
+      {
+        id: 9902,
+        ownerId: advMe.id,
+        ownerTeam: advMe.team,
+        weaponId: 'barrett',
+        style: 'plain',
+        x: advBot.x + 2,
+        y: advBot.y - 8,
+        px: advBot.x - 10,
+        py: advBot.y - 8,
+        startX: advBot.x - 10,
+        startY: advBot.y - 8,
+        degradeCount: 0,
+        vx: 30,
+        vy: 0,
+        hitMultiply: 4.45,
+        modHead: 1,
+        modChest: 1,
+        modLegs: 1,
+        push: 0,
+        bink: 0,
+        baseSpeed: 55,
+        drag: 1,
+        timeout: 100,
+        maxTimeout: BULLET_TIMEOUT,
+        bounces: 0,
+        trail: [],
+      },
+    ];
+    advEng.step(empty);
+    assert.equal(advMe.kills, 2);
+    assert.equal(advMe.primary.id, 'ak74', 'Primary weapon unlocks once kills reach advanceAmount');
+
+    advEng.sendChatOrCommand('/advance 0');
+    assert.equal(advEng.config.advanceMode, false, '/advance 0 must disable advanceMode');
+    assert.equal(advEng.getMyPlayer()!.primary.id, 'ak74', 'Disabling advanceMode must spawn with primary equipped');
+
+    // 6. maxParticles cap & explosionEffect ear-ringing gate & distantBattle toggle
+    pEng.setConfig({ maxParticles: 100, explosionEffect: false, distantBattle: false });
+    priv.particles = Array.from({ length: 160 }, () => ({
+      x: 100,
+      y: 100,
+      vx: 0,
+      vy: 0,
+      size: 2,
+      color: '#ffffff',
+      alpha: 1,
+      life: 0,
+      maxLife: 60,
+      gravity: 0,
+      drag: 1,
+      kind: 'smoke' as const,
+    }));
+    priv.updateParticles();
+    assert.equal(priv.particles.length, 100, 'maxParticles must cap active particles');
+
+    const pMe = pEng.getMyPlayer()!;
+    pEng.grenadeEffectTimer = 0;
+    (pEng as unknown as {
+      explode: (x: number, y: number, r: number, o: number, t: number, s: string, k: 'fragnade') => void;
+    }).explode(pMe.x, pMe.y - 16, 85, pMe.id, pMe.team, 'fragnade', 'fragnade');
+    assert.equal(pEng.grenadeEffectTimer, 0, 'explosionEffect=false must suppress ear-ringing effect');
+    sound.setDistantBattle(true);
+    sound.setGrenadeEffectTimer(0);
+
+    // 7. waveRespawnTimeSec in team modes + /waverespawntime + gunsCollide=false
+    ctfEng.setConfig({ waveRespawnTimeSec: 7 });
+    const ctfMe = ctfEng.getMyPlayer()!;
+    ctfMe.alive = true;
+    ctfMe.invulnTimer = 0;
+    ctfMe.vest = 0;
+    (ctfEng as unknown as {
+      applyDamage: (
+        v: typeof ctfMe,
+        amt: number,
+        att: number,
+        w: 'colt',
+        z: 'chest',
+        hx: number,
+        hy: number,
+        br: boolean
+      ) => void;
+    }).applyDamage(ctfMe, 999, 0, 'colt', 'chest', ctfMe.x, ctfMe.y, false);
+    assert.equal(ctfMe.respawnTimer, 7 * 60, 'CTF must use waveRespawnTimeSec');
+    ctfEng.sendChatOrCommand('/waverespawntime 4');
+    assert.equal(ctfEng.config.waveRespawnTimeSec, 4);
+
+    pEng.setConfig({ gunsCollide: false });
+    const dwSk = createRifleSkeleton(pMe.x, pMe.y - 16, 'ak74');
+    pEng.droppedWeapons = [
+      {
+        id: 777,
+        weaponId: 'ak74',
+        ammo: 30,
+        x: pMe.x,
+        y: pMe.y - 16,
+        vx: 0,
+        vy: 0,
+        rot: 0,
+        vrot: 0,
+        life: 600,
+        collideWithBullets: true,
+        staticType: true,
+        skeleton: dwSk,
+      },
+    ];
+    const oldXBefore = dwSk.oldPos[1].x;
+    (pEng as unknown as {
+      explode: (x: number, y: number, r: number, o: number, t: number, s: string, k: 'fragnade') => void;
+    }).explode(pMe.x + 12, pMe.y - 16, 85, pMe.id, pMe.team, 'fragnade', 'fragnade');
+    assert.equal(dwSk.oldPos[1].x, oldXBefore, 'gunsCollide=false must skip explosion impulse on dropped weapons');
+    assert.equal(pEng.droppedWeapons[0].staticType, true);
+
+    // 8. Weapon picker works from Main Menu ('menu' phase) without mutating demo bots
+    const menuEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'extras_menu_map' }, () => {});
+    assert.equal(menuEng.phase, 'menu');
+    menuEng.toggleWeaponMenu(true);
+    assert.equal(menuEng.weaponMenuOpen, true, 'Main Menu Silah Seç must open weaponMenuOpen');
+    menuEng.selectLoadout('steyr', 'saw', true);
+    assert.equal(menuEng.weaponMenuOpen, false);
+    assert.equal(menuEng.config.primaryWeapon, 'steyr');
+    assert.equal(menuEng.config.secondaryWeapon, 'saw');
+
+    // 9. Mid-match selectLoadout cannot bypass Advance Mode before reaching required kills
+    const advLockEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'extras_menu_map' }, () => {});
+    advLockEng.startMatch({ mapId: 'extras_menu_map', advanceMode: true, advanceAmount: 2, primaryWeapon: 'ak74', secondaryWeapon: 'colt' });
+    const advLockMe = advLockEng.getMyPlayer()!;
+    advLockMe.kills = 0;
+    advLockEng.selectLoadout('barrett', 'eagle', true);
+    assert.equal(advLockMe.selectedPrimaryId, 'barrett');
+    assert.equal(advLockMe.primary.id, 'noweapon', 'Advance Mode must keep primary locked when kills < advanceAmount');
+    assert.equal(advLockMe.activeSlot, 'secondary');
+  } finally {
+    setLoadedBotsForTest([]);
+    clearCustomMaps();
+  }
+});
+
+test('OpenSoldat Cvar.pas defaults, Bot AI parity, and indexed TGA + smod edge texture support', async () => {
+  // 1. Exact Cvar.pas defaults
+  assert.equal(DEFAULT_CONFIG.soundVolume, 50);
+  assert.equal(DEFAULT_CONFIG.explosionEffect, false);
+  assert.equal(DEFAULT_CONFIG.distantBattle, false);
+  assert.equal(DEFAULT_CONFIG.minimapAlpha, 90);
+  assert.equal(DEFAULT_CONFIG.statusAlpha, 78);
+  assert.equal(DEFAULT_CONFIG.forceBgColor1, '#0000ff');
+  assert.equal(DEFAULT_CONFIG.forceBgColor2, '#0000ff');
+  assert.equal(DEFAULT_CONFIG.waveRespawnTimeSec, 4);
+  assert.equal(DEFAULT_CONFIG.gunsCollide, false);
+  assert.equal(DEFAULT_CONFIG.bonusBerserker, false);
+  assert.equal(DEFAULT_CONFIG.bonusPredator, false);
+  assert.equal(DEFAULT_CONFIG.bonusFlamegod, false);
+  assert.equal(DEFAULT_CONFIG.bonusVest, false);
+  assert.equal(DEFAULT_CONFIG.bonusCluster, false);
+  assert.equal(DEFAULT_CONFIG.botsAlpha, 0);
+  assert.equal(DEFAULT_CONFIG.botsBravo, 0);
+  assert.equal(DEFAULT_CONFIG.botsCharlie, 0);
+  assert.equal(DEFAULT_CONFIG.botsDelta, 0);
+  assert.equal(DEFAULT_CONFIG.maxParticles, 557);
+  assert.equal(DEFAULT_CONFIG.killFeedLength, 15);
+  assert.equal(DEFAULT_CONFIG.chatLength, 6);
+  assert.equal(DEFAULT_CONFIG.smoothEdges, false);
+
+  // 2. botParser WEAPON_NAME_MAP supports missing OpenSoldat bot weapon names
+  const botText = [
+    '[BOT]',
+    'Name=BowBot',
+    'Favourite_Weapon=Rambo Bow',
+    'Secondary_Weapon=0',
+    'Accuracy=40',
+    'OnStartUse=1',
+  ].join('\n');
+  const parsedBow = parseBotFile(botText, 'BowBot.bot');
+  assert.equal(parsedBow.favPrimary, 'bow');
+  assert.equal(parsedBow.onStartUse, 1);
+
+  assert.equal(parseBotFile('[BOT]\nName=FlameBot\nFavourite_Weapon=Flamed Arrows\n', 'FlameBot.bot').favPrimary, 'bow2');
+  assert.equal(parseBotFile('[BOT]\nName=PyroBot\nFavourite_Weapon=Flamer\n', 'PyroBot.bot').favPrimary, 'flamer');
+  assert.equal(parseBotFile('[BOT]\nName=M2Bot\nFavourite_Weapon=Stationary Gun\n', 'M2Bot.bot').favPrimary, 'm2');
+  assert.equal(parseBotFile('[BOT]\nName=UnarmedBot\nFavourite_Weapon=Hands\n', 'UnarmedBot.bot').favPrimary, 'noweapon');
+
+  clearCustomMaps();
+  const arena = makeFlatTestMap('cvar_bot_smod_test');
+  registerCustomMap(arena);
+  setLoadedBotsForTest([
+    parsedBow,
+    parseBotFile('[BOT]\nName=ColtBot\nFavourite_Weapon=USSOCOM\nAccuracy=40\nOnStartUse=2\n', 'ColtBot.bot'),
+    parseBotFile('[BOT]\nName=HandsBot\nFavourite_Weapon=Hands\nAccuracy=50\nOnStartUse=0\n', 'HandsBot.bot'),
+  ]);
+
+  try {
+    const eng = new SoldatEngine(
+      {
+        ...DEFAULT_CONFIG,
+        mapId: 'cvar_bot_smod_test',
+        mode: 'tm',
+        playerTeam: 1,
+        botCount: 2,
+        selectedBots: ['ColtBot', 'HandsBot'],
+        botDifficulty: 100,
+      },
+      () => {}
+    );
+    eng.startMatch();
+
+    const coltBot = eng.players.find((p) => p.name === 'ColtBot')!;
+    const handsBot = eng.players.find((p) => p.name === 'HandsBot')!;
+    assert.ok(coltBot && handsBot);
+
+    // OnStartUse=2 -> idleTime=0, idleRandom=0
+    assert.equal(coltBot.idleTime, 0);
+    assert.equal(coltBot.idleRandom, 0);
+
+    // Sprites.pas:3678-3757: FavWeapon='colt' equips primary='colt', secondary='noweapon', activeSlot='primary'
+    assert.equal(coltBot.primary.id, 'colt');
+    assert.equal(coltBot.secondary.id, 'noweapon');
+    assert.equal(handsBot.primary.id, 'noweapon');
+    assert.equal(handsBot.secondary.id, 'noweapon');
+
+    // Dynamic setConfig({ botDifficulty }) rescales spawned bot accuracy from rawAccuracy
+    assert.equal(coltBot.bot.rawAccuracy, 40);
+    assert.equal(coltBot.bot.accuracy, 40);
+    eng.setConfig({ botDifficulty: 50 });
+    assert.equal(coltBot.bot.accuracy, 20);
+    eng.setConfig({ botDifficulty: 300 });
+    assert.equal(coltBot.bot.accuracy, 120);
+
+    // AI.pas:867-874: switch-back checks holstered slot when botsDifficulty < 201
+    eng.setConfig({ botDifficulty: 100 });
+    eng.map.waypoints = [
+      { id: 1, x: 300, y: 490, left: false, right: true, up: false, down: false, jet: false, pathNum: 1, action: 0, c1: 0, c2: 0, c3: 0, connections: [1] },
+    ];
+    coltBot.x = 300;
+    coltBot.y = 490;
+    if (coltBot.skeleton?.pos[12]) { coltBot.skeleton.pos[12].x = 300; coltBot.skeleton.pos[12].y = 466; }
+    coltBot.bot.currentWaypoint = 1;
+    coltBot.bot.nextWaypoint = 1;
+    coltBot.primary = { ...getWeaponDef('ak74'), ammo: 30, maxAmmo: 30, reloadTimer: 0, reloadMax: 1, fireTimer: 0, recoil: 0 };
+    coltBot.secondary = { ...getWeaponDef('colt'), ammo: 12, maxAmmo: 12, reloadTimer: 0, reloadMax: 1, fireTimer: 0, recoil: 0 };
+    coltBot.activeSlot = 'secondary';
+    coltBot.bot.targetId = -1;
+    const me = eng.getMyPlayer()!;
+    me.x = 1400; // out of 651px LOS
+    if (me.skeleton?.pos[12]) { me.skeleton.pos[12].x = 1400; me.skeleton.pos[12].y = 466; }
+    handsBot.x = 1450; // out of 651px LOS
+    if (handsBot.skeleton?.pos[12]) { handsBot.skeleton.pos[12].x = 1450; handsBot.skeleton.pos[12].y = 466; }
+    const switchInput = (eng as unknown as { computeBotInput: (b: typeof coltBot) => InputState }).computeBotInput(coltBot);
+    assert.equal(switchInput.switchWeapon, true, 'Bot holding secondary with non-empty primary must switch back to primary');
+    eng.setConfig({ botDifficulty: 300 });
+    const switchInput300 = (eng as unknown as { computeBotInput: (b: typeof coltBot) => InputState }).computeBotInput(coltBot);
+    assert.equal(switchInput300.switchWeapon, false, 'AI.pas:867 skips auto switch-back when botDifficulty >= 201');
+    eng.setConfig({ botDifficulty: 100 });
+
+    // AI.pas:617-620: closer teammate in LOS masks enemy behind them (seeClosest = false)
+    me.team = 1;
+    coltBot.team = 1;
+    handsBot.team = 2;
+    coltBot.alive = true;
+    me.alive = true;
+    handsBot.alive = true;
+    coltBot.x = 300;
+    coltBot.y = 490;
+    if (coltBot.skeleton?.pos[12]) { coltBot.skeleton.pos[12].x = 300; coltBot.skeleton.pos[12].y = 466; }
+    me.x = 400; // closer teammate in LOS
+    me.y = 490;
+    if (me.skeleton?.pos[12]) { me.skeleton.pos[12].x = 400; me.skeleton.pos[12].y = 466; }
+    handsBot.x = 520; // enemy behind teammate
+    handsBot.y = 490;
+    if (handsBot.skeleton?.pos[12]) { handsBot.skeleton.pos[12].x = 520; handsBot.skeleton.pos[12].y = 466; }
+    coltBot.bot.targetId = -1;
+    const maskedOut = (eng as unknown as { computeBotInput: (b: typeof coltBot) => InputState }).computeBotInput(coltBot);
+    assert.equal(coltBot.bot.targetId, me.id, 'Closer teammate sets targetId and prevents targeting enemy behind them');
+    assert.equal(maskedOut.fire, false, 'Closer teammate must prevent firing (seeClosest = false)');
+
+    // 3. tgaDecoder uncompressed (type=1) and RLE (type=9) color-mapped TGA + edge textures in .smod
+    const origDocument = globalThis.document;
+    const origImageData = globalThis.ImageData;
+    const origURL = globalThis.URL;
+    const origCreateImageBitmap = (globalThis as unknown as { createImageBitmap?: unknown }).createImageBitmap;
+    let lastRgba: Uint8ClampedArray | null = null;
+    try {
+      class MockImageData {
+        data: Uint8ClampedArray;
+        width: number;
+        height: number;
+        constructor(data: Uint8ClampedArray, width: number, height: number) {
+          this.data = data;
+          this.width = width;
+          this.height = height;
+        }
+      }
+      (globalThis as unknown as { ImageData: unknown }).ImageData = MockImageData;
+      (globalThis as unknown as { document: unknown }).document = {
+        createElement: (tag: string) => {
+          assert.equal(tag, 'canvas');
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ({
+              putImageData: (imgData: { data: Uint8ClampedArray }) => {
+                lastRgba = imgData.data;
+              },
+            }),
+          };
+        },
+      };
+
+      // Build 2x1 uncompressed indexed TGA (imageType=1) with 2 BGRA palette entries (lime + red), top-origin
+      const tgaUncomp = new Uint8Array(18 + 8 + 2);
+      tgaUncomp[1] = 1; // colorMapType = 1
+      tgaUncomp[2] = 1; // imageType = 1 (uncompressed color-mapped)
+      tgaUncomp[5] = 2; // colorMapLength = 2
+      tgaUncomp[7] = 32; // colorMapDepth = 32
+      tgaUncomp[12] = 2; // width = 2
+      tgaUncomp[14] = 1; // height = 1
+      tgaUncomp[16] = 8; // bpp = 8
+      tgaUncomp[17] = 0x20; // top-origin
+      // Palette entry 0: lime (B=0, G=255, R=0, A=255)
+      tgaUncomp.set([0, 255, 0, 255], 18);
+      // Palette entry 1: pure red (B=0, G=0, R=255, A=255)
+      tgaUncomp.set([0, 0, 255, 255], 22);
+      // Pixel indices: 0, 1
+      tgaUncomp[26] = 0;
+      tgaUncomp[27] = 1;
+
+      const decoded1 = decodeTgaToCanvas(tgaUncomp.buffer, 'lime');
+      assert.ok(decoded1, 'Uncompressed indexed TGA (type=1) must decode');
+      assert.deepEqual(Array.from(lastRgba!), [0, 255, 0, 0, 255, 0, 0, 255], 'Lime entry must be color-keyed transparent');
+
+      // Build 2x1 RLE indexed TGA (imageType=9) with 2 BGR palette entries (black + blue)
+      const tgaRle = new Uint8Array(18 + 6 + 3);
+      tgaRle[1] = 1;
+      tgaRle[2] = 9; // imageType = 9 (RLE color-mapped)
+      tgaRle[5] = 2;
+      tgaRle[7] = 24;
+      tgaRle[12] = 2;
+      tgaRle[14] = 1;
+      tgaRle[16] = 8;
+      tgaRle[17] = 0x20;
+      // Palette entry 0: black (B=0,G=0,R=0), entry 1: blue (B=255,G=0,R=0)
+      tgaRle.set([0, 0, 0, 255, 0, 0], 18);
+      // RLE raw packet of 2 pixels: [0x01, 0, 1]
+      tgaRle.set([0x01, 0, 1], 24);
+
+      const decoded9 = decodeTgaToCanvas(tgaRle.buffer, 'black');
+      assert.ok(decoded9, 'RLE indexed TGA (type=9) must decode');
+      assert.deepEqual(Array.from(lastRgba!), [0, 0, 0, 0, 0, 0, 255, 255], 'Black entry must be color-keyed transparent');
+
+      // Edge texture loading from .smod
+      (globalThis as unknown as { createImageBitmap?: unknown }).createImageBitmap = undefined;
+      const edgeZip = new JSZip();
+      edgeZip.file('textures/edges/brick-edge.tga', tgaUncomp);
+      const edgeZipBytes = await edgeZip.generateAsync({ type: 'uint8array' });
+      const edgeFile = new File([edgeZipBytes], 'edges.smod', { type: 'application/octet-stream' });
+      await importGameFiles([edgeFile]);
+      assert.ok(getEdgeTextureImage('textures/brick.png') === null);
+      assert.ok(getEdgeTextureImage('brick-edge.bmp') !== null, 'getEdgeTextureImage must resolve textures/edges/<stem> cross-extension');
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origDocument;
+      (globalThis as unknown as { ImageData: unknown }).ImageData = origImageData;
+      (globalThis as unknown as { URL: unknown }).URL = origURL;
+      (globalThis as unknown as { createImageBitmap?: unknown }).createImageBitmap = origCreateImageBitmap;
+      await clearAssetPack();
+    }
+  } finally {
+    setLoadedBotsForTest([]);
+    clearCustomMaps();
+  }
+});
+
+test('OpenSoldat Launcher mode-based map filter and selection parity', () => {
+  assert.equal(getDefaultMapFilterForMode('ctf'), 'ctf_');
+  assert.equal(getDefaultMapFilterForMode('htf'), 'htf_');
+  assert.equal(getDefaultMapFilterForMode('inf'), 'inf_');
+  assert.equal(getDefaultMapFilterForMode('dm'), '');
+  assert.equal(getDefaultMapFilterForMode('pm'), '');
+  assert.equal(getDefaultMapFilterForMode('tm'), '');
+  assert.equal(getDefaultMapFilterForMode('rambo'), '');
+
+  const arena = makeFlatTestMap('pms_arena_pms');
+  arena.name = 'Arena';
+  arena.fileName = 'Arena';
+
+  const ctfAsh = makeFlatTestMap('pms_ctf_ash_pms');
+  ctfAsh.name = 'Ash'; // Internal PMS header differs from ctf_Ash.pms filename
+  ctfAsh.fileName = 'ctf_Ash';
+
+  const htfArch = makeFlatTestMap('pms_htf_arch_pms');
+  htfArch.name = 'htf_Arch';
+  htfArch.fileName = 'htf_Arch';
+
+  const infAbel = makeFlatTestMap('pms_inf_abel_pms');
+  infAbel.name = 'inf_Abel';
+  infAbel.fileName = 'inf_Abel';
+
+  const sampleMaps = [arena, ctfAsh, htfArch, infAbel];
+
+  assert.deepEqual(
+    filterMapsBySearch(sampleMaps, getDefaultMapFilterForMode('ctf')).map((m) => m.id),
+    ['pms_ctf_ash_pms'],
+    'CTF filter must match ctf_ via name or .pms fileName stem'
+  );
+  assert.deepEqual(
+    filterMapsBySearch(sampleMaps, getDefaultMapFilterForMode('htf')).map((m) => m.id),
+    ['pms_htf_arch_pms']
+  );
+  assert.deepEqual(
+    filterMapsBySearch(sampleMaps, getDefaultMapFilterForMode('inf')).map((m) => m.id),
+    ['pms_inf_abel_pms']
+  );
+  assert.equal(filterMapsBySearch(sampleMaps, getDefaultMapFilterForMode('dm')).length, 4);
+
+  assert.equal(pickPreferredMapForMode(sampleMaps, 'ctf', 'pms_arena_pms')?.id, 'pms_ctf_ash_pms');
+  assert.equal(pickPreferredMapForMode(sampleMaps, 'htf', 'pms_ctf_ash_pms')?.id, 'pms_htf_arch_pms');
+  assert.equal(pickPreferredMapForMode(sampleMaps, 'inf', 'pms_htf_arch_pms')?.id, 'pms_inf_abel_pms');
+  assert.equal(pickPreferredMapForMode(sampleMaps, 'dm', 'pms_arena_pms')?.id, 'pms_arena_pms');
+  assert.equal(pickPreferredMapForMode([arena], 'ctf', '')?.id, 'pms_arena_pms', 'Falls back to first loaded map if no prefix match');
+
+  // Verify parsePmsFile preserves fileName for prefix filtering
+  const pmsBuf = buildSyntheticPms();
+  const parsed = parsePmsFile(pmsBuf, 'ctf_Kampf.pms');
+  assert.equal(parsed.map.fileName, 'ctf_Kampf');
+});
 
 
 

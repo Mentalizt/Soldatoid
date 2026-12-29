@@ -10,6 +10,7 @@ import {
   getObjectsGfxSprite,
   getSceneryImage,
   getSparkSprite,
+  getEdgeTextureImage,
   getTextureImage,
   getTexturePattern,
   getWeaponBulletSprite,
@@ -43,7 +44,7 @@ import {
 import { SoldatEngine } from './engine';
 import { hasLineOfSight } from './geometry';
 import { GOSTEK_ID, GOSTEK_SPRITES, type GostekSpriteDef } from './gostekData';
-import { ANIM_ID, getPlayerMoveAcc } from './physics';
+import { ANIM_ID, createGostekSkeleton, getPlayerMoveAcc, updateGostekJoints } from './physics';
 import type { FlagState, MapPoly, MapSceneryItem, ParticleSystemState, Player, PolyType, Ragdoll, StationaryGun, WeaponDef, WeaponId } from './types';
 import { getWeaponDef } from './weapons';
 
@@ -103,10 +104,15 @@ export function renderGame(
     return;
   }
 
-  // 1. Authentic .PMS Sky gradient (bgColorTop -> bgColorBottom)
+  // 1. Authentic .PMS Sky gradient (or OpenSoldat forceBg override)
   const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
-  skyGrad.addColorStop(0, theme.skyTop);
-  skyGrad.addColorStop(1, theme.skyBottom);
+  if (engine.config.forceBg) {
+    skyGrad.addColorStop(0, engine.config.forceBgColor1 || '#334455');
+    skyGrad.addColorStop(1, engine.config.forceBgColor2 || '#111820');
+  } else {
+    skyGrad.addColorStop(0, theme.skyTop);
+    skyGrad.addColorStop(1, theme.skyBottom);
+  }
   ctx.fillStyle = skyGrad;
   ctx.fillRect(0, 0, width, height);
 
@@ -120,8 +126,12 @@ export function renderGame(
   // 1. Background polys (BACKPOLY: 24, 25)
   const mapTexImg = getTextureImage(map.textureName);
   const mapTexPattern = getTexturePattern(ctx, map.textureName);
+  const edgeTexImg = engine.config.smoothEdges ? getEdgeTextureImage(map.textureName) : null;
   for (const poly of map.polys) {
     if (isBackgroundPolyType(poly.type)) drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
+  }
+  if (edgeTexImg) {
+    drawMapEdges(ctx, map.polys, edgeTexImg, 0);
   }
 
   // 2. Background .PMS scenery (level 0)
@@ -159,7 +169,7 @@ export function renderGame(
     if (w.life < 300 && (w.life % 6) < 3) continue;
     const def = getWeaponDef(w.weaponId, engine.config.realistic);
     ctx.save();
-    ctx.translate(w.x, w.y);
+    ctx.translate(w.x, w.y - 3);
     ctx.rotate(w.rot);
     drawWeaponSilhouette(ctx, def, 0, 0, w.facing ?? 1, Boolean(w.showClip), true);
     ctx.restore();
@@ -177,32 +187,61 @@ export function renderGame(
 
   // 7. Sparks / particles & explosions
   for (const pt of engine.particles) {
-    const progress = pt.life / pt.maxLife;
-    const alpha = pt.alpha * (1 - progress);
+    const progress = pt.life / Math.max(1, pt.maxLife);
+    const alphaFade = pt.alpha * (1 - progress);
+    const l = Math.max(0, pt.maxLife - pt.life);
+    const safeL = Math.max(1, l);
     ctx.save();
-    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.globalAlpha = Math.max(0, alphaFade);
 
     if (pt.kind === 'flash') {
-      // Exact Sparks.pas:240-265, 326 explosion style frames, offsets & scales
-      const l = Math.max(0, pt.maxLife - pt.life);
+      // Exact Sparks.pas:242-300, 321-331 explosion frames, dual-frame ghost trail & alpha
       const st = pt.sparkStyle ?? 17;
       const exScale = pt.scale ?? (st === 12 ? 0.75 : st === 13 ? 0.3 : st === 14 ? 2 : st === 15 ? 3 : st === 28 ? 0.5 : 1);
       const ox = st === 12 ? -19 : st === 13 ? -8 : st === 14 ? -50 : st === 15 ? -75 : st === 28 ? -15 : -25;
       const oy = st === 12 ? -38 : st === 13 ? -17 : st === 14 ? -100 : st === 15 ? -150 : st === 28 ? -37 : -50;
       const div = st === 12 || st === 17 ? 4 : 3;
       const frame = Math.max(1, Math.min(16, 16 - Math.round(l / div)));
-      const spark = getSparkSprite(st === 29 ? 'bigsmoke' : `explosion/explode${frame}`);
-      if (spark) {
-        const iw = spark instanceof HTMLImageElement ? spark.naturalWidth : spark.width;
-        const ih = spark instanceof HTMLImageElement ? spark.naturalHeight : spark.height;
-        if (iw > 0 && ih > 0) {
-          const baseSc = computeSpriteScale(iw, ih, st === 29 ? 'sparks-gfx/bigsmoke' : `sparks-gfx/explosion/explode${frame}`, false, false, spark);
-          if (st === 29) {
-            const safeL = Math.max(1, l);
+      if (st === 29) {
+        const spark = getSparkSprite('bigsmoke');
+        if (spark) {
+          const iw = spark instanceof HTMLImageElement ? spark.naturalWidth : spark.width;
+          const ih = spark instanceof HTMLImageElement ? spark.naturalHeight : spark.height;
+          if (iw > 0 && ih > 0) {
+            const baseSc = computeSpriteScale(iw, ih, 'sparks-gfx/bigsmoke', false, false, spark);
             const sx = 0.5 * (0.6 + (75 / safeL) / 96);
             const sy = 0.5 * (0.6 + (75 / safeL) / 90);
+            ctx.globalAlpha = Math.max(0, Math.min(1, Math.trunc(2.5 * l) / 255));
             ctx.drawImage(spark, pt.x - 22 * sx, pt.y - 48 + safeL / 1.5, iw * baseSc * sx, ih * baseSc * sy);
-          } else {
+          }
+        }
+      } else {
+        const hasGhost = st === 12 || st === 14 || st === 15 || st === 17;
+        if (hasGhost && frame - 1 >= 1) {
+          const prevSpark = getSparkSprite(`explosion/explode${frame - 1}`);
+          if (prevSpark) {
+            const piw = prevSpark instanceof HTMLImageElement ? prevSpark.naturalWidth : prevSpark.width;
+            const pih = prevSpark instanceof HTMLImageElement ? prevSpark.naturalHeight : prevSpark.height;
+            if (piw > 0 && pih > 0) {
+              const pSc = computeSpriteScale(piw, pih, `sparks-gfx/explosion/explode${frame - 1}`, false, false, prevSpark);
+              const ghostTint = st === 17 ? '#aaaaaa' : '#adadad';
+              const drawnGhost = tintSprite(prevSpark, `exp_ghost_${frame - 1}_${ghostTint}`, ghostTint) ?? prevSpark;
+              ctx.globalAlpha = 100 / 255;
+              ctx.drawImage(drawnGhost, pt.x + ox, pt.y + oy, piw * pSc * exScale, pih * pSc * exScale);
+            }
+          }
+        }
+        const spark = getSparkSprite(`explosion/explode${frame}`);
+        if (spark) {
+          const iw = spark instanceof HTMLImageElement ? spark.naturalWidth : spark.width;
+          const ih = spark instanceof HTMLImageElement ? spark.naturalHeight : spark.height;
+          if (iw > 0 && ih > 0) {
+            const baseSc = computeSpriteScale(iw, ih, `sparks-gfx/explosion/explode${frame}`, false, false, spark);
+            const expAlpha =
+              st === 12 || st === 17
+                ? (255 - 16 * 5 + l) / 255
+                : (255 - 2 * l) / 255;
+            ctx.globalAlpha = Math.max(0, Math.min(1, expAlpha));
             ctx.drawImage(spark, pt.x + ox, pt.y + oy, iw * baseSc * exScale, ih * baseSc * exScale);
           }
         }
@@ -251,61 +290,127 @@ export function renderGame(
         if (spImg) {
           const needsTint = spName === 'skrawek' || spName === 'odprysk';
           const toDraw = needsTint ? (tintSprite(spImg, `spark_${spName}_${pt.color}`, pt.color) ?? spImg) : spImg;
-          drawImgScaled(ctx, toDraw, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+          const st = pt.sparkStyle ?? 0;
+          const debScale = st >= 44 && st <= 47 ? 0.7 : 1;
+          drawImgScaled(ctx, toDraw, `sparks-gfx/${spName}`, pt.x, pt.y, debScale, debScale, pt.rot ?? 0);
         }
       }
     } else if (pt.kind === 'smoke' || pt.kind === 'fire' || pt.kind === 'jet') {
-      const explicitSpark = pt.sparkKind ? getSparkSprite(pt.sparkKind) : null;
-      const sparkKey =
-        explicitSpark && pt.sparkKind
-          ? pt.sparkKind
-          : pt.kind === 'smoke'
-            ? `explosion/smoke${Math.max(1, Math.min(9, Math.floor(progress * 9) + 1))}`
-            : pt.kind === 'fire'
-              ? `flames/explode${Math.max(1, Math.min(16, Math.floor(progress * 16) + 1))}`
-              : 'jetfire';
-      const spark =
-        explicitSpark ??
-        (pt.kind === 'smoke'
-          ? getSparkSprite(sparkKey) ?? getSparkSprite('bigsmoke') ?? getSparkSprite('smoke')
-          : pt.kind === 'fire'
-            ? getSparkSprite(sparkKey) ?? getSparkSprite('lilfire')
-            : getSparkSprite('jetfire'));
-      if (spark) {
-        const l = Math.max(1, pt.maxLife - pt.life);
-        const sMul =
-          pt.scale !== undefined
-            ? pt.scale
-            : pt.sparkKind === 'spawnspark'
-              ? 0.5
-              : pt.sparkKind === 'bigsmoke'
-                ? 0.6 + (75 / l) / 126
-                : 1;
-        const toDraw =
-          pt.kind === 'jet' || pt.sparkKind === 'spawnspark'
-            ? (tintSprite(spark, `spark_${sparkKey}_${pt.color}`, pt.color) ?? spark)
-            : spark;
-        if (pt.sparkKind === 'spawnspark') {
-          const off = sMul >= 1 ? 20 : 10;
-          const iw = toDraw instanceof HTMLImageElement ? toDraw.naturalWidth : toDraw.width;
-          const ih = toDraw instanceof HTMLImageElement ? toDraw.naturalHeight : toDraw.height;
-          if (iw > 0 && ih > 0) {
-            const baseSc = computeSpriteScale(iw, ih, `sparks-gfx/${sparkKey}`, false, false, spark);
-            ctx.translate(pt.x - off, pt.y - off);
-            ctx.rotate(pt.rot ?? 0);
-            ctx.drawImage(toDraw, 0, 0, iw * baseSc * sMul, ih * baseSc * sMul);
+      const st = pt.sparkStyle ?? 0;
+      if (st === 54) {
+        const frame = Math.max(1, Math.min(10, 10 - Math.round(l / 4)));
+        const ox = pt.x - 26;
+        const oy = pt.y - 48;
+        if (frame - 1 >= 1) {
+          const prevKey = frame - 1 <= 9 ? `explosion/smoke${frame - 1}` : 'minismoke';
+          const prevImg = getSparkSprite(prevKey);
+          if (prevImg) {
+            const tintedPrev = tintSprite(prevImg, `s54_p_${prevKey}`, '#cccccc') ?? prevImg;
+            ctx.globalAlpha = Math.max(0, Math.min(1, (2 * l + 10) / 255));
+            drawImgScaled(ctx, tintedPrev, `sparks-gfx/${prevKey}`, ox, oy, 1, 1, 0);
           }
-        } else {
-          drawImgScaled(ctx, toDraw, `sparks-gfx/${sparkKey}`, pt.x, pt.y, sMul, sMul, pt.rot ?? 0);
+        }
+        const curKey = frame <= 9 ? `explosion/smoke${frame}` : 'minismoke';
+        const curImg = getSparkSprite(curKey);
+        if (curImg) {
+          const tintedCur = tintSprite(curImg, `s54_c_${curKey}`, '#dddddd') ?? curImg;
+          ctx.globalAlpha = Math.max(0, Math.min(1, (3 * l + 10) / 255));
+          drawImgScaled(ctx, tintedCur, `sparks-gfx/${curKey}`, ox, oy, 1, 1, 0);
+        }
+      } else if (st === 60) {
+        const sc60 = 0.5 + 16 / (safeL + 50);
+        const sx60 = pt.x - 14 * sc60;
+        const sy60 = pt.y - 30;
+        const bs = getSparkSprite('bigsmoke');
+        if (bs) {
+          ctx.globalAlpha = Math.max(0, Math.min(1, Math.trunc(l / 3.3) / 255));
+          drawImgScaled(ctx, bs, 'sparks-gfx/bigsmoke', sx60, sy60, sc60, sc60, 0);
+        }
+        const bs2 = getSparkSprite('bigsmoke2');
+        if (bs2) {
+          const tintCol = l > 30 ? '#666666' : '#bfbfbf';
+          const drawnBs2 = tintSprite(bs2, `s60_${tintCol}`, tintCol) ?? bs2;
+          const a2 = l > 30 ? Math.trunc((255 - l) / 9) / 255 : Math.trunc(l) / 255;
+          ctx.globalAlpha = Math.max(0, Math.min(1, a2));
+          drawImgScaled(ctx, drawnBs2, 'sparks-gfx/bigsmoke2', sx60, sy60, sc60, sc60, 0);
+        }
+      } else if (st === 24) {
+        const bs = getSparkSprite('bigsmoke');
+        if (bs) {
+          const sx = 0.6 + (75 / safeL) / 126;
+          const sy = 0.6 + (75 / safeL) / 120;
+          ctx.globalAlpha = Math.max(0, Math.min(1, Math.trunc(3 * l) / 255));
+          drawImgScaled(ctx, bs, 'sparks-gfx/bigsmoke', pt.x - 22 * sx, pt.y - 64 + l / 2, sx, sy, 0);
+        }
+      } else if (st === 59) {
+        const sm = getSparkSprite('smoke');
+        if (sm) {
+          const s59 = 1.5 + (620 / safeL) / 50;
+          ctx.globalAlpha = Math.max(0, Math.min(1, (l * 2) / 255));
+          drawImgScaled(ctx, sm, 'sparks-gfx/smoke', pt.x, pt.y - (50 - l), s59, s59, 0);
+        }
+      } else {
+        const explicitSpark = pt.sparkKind ? getSparkSprite(pt.sparkKind) : null;
+        const sparkKey =
+          explicitSpark && pt.sparkKind
+            ? pt.sparkKind
+            : pt.kind === 'smoke'
+              ? `explosion/smoke${Math.max(1, Math.min(9, Math.floor(progress * 9) + 1))}`
+              : pt.kind === 'fire'
+                ? `flames/explode${Math.max(1, Math.min(16, Math.floor(progress * 16) + 1))}`
+                : 'jetfire';
+        const spark =
+          explicitSpark ??
+          (pt.kind === 'smoke'
+            ? getSparkSprite(sparkKey) ?? getSparkSprite('bigsmoke') ?? getSparkSprite('smoke')
+            : pt.kind === 'fire'
+              ? getSparkSprite(sparkKey) ?? getSparkSprite('lilfire')
+              : getSparkSprite('jetfire'));
+        if (spark) {
+          const sMul =
+            pt.scale !== undefined
+              ? pt.scale
+              : pt.sparkKind === 'spawnspark'
+                ? 0.5
+                : pt.sparkKind === 'bigsmoke'
+                  ? 0.6 + (75 / safeL) / 126
+                  : pt.sparkKind === 'plomyk'
+                    ? safeL / 35
+                    : pt.sparkKind === 'blacksmoke'
+                      ? safeL / 75
+                      : 1;
+          const toDraw =
+            pt.kind === 'jet' || pt.sparkKind === 'spawnspark'
+              ? (tintSprite(spark, `spark_${sparkKey}_${pt.color}`, pt.color) ?? spark)
+              : spark;
+          if (pt.sparkKind === 'spawnspark') {
+            const off = sMul >= 1 ? 20 : 10;
+            const iw = toDraw instanceof HTMLImageElement ? toDraw.naturalWidth : toDraw.width;
+            const ih = toDraw instanceof HTMLImageElement ? toDraw.naturalHeight : toDraw.height;
+            if (iw > 0 && ih > 0) {
+              const baseSc = computeSpriteScale(iw, ih, `sparks-gfx/${sparkKey}`, false, false, spark);
+              ctx.translate(pt.x - off, pt.y - off);
+              ctx.rotate(pt.rot ?? 0);
+              ctx.drawImage(toDraw, 0, 0, iw * baseSc * sMul, ih * baseSc * sMul);
+            }
+          } else {
+            drawImgScaled(ctx, toDraw, `sparks-gfx/${sparkKey}`, pt.x, pt.y, sMul, sMul, pt.rot ?? 0);
+          }
         }
       }
     } else {
-      const bloodKey = pt.size > 2.2 ? 'blood' : 'lilblood';
+      const bloodKey = pt.sparkKind === 'splat' ? 'splat' : pt.size > 2.2 ? 'blood' : 'lilblood';
       const bloodSpark = pt.kind === 'blood' ? getSparkSprite(bloodKey) : null;
       if (bloodSpark) {
-        const l = Math.max(0, pt.maxLife - pt.life);
-        // Exact Sparks.pas:224-232: lilblood=0.75, blood=(l>10 ? 0.33 + 10/l : 1)
-        const bMul = bloodKey === 'lilblood' ? 0.75 : l > 10 ? 0.33 + 10 / l : 1;
+        // Exact Sparks.pas:224-232, 396: lilblood=0.75, blood=(l>10 ? 0.33 + 10/l : 1), splat=(l>20 ? 0.63 + 10/l : 1)
+        const bMul =
+          bloodKey === 'lilblood'
+            ? 0.75
+            : bloodKey === 'splat'
+              ? (l > 20 ? 0.63 + 10 / l : 1)
+              : l > 10
+                ? 0.33 + 10 / l
+                : 1;
         drawImgScaled(ctx, bloodSpark, `sparks-gfx/${bloodKey}`, pt.x, pt.y, bMul, bMul, pt.rot ?? 0);
       }
     }
@@ -321,9 +426,12 @@ export function renderGame(
   for (const poly of map.polys) {
     if (!isBackgroundPolyType(poly.type)) drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
   }
+  if (edgeTexImg) {
+    drawMapEdges(ctx, map.polys, edgeTexImg, 1);
+  }
 
   // Weather drops (only drawn if matching sparks-gfx sprite is loaded from .smod)
-  if (theme.weather !== 'none') {
+  if (theme.weather !== 'none' && engine.config.weatherEffects !== false) {
     const weatherKey = theme.weather === 'rain' ? 'rain' : theme.weather === 'snow' ? 'snow' : 'sand';
     const weatherSprite = getSparkSprite(weatherKey);
     if (weatherSprite) {
@@ -557,6 +665,94 @@ function drawPolygon(
   } else {
     ctx.fillStyle = poly.fill;
     ctx.fill();
+  }
+}
+
+interface MapEdgeSeg {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  level: 0 | 1;
+}
+
+const MAP_EDGE_CACHE = new WeakMap<MapPoly[], MapEdgeSeg[]>();
+
+function pointInPolyTriangle(px: number, py: number, pts: { x: number; y: number }[]): boolean {
+  const ax = pts[0].x;
+  const ay = pts[0].y;
+  const bx = pts[1].x;
+  const by = pts[1].y;
+  const cx = pts[2].x;
+  const cy = pts[2].y;
+  const d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+  const d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+  const d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+  const hasNeg = d1 < -0.01 || d2 < -0.01 || d3 < -0.01;
+  const hasPos = d1 > 0.01 || d2 > 0.01 || d3 > 0.01;
+  return !(hasNeg && hasPos);
+}
+
+function getMapEdges(polys: MapPoly[]): MapEdgeSeg[] {
+  const cached = MAP_EDGE_CACHE.get(polys);
+  if (cached) return cached;
+  const out: MapEdgeSeg[] = [];
+  for (let i = 0; i < polys.length; i++) {
+    const poly = polys[i];
+    if (poly.hidden || poly.points.length !== 3) continue;
+    const isBack = isBackgroundPolyType(poly.type);
+    const level: 0 | 1 = isBack ? 0 : 1;
+    let j = 2;
+    for (let k = 0; k < 3; k++) {
+      const a = poly.points[k];
+      const b = poly.points[j];
+      const mx = a.x + (b.x - a.x) * 0.5;
+      const my = a.y + (b.y - a.y) * 0.5;
+      let covered = false;
+      for (let m = 0; m < polys.length; m++) {
+        if (m === i) continue;
+        const other = polys[m];
+        if (other.hidden || other.points.length !== 3) continue;
+        if (isBackgroundPolyType(other.type) !== isBack) continue;
+        if (pointInPolyTriangle(mx, my, other.points)) {
+          covered = true;
+          break;
+        }
+      }
+      if (!covered) {
+        out.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y, level });
+      }
+      j = k;
+    }
+  }
+  MAP_EDGE_CACHE.set(polys, out);
+  return out;
+}
+
+// Exact client/MapGraphics.pas:464-493, 619-675 r_smoothedges edge strip drawing
+function drawMapEdges(
+  ctx: CanvasRenderingContext2D,
+  polys: MapPoly[],
+  edgeImg: HTMLImageElement | HTMLCanvasElement,
+  level: 0 | 1
+): void {
+  const eh = edgeImg instanceof HTMLImageElement ? edgeImg.naturalHeight : edgeImg.height;
+  if (eh <= 0) return;
+  const edges = getMapEdges(polys);
+  for (const e of edges) {
+    if (e.level !== level) continue;
+    const dx = e.bx - e.ax;
+    const dy = e.by - e.ay;
+    const sx = Math.hypot(dx, dy) / 90;
+    if (sx <= 1e-4) continue;
+    const ang = Math.atan2(dy, dx);
+    ctx.save();
+    ctx.globalAlpha = 0.75;
+    ctx.translate(e.ax, e.ay);
+    ctx.rotate(ang);
+    ctx.scale(sx, 1);
+    ctx.drawImage(edgeImg, 0, -eh * 0.5);
+    ctx.restore();
   }
 }
 
@@ -1354,7 +1550,7 @@ function drawStationaryGun(
   }
 
   ctx.save();
-  ctx.translate(0, -20);
+  ctx.translate(0, -13);
   ctx.rotate(gun.angle);
   const m2Facing: 1 | -1 = Math.cos(gun.angle) >= 0 ? 1 : -1;
   const m2Sprite = getWeaponSpriteForFacing('m2', m2Facing);
@@ -1576,6 +1772,7 @@ function drawWeaponSilhouette(
     colt: 'n-colt1911',
     eagle: 'n-deserteagle',
     bow: 'n-bow',
+    bow2: 'n-bow',
   };
   const nBase = isGroundDrop ? groundKeyMap[wDef.id] : undefined;
   const groundSprite = nBase
@@ -2096,10 +2293,9 @@ function drawMinimap(
   if (isSmall && engine.touchMode) {
     return; // Keep mobile screen uncluttered around twin-stick touch controls
   }
-  const minimapScale = Math.min(1.5, Math.max(0.5, (engine.config.minimapScale ?? 100) / 100));
-  const minimapAlpha = Math.min(1, Math.max(0.2, (engine.config.minimapAlpha ?? 72) / 100));
-  const mw = Math.round((isSmall ? 108 : 176) * minimapScale);
-  const mh = Math.round((isSmall ? 48 : 80) * minimapScale);
+  const minimapAlpha = Math.min(1, Math.max(0, (engine.config.minimapAlpha ?? 90) / 100));
+  const mw = isSmall ? 108 : 176;
+  const mh = isSmall ? 48 : 80;
   const mx = width - mw - (isSmall ? 6 : 14);
   const my = isSmall ? 28 : height - mh - 14;
   const sx = mw / engine.map.width;
@@ -2268,3 +2464,66 @@ function drawCrosshair(
 
   ctx.restore();
 }
+
+export function renderPlayerPreview(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  opts: {
+    shirtColor: string;
+    pantsColor: string;
+    skinColor: string;
+    hairColor: string;
+    jetColor: string;
+    hairStyle: number;
+    chainStyle: number;
+    headStyle: 'helmet' | 'hat' | 'none';
+    primaryWeapon: WeaponId;
+    secondaryWeapon: WeaponId;
+  }
+): boolean {
+  ctx.clearRect(0, 0, width, height);
+  const sk = createGostekSkeleton(0, 18, 1);
+  const standAnim = { id: ANIM_ID.STAND, currFrame: 1, count: 0 };
+  updateGostekJoints(sk, 0, 18, 0, 0, 1, 80, 4, standAnim, standAnim, 0);
+  ctx.save();
+  ctx.translate(width / 2, height * 0.56);
+  const scale = Math.min(width, height) / 42;
+  ctx.scale(scale, scale);
+  const drew = renderGostekFromSkeleton(ctx, {
+    sk,
+    facing: 1,
+    team: 0,
+    shirtColor: opts.shirtColor,
+    pantsColor: opts.pantsColor,
+    skinColor: opts.skinColor,
+    hairColor: opts.hairColor,
+    hairStyle: opts.hairStyle,
+    chainStyle: opts.chainStyle,
+    headStyle: opts.headStyle,
+    helmetOn: opts.headStyle !== 'none',
+    hasCigar: 0,
+    health: 150,
+    vest: 0,
+    jetting: false,
+    jetFuel: 100,
+    primaryWeaponId: opts.primaryWeapon,
+    primaryAmmo: 10,
+    primaryReloadTimer: 0,
+    secondaryWeaponId: opts.secondaryWeapon,
+    hasKnife: opts.secondaryWeapon === 'knife',
+    grenadeIsCluster: false,
+    grenadeAmmo: 2,
+    bodyAnimId: ANIM_ID.STAND,
+    bodyAnimFrame: 1,
+    fired: 0,
+    baseAlpha: 1,
+    bloodAlpha: 0,
+    realistic: false,
+    deadMeat: false,
+    headLost: false,
+  });
+  ctx.restore();
+  return drew;
+}
+

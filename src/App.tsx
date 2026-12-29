@@ -7,7 +7,7 @@ import { WeaponMenu } from './components/WeaponMenu';
 import { getAssetSummary, onAssetPackChange, restoreAssetPack } from './game/assetPack';
 import { DEFAULT_CONFIG, TICK_DT } from './game/constants';
 import { InputState, SoldatEngine } from './game/engine';
-import { MAPS } from './game/maps';
+import { MAPS, pickPreferredMapForMode } from './game/maps';
 import { renderGame } from './game/renderer';
 import type { GameConfig, HudSnapshot, WeaponId } from './game/types';
 
@@ -17,7 +17,10 @@ function loadConfig(): GameConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { ...DEFAULT_CONFIG, ...(parsed as Partial<GameConfig>) };
+      }
     }
   } catch {
     // ignore storage errors
@@ -30,6 +33,8 @@ export const App: React.FC = () => {
   const engineRef = useRef<SoldatEngine | null>(null);
 
   const [config, setConfig] = useState<GameConfig>(() => loadConfig());
+  const configRef = useRef<GameConfig>(config);
+  configRef.current = config;
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [assetReady, setAssetReady] = useState(false);
   const [hasLoadedMaps, setHasLoadedMaps] = useState(() => MAPS.length > 0);
@@ -95,7 +100,7 @@ export const App: React.FC = () => {
       const sum = getAssetSummary();
       setHasLoadedMaps(sum.maps.length > 0);
       if (sum.maps.length > 0 && !sum.maps.some((m) => m.id === engine.config.mapId)) {
-        const firstId = sum.maps[0].id;
+        const firstId = pickPreferredMapForMode(MAPS, engine.config.mode, engine.config.mapId)?.id ?? sum.maps[0].id;
         setConfig((prev) => ({ ...prev, mapId: firstId }));
         engine.setConfig({ mapId: firstId });
       } else if (sum.maps.length === 0) {
@@ -113,7 +118,7 @@ export const App: React.FC = () => {
       } else if (sum.maps.some((m) => m.id === config.mapId)) {
         engine.setConfig({ mapId: config.mapId });
       } else {
-        const firstId = sum.maps[0].id;
+        const firstId = pickPreferredMapForMode(MAPS, config.mode, config.mapId)?.id ?? sum.maps[0].id;
         setConfig((prev) => ({ ...prev, mapId: firstId }));
         engine.setConfig({ mapId: firstId });
       }
@@ -375,20 +380,19 @@ export const App: React.FC = () => {
   }, []);
 
   const updateConfig = (partial: Partial<GameConfig>) => {
-    setConfig((prev) => {
-      const next = { ...prev, ...partial };
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      engineRef.current?.setConfig(partial);
-      return next;
-    });
+    const next = { ...configRef.current, ...partial };
+    configRef.current = next;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    setConfig(next);
+    engineRef.current?.setConfig(partial);
   };
 
   const handleStart = () => {
-    engineRef.current?.startMatch(config);
+    engineRef.current?.startMatch(configRef.current);
   };
 
   const handleConfirmWeapons = (primary: WeaponId, secondary: WeaponId) => {
@@ -413,6 +417,7 @@ export const App: React.FC = () => {
       {assetReady && !hasLoadedMaps && (
         <GameFilesModal
           mandatory
+          mode={config.mode}
           selectedMapId={config.mapId}
           onSelectMap={(mapId) => updateConfig({ mapId })}
         />
@@ -432,6 +437,10 @@ export const App: React.FC = () => {
           hud={hud}
           soundEnabled={config.soundEnabled}
           showKillFeed={config.showKillFeed !== false}
+          killFeedLength={config.killFeedLength ?? 15}
+          showChat={config.showChat !== false}
+          chatLength={config.chatLength ?? 6}
+          statusAlpha={config.statusAlpha ?? 78}
           touchEnabled={touchEnabled}
           chatOpen={chatOpen}
           chatInitialValue={chatInitial}
@@ -444,17 +453,33 @@ export const App: React.FC = () => {
           onToggleSound={() => updateConfig({ soundEnabled: !config.soundEnabled })}
           onPause={() => engineRef.current?.setPaused(true)}
           onResume={() => engineRef.current?.setPaused(false)}
-          onRestart={() => engineRef.current?.startMatch(config)}
+          onRestart={() => engineRef.current?.startMatch(configRef.current)}
           onNextMap={() => {
             engineRef.current?.nextMap();
             const nextId = engineRef.current?.config.mapId;
-            if (nextId) setConfig((prev) => ({ ...prev, mapId: nextId }));
+            if (nextId) {
+              const next = { ...configRef.current, mapId: nextId };
+              configRef.current = next;
+              try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              setConfig(next);
+            }
           }}
           onOpenWeapons={() => engineRef.current?.toggleWeaponMenu(true)}
           onToggleScoreboard={(open) => {
             if (engineRef.current) engineRef.current.scoreboardOpen = open;
           }}
-          onReturnToMenu={() => engineRef.current?.setupDemoMatch()}
+          onReturnToMenu={() => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            eng.setupDemoMatch();
+            const synced = { ...eng.config };
+            configRef.current = synced;
+            setConfig(synced);
+          }}
         />
       )}
 
@@ -471,6 +496,7 @@ export const App: React.FC = () => {
           primaryId={config.primaryWeapon}
           secondaryId={config.secondaryWeapon}
           realistic={config.realistic}
+          disabledWeapons={config.disabledWeapons}
           onConfirm={handleConfirmWeapons}
           onClose={() => engineRef.current?.toggleWeaponMenu(false)}
         />

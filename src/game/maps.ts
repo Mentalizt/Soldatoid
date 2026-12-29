@@ -1,4 +1,4 @@
-import type { MapDef } from './types';
+import type { GameMode, MapDef } from './types';
 
 /**
  * Pure map registry — starts empty until the user loads authentic .PMS maps
@@ -70,4 +70,58 @@ export function clearCustomMaps(): void {
 export function getMapById(id: string): MapDef {
   if (MAPS.length === 0) return EMPTY_MAP;
   return MAPS.find((m) => m.id === id) ?? MAPS[0];
+}
+
+/**
+ * Exact opensoldat/launcher LocalGame/Page.tsx:52-72 game-mode -> default map search filter.
+ */
+export function getDefaultMapFilterForMode(mode: GameMode): string {
+  switch (mode) {
+    case 'ctf':
+      return 'ctf_';
+    case 'htf':
+      return 'htf_';
+    case 'inf':
+      return 'inf_';
+    default:
+      return '';
+  }
+}
+
+/**
+ * Exact opensoldat/launcher stores/maps.ts:79-83 case-insensitive substring filter
+ * against map title or .pms filename stem.
+ */
+export function filterMapsBySearch(maps: MapDef[], searchTerm: string): MapDef[] {
+  const q = searchTerm.toLowerCase();
+  if (!q) return maps;
+  return maps.filter(
+    (m) =>
+      m.name.toLowerCase().includes(q) ||
+      (m.fileName ? m.fileName.toLowerCase().includes(q) : false)
+  );
+}
+
+/**
+ * Picks a valid map for the active game mode:
+ * - For ctf/htf/inf, prefers maps matching the mode prefix ('ctf_', 'htf_', 'inf_'),
+ *   keeping currentMapId if it already matches.
+ * - For dm/pm/tm/rambo, keeps currentMapId if loaded, otherwise picks the first loaded map.
+ */
+export function pickPreferredMapForMode(
+  maps: MapDef[],
+  mode: GameMode,
+  currentMapId?: string
+): MapDef | undefined {
+  if (maps.length === 0) return undefined;
+  const prefix = getDefaultMapFilterForMode(mode);
+  if (prefix) {
+    const matching = filterMapsBySearch(maps, prefix);
+    if (matching.length > 0) {
+      const currentMatching = currentMapId ? matching.find((m) => m.id === currentMapId) : undefined;
+      return currentMatching ?? matching[0];
+    }
+  }
+  const current = currentMapId ? maps.find((m) => m.id === currentMapId) : undefined;
+  return current ?? maps[0];
 }

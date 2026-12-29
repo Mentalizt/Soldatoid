@@ -83,6 +83,11 @@ const WEAPON_NAME_MAP: Record<string, WeaponId> = {
   'chainsaw': 'chainsaw',
   'law': 'law',
   'm72 law': 'law',
+  'rambo bow': 'bow',
+  'flamed arrows': 'bow2',
+  'flamer': 'flamer',
+  'stationary gun': 'm2',
+  'hands': 'noweapon',
 };
 
 const SECONDARY_BY_INDEX: WeaponId[] = ['colt', 'knife', 'chainsaw', 'law'];
