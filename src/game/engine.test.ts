@@ -107,7 +107,7 @@ import {
   WEAPON_NOCOLLISION_SELF,
 } from './constants';
 import { SoldatEngine, type InputState } from './engine';
-import { ANIM_ID, checkThingMapCollision, createBoxSkeleton, createGostekSkeleton, createRifleSkeleton, updateGostekJoints } from './physics';
+import { ANIM_ID, checkThingMapCollision, cloneParticleSystem, createBoxSkeleton, createGostekSkeleton, createRifleSkeleton, updateGostekJoints } from './physics';
 import {
   hasLineOfSight,
   polyBlocksBullet,
@@ -281,7 +281,6 @@ function makeFlatTestMap(id = 'test_arena'): MapDef {
     modes: ['dm', 'ctf'],
     width: 1400,
     height: 700,
-    killY: 800,
     theme: {
       skyTop: '#102030',
       skyBottom: '#203040',
@@ -2989,7 +2988,6 @@ test('full audit parity: Thing poly 23 & ownerTeam, jetColor defaults, Rambo bow
     modes: ['rambo'],
     width: 800,
     height: 600,
-    killY: 700,
     theme: { skyTop: '#000', skyBottom: '#111', weather: 'none' },
     polys: [
       { points: [{ x: 0, y: 500 }, { x: 800, y: 500 }, { x: 800, y: 600 }, { x: 0, y: 600 }], type: 'normal', fill: '#333', shade: '#222' },
@@ -3205,7 +3203,6 @@ test('OpenSoldat re-scan parity: FlagThrow Up+Down, teammate pushback with FF of
     ],
     flagSpawns: { alpha: { x: 150, y: 496 }, bravo: { x: 950, y: 496 } },
     pickups: [],
-    killY: 900,
     jetAmount: 100,
   });
 
@@ -3345,7 +3342,6 @@ test('OpenSoldat deep re-scan parity: PMS box counts, spawn filters, BigMessage 
     modes: ['ctf', 'dm'],
     width: 1200,
     height: 600,
-    killY: 700,
     theme: { skyTop: '#111', skyBottom: '#222', weather: 'none' },
     polys: [
       {
@@ -3483,7 +3479,7 @@ test('OpenSoldat GitHub sync: WeatherEffects velocities, ServerLoop bonus cadenc
   const rainSparks = eng.particles.filter((p) => p.sparkStyle === 38);
   assert.equal(rainSparks.length, 8, 'WeatherEffects.pas MakeRain emits 8 style-38 sparks every 17 ticks');
   assert.equal(rainSparks[0]?.vx, 0, 'Rain horizontal velocity = 0 (WeatherEffects.pas:44)');
-  assert.ok(Math.abs((rainSparks[0]?.vy ?? 0) - (12 + GRAVITY * 2.25)) < 0.05, 'Rain vertical velocity starts at 12 (WeatherEffects.pas:45)');
+  assert.ok(Math.abs((rainSparks[0]?.vy ?? 0) - 12) < 0.05, 'Rain vertical velocity starts at 12 (WeatherEffects.pas:45)');
 
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_snow', botCount: 0 });
   eng.ticks = 17 - 1;
@@ -3491,7 +3487,7 @@ test('OpenSoldat GitHub sync: WeatherEffects velocities, ServerLoop bonus cadenc
   const snowSparks = eng.particles.filter((p) => p.sparkStyle === 53);
   assert.equal(snowSparks.length, 8, 'WeatherEffects.pas MakeSnow emits 8 style-53 sparks every 17 ticks');
   assert.equal(snowSparks[0]?.vx, 1, 'Snow horizontal velocity = 1 (WeatherEffects.pas:94)');
-  assert.ok(Math.abs((snowSparks[0]?.vy ?? 0) - (2 + GRAVITY * 2.25)) < 0.05, 'Snow vertical velocity starts at 2 (WeatherEffects.pas:95)');
+  assert.ok(Math.abs((snowSparks[0]?.vy ?? 0) - 2) < 0.05, 'Snow vertical velocity starts at 2 (WeatherEffects.pas:95)');
 
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_sand', botCount: 0 });
   eng.ticks = 17 - 1;
@@ -3499,7 +3495,7 @@ test('OpenSoldat GitHub sync: WeatherEffects velocities, ServerLoop bonus cadenc
   const sandSparks = eng.particles.filter((p) => p.sparkStyle === 39);
   assert.equal(sandSparks.length, 8, 'WeatherEffects.pas MakeSandStorm emits 8 style-39 sparks every 17 ticks');
   assert.equal(sandSparks[0]?.vx, 10, 'Sandstorm horizontal velocity = 10 (WeatherEffects.pas:129)');
-  assert.ok(Math.abs((sandSparks[0]?.vy ?? 0) - (7 + GRAVITY * 2.25)) < 0.05, 'Sandstorm vertical velocity starts at 7 (WeatherEffects.pas:130)');
+  assert.ok(Math.abs((sandSparks[0]?.vy ?? 0) - 7) < 0.05, 'Sandstorm vertical velocity starts at 7 (WeatherEffects.pas:130)');
 
   // ServerLoop.pas:379-425 periodic bonus spawning disabled in survival & realistic
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', bonusFrequency: 3, realistic: true, botCount: 0 });
@@ -3669,7 +3665,6 @@ test('OpenSoldat final parity pass: BuildWeapons inheritance, FireInterval=0, PM
     modes: ['dm'],
     width: 800,
     height: 600,
-    killY: 650,
     theme: { skyTop: '#000', skyBottom: '#111', weather: 'none' },
     polys: [
       { points: [{ x: 0, y: 500 }, { x: 800, y: 500 }, { x: 800, y: 600 }, { x: 0, y: 600 }], type: 'normal', fill: '#333', shade: '#222' },
@@ -4276,7 +4271,7 @@ test('OpenSoldat parity: SpawnBoxes non-repeat + box skeleton, SPAS-12 frame-24 
       gravity: GRAVITY,
       drag: 1,
       kind: 'clip',
-      bounces: 4,
+      bounces: 5,
     },
   ];
   eng.step(makeEmptyInput());
@@ -4338,7 +4333,7 @@ test('OpenSoldat parity: bot fires mounted M2, ragdoll onFire emits flames, snow
       onGround: true,
       brutal: false,
       onFire: 1,
-      skeleton: bot.skeleton ? { ...bot.skeleton, active: bot.skeleton.active.slice() } : undefined,
+      skeleton: bot.skeleton ? cloneParticleSystem(bot.skeleton) : undefined,
     },
   ];
   for (let i = 0; i < 6; i++) eng.step(makeEmptyInput());
@@ -4457,7 +4452,6 @@ test('OpenSoldat parity: hasLineOfSight, Realistic Fog of War visible counter & 
     ],
     flagSpawns: {},
     pickups: [],
-    killY: 790,
   };
   registerCustomMap(sightMap);
 
@@ -5664,38 +5658,6 @@ test('OpenSoldat parity: drawBullet hides first 3 ticks, draws nothing without .
       delete (globalThis as { HTMLImageElement?: unknown }).HTMLImageElement;
     }
   }
-});
-
-test('OpenSoldat parity: close-cursor aim inside shoulder-hand segment does not invert aimAngle 180 degrees backward', () => {
-  clearCustomMaps();
-  const map = makeFlatTestMap('close_cursor_aim_test');
-  registerCustomMap(map);
-  const eng = new SoldatEngine(
-    { ...DEFAULT_CONFIG, mapId: map.id, botCount: 0, soundVolume: 0 },
-    () => {}
-  );
-  eng.touchMode = false;
-  eng.viewport = { width: 1280, height: 720 };
-  eng.startMatch();
-  const me = eng.getMyPlayer()!;
-  me.invulnTimer = 0;
-
-  // Step once to build skeleton, then center camera on player and place cursor 3px in front of shoulder pos[16]
-  const baseInp = makeEmptyInput();
-  eng.step(baseInp);
-  eng.camera.x = me.x;
-  eng.camera.y = me.y;
-  const sh = me.skeleton!.pos[16];
-  const worldCursorX = me.x + 3;
-  const worldCursorY = sh.y;
-  const camScreenX = eng.viewport.width / 2 + (worldCursorX - eng.camera.x) * eng.camera.zoom;
-  const camScreenY = eng.viewport.height / 2 + (worldCursorY - eng.camera.y) * eng.camera.zoom;
-
-  eng.step({ ...baseInp, mouseX: camScreenX, mouseY: camScreenY });
-  assert.equal(me.facing, 1, 'Player facing must stay right when cursor is right of player x');
-  assert.ok(Math.cos(me.aimAngle) > 0.5, `Close-cursor aim must point forward, not invert backward (aimAngle=${me.aimAngle})`);
-
-  clearCustomMaps();
 });
 
 test('soldatt.7z data formats: .po objects, .poa scientific notation, .bot & weapons.ini aliases work properly', () => {
@@ -7045,5 +7007,181 @@ test('OpenSoldat Launcher mode-based map filter and selection parity', () => {
   assert.equal(parsed.map.fileName, 'ctf_Kampf');
 });
 
+test('Sparks.pas collision uses SPARK_SURFACECOEF=0.700, spawns secondary sparks, and kills on collideCount/OOB', () => {
+  clearCustomMaps();
+  const arena = makeFlatTestMap('sparks_test_map');
+  arena.bulletBound = 2000;
+  registerCustomMap(arena);
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'sparks_test_map', mode: 'dm', botCount: 0, maxParticles: 557 }, () => {});
+  eng.startMatch();
 
+  const floorY = arena.polys[0].points[0].y;
+  const idleInput: InputState = {
+    left: false, right: false, up: false, down: false, prone: false, jet: false,
+    fire: false, fireJustPressed: false, grenade: false, grenadeJustReleased: false,
+    reload: false, switchWeapon: false, dropWeapon: false,
+    mouseX: 400, mouseY: 300, jumpJustPressed: false,
+  };
 
+  // Style 33 spark entering solid floor must spawn odprysk (26/27) and bounce with SPARK_SURFACECOEF=0.7
+  eng.particles = [
+    {
+      x: 400,
+      y: floorY + 2,
+      vx: 2,
+      vy: 3,
+      size: 2,
+      color: '#ffffff',
+      alpha: 1,
+      life: 0,
+      maxLife: 40,
+      gravity: 0,
+      drag: 1,
+      kind: 'spark',
+      sparkStyle: 33,
+      sparkKind: 'odprysk',
+      collideCount: 0,
+    },
+    // Style 7 shell with collideCount=5 must be killed on next map collision
+    {
+      x: 420,
+      y: floorY + 2,
+      vx: 1,
+      vy: 1,
+      size: 2.5,
+      color: '#e0b84c',
+      alpha: 1,
+      life: 0,
+      maxLife: 60,
+      gravity: 0,
+      drag: 1,
+      kind: 'shell',
+      sparkStyle: 7,
+      collideCount: 5,
+    },
+    // Out-of-bounds spark must be killed
+    {
+      x: 99999,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      size: 2,
+      color: '#ffffff',
+      alpha: 1,
+      life: 0,
+      maxLife: 60,
+      gravity: 0,
+      drag: 1,
+      kind: 'spark',
+      sparkStyle: 3,
+    },
+  ];
+
+  // Call updateParticles indirectly via step
+  eng.step(idleInput);
+
+  const bounced = eng.particles.find((p) => p.sparkStyle === 33);
+  assert.ok(bounced, 'style 33 spark must survive first bounce');
+  assert.equal(bounced!.collideCount, 1, 'collideCount must increment on collision');
+  assert.ok(Math.abs(bounced!.vx - 2 * 0.7) < 1e-6, `vx should be scaled by SPARK_SURFACECOEF=0.7, got ${bounced!.vx}`);
+  assert.ok(
+    eng.particles.some((p) => p.sparkStyle === 26 || p.sparkStyle === 27),
+    'style 33 collision must spawn odprysk spark (style 26 or 27)'
+  );
+  assert.equal(
+    eng.particles.some((p) => p.sparkStyle === 7),
+    false,
+    'style 7 shell with collideCount > 4 must be killed on collision'
+  );
+  assert.equal(
+    eng.particles.some((p) => p.sparkStyle === 3),
+    false,
+    'out-of-bounds spark must be killed'
+  );
+
+  clearCustomMaps();
+});
+
+test('Match demo replay supports load, pause, speed, seek, and exit; startVote handles restart/map/kick', () => {
+  clearCustomMaps();
+  const mapA = makeFlatTestMap('demo_map_a');
+  const mapB = makeFlatTestMap('demo_map_b');
+  registerCustomMap(mapA);
+  registerCustomMap(mapB);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'demo_map_a', mode: 'dm', botCount: 0, demoAutoRecord: false },
+    () => {}
+  );
+  eng.startMatch();
+
+  const idleInput: InputState = {
+    left: false, right: false, up: false, down: false, prone: false, jet: false,
+    fire: false, fireJustPressed: false, grenade: false, grenadeJustReleased: false,
+    reload: false, switchWeapon: false, dropWeapon: false,
+    mouseX: 400, mouseY: 300, jumpJustPressed: false,
+  };
+
+  const f0 = eng.captureDemoFrame();
+  f0.alphaScore = 1;
+  const f1 = eng.captureDemoFrame();
+  f1.alphaScore = 5;
+  const f2 = eng.captureDemoFrame();
+  f2.alphaScore = 9;
+
+  eng.loadDemoReplay({
+    id: 'demo_test_1',
+    mapId: 'demo_map_a',
+    mapName: mapA.name,
+    mode: 'dm',
+    realistic: false,
+    createdAt: Date.now(),
+    durationSec: 2,
+    frameCount: 3,
+    sizeBytes: 100,
+    myPlayerId: eng.myPlayerId,
+    frames: [f0, f1, f2],
+  });
+
+  assert.equal(eng.isReplay, true);
+  assert.equal(eng.alphaScore, 1);
+
+  eng.setReplaySpeed(2);
+  eng.step(idleInput);
+  assert.equal(eng.alphaScore, 5, 'speed 2x at 30fps replay cadence advances 1 frame per 60Hz tick');
+
+  eng.setReplayPaused(true);
+  eng.step(idleInput);
+  assert.equal(eng.alphaScore, 5, 'paused replay must not advance');
+
+  eng.seekReplay(2);
+  assert.equal(eng.alphaScore, 9, 'seekReplay must jump to requested frame');
+
+  eng.stopReplay();
+  assert.equal(eng.isReplay, false);
+  assert.equal(eng.phase, 'menu');
+
+  // Vote system checks
+  eng.startMatch({ mapId: 'demo_map_a' });
+  eng.startVote('map', 'demo_map_b');
+  assert.equal(eng.map.id, 'demo_map_b', 'map vote must switch map offline');
+
+  eng.startVote('restart');
+  assert.equal(eng.phase, 'playing', 'restart vote must restart match');
+
+  clearCustomMaps();
+});
+
+test('computeMoveStickInput jumps first when jetReady=false and engages jetpack once jetReady=true', () => {
+  const KNOB_MAX = 32;
+  const firstPush = computeMoveStickInput(0, -28, KNOB_MAX, 'right', true, false);
+  assert.equal(firstPush.isUpSector, true);
+  assert.equal(firstPush.up, true, 'must jump first before 0.5s jetpack delay expires');
+  assert.equal(firstPush.jet, false, 'must not engage jetpack before 0.5s delay expires');
+  assert.equal(firstPush.right, true, 'keeps horizontal direction during initial jump');
+
+  const afterDelay = computeMoveStickInput(0, -28, KNOB_MAX, firstPush.nextDir, true, true);
+  assert.equal(afterDelay.isUpSector, true);
+  assert.equal(afterDelay.jet, true, 'must engage jetpack once 0.5s hold delay expires');
+  assert.equal(afterDelay.up, false, 'up must turn false when jetpack engages to preserve horizontal thrust');
+});

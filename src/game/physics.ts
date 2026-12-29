@@ -551,7 +551,8 @@ export function createStationaryGunSkeleton(x: number, y: number): ParticleSyste
   return ps;
 }
 
-const WEAPON_SKELETON_SPEC: Record<WeaponId, { scale: number; vDamp: number; grav: number }> = {
+// Exact Things.pas:223-535 RifleSkeleton entries (OBJECT_STATIONARY_GUN uses StatSkeleton in createStaticGunSkeleton)
+const WEAPON_SKELETON_SPEC: Partial<Record<WeaponId, { scale: number; vDamp: number; grav: number }>> = {
   colt: { scale: 1.0, vDamp: 0.994, grav: 1.05 },
   eagle: { scale: 1.1, vDamp: 0.996, grav: 1.09 },
   mp5: { scale: 2.2, vDamp: 0.995, grav: 1.11 },
@@ -563,18 +564,10 @@ const WEAPON_SKELETON_SPEC: Record<WeaponId, { scale: number; vDamp: number; gra
   barrett: { scale: 4.3, vDamp: 0.993, grav: 1.18 },
   m249: { scale: 3.9, vDamp: 0.993, grav: 1.2 },
   minigun: { scale: 5.5, vDamp: 0.991, grav: 1.4 },
+  bow: { scale: 5.0, vDamp: 0.996, grav: 0.65 },
   knife: { scale: 1.8, vDamp: 0.994, grav: 1.15 },
   chainsaw: { scale: 2.8, vDamp: 0.994, grav: 1.15 },
   law: { scale: 2.8, vDamp: 0.994, grav: 1.15 },
-  bow: { scale: 5.0, vDamp: 0.996, grav: 0.65 },
-  bow2: { scale: 5.0, vDamp: 0.996, grav: 0.65 },
-  flamer: { scale: 3.7, vDamp: 0.989, grav: 1.17 },
-  m2: { scale: 4.0, vDamp: 0.99, grav: 0.2 },
-  noweapon: { scale: 1.0, vDamp: 0.994, grav: 1.1 },
-  fragnade: { scale: KIT_SCALE, vDamp: 0.989, grav: 1.07 },
-  clusternade: { scale: KIT_SCALE, vDamp: 0.989, grav: 1.07 },
-  cluster: { scale: KIT_SCALE, vDamp: 0.989, grav: 1.07 },
-  thrownknife: { scale: 1.8, vDamp: 0.994, grav: 1.15 },
 };
 
 export function createRifleSkeleton(
@@ -587,7 +580,10 @@ export function createRifleSkeleton(
   aimY = 0,
   deadMeat = false
 ): ParticleSystemState {
-  const spec = WEAPON_SKELETON_SPEC[weaponId] ?? WEAPON_SKELETON_SPEC.ak74;
+  const spec = WEAPON_SKELETON_SPEC[weaponId];
+  if (!spec) {
+    throw new Error(`No RifleSkeleton defined in Things.pas for weapon: ${weaponId}`);
+  }
   const customPo = getPoObject('karabin');
   const scaledPo = customPo && customPo.pointCount >= 2 ? scalePoPoints(customPo, spec.scale) : null;
   const ps = createParticleSystem(2, spec.grav, 0.99, spec.vDamp, 1);
@@ -806,10 +802,9 @@ export function updateGostekJoints(
 
   if (!nonAimAnim) {
     const sh = skeleton.pos[16];
-    const closeToShoulder = Math.hypot(sh.x - aimX, sh.y - aimY) < 12;
     const arm15 = bodyAnim.id === ANIM_ID.THROW ? -5 : -7;
-    let dx15 = closeToShoulder ? sh.x - aimX : skeleton.pos[15].x - aimX;
-    let dy15 = closeToShoulder ? sh.y - aimY : skeleton.pos[15].y - aimY;
+    let dx15 = skeleton.pos[15].x - aimX;
+    let dy15 = skeleton.pos[15].y - aimY;
     let l15 = Math.hypot(dx15, dy15);
     if (l15 < 1e-4) {
       dx15 = -facing;
@@ -822,8 +817,8 @@ export function updateGostekJoints(
     skeleton.pos[15].y = sh.y + dy15 * arm15;
 
     const arm19 = bodyAnim.id === ANIM_ID.THROW ? -6 : -8;
-    let dx19 = closeToShoulder ? sh.x - aimX : skeleton.pos[19].x - aimX;
-    let dy19 = closeToShoulder ? sh.y - 4 - aimY : skeleton.pos[19].y - aimY;
+    let dx19 = skeleton.pos[19].x - aimX;
+    let dy19 = skeleton.pos[19].y - aimY;
     let l19 = Math.hypot(dx19, dy19);
     if (l19 < 1e-4) {
       dx19 = -facing;

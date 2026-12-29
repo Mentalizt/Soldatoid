@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { InputState } from '../game/engine';
-import { AIM_FIRE_THRESHOLD, computeAimStickInput, computeMoveStickInput, type MoveDir } from '../game/touchLogic';
+import {
+  AIM_FIRE_THRESHOLD,
+  computeAimStickInput,
+  computeMoveStickInput,
+  JETPACK_HOLD_DELAY_MS,
+  type MoveDir,
+} from '../game/touchLogic';
 
 interface TouchControlsProps {
   inputRef: React.MutableRefObject<InputState>;
@@ -40,11 +46,14 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   }, [inputRef]);
 
   // ----------------------------------------------------
-  // LEFT STICK: Movement, Top-45° Jetpack, Bottom-45° Crouch
+  // LEFT STICK: Movement, Jump then 0.5s Jetpack, Bottom-45° Crouch
   // ----------------------------------------------------
   const movePointerId = useRef<number | null>(null);
   const moveCenter = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastMoveDir = useRef<MoveDir>(null);
+  const lastMovePos = useRef<{ cx: number; cy: number } | null>(null);
+  const jetUnlockedRef = useRef<boolean>(false);
+  const upHoldTimerRef = useRef<number | null>(null);
   const [moveKnob, setMoveKnob] = useState({
     x: 0,
     y: 0,
@@ -52,6 +61,22 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     jet: false,
     down: false,
   });
+
+  const clearUpHoldTimer = () => {
+    if (upHoldTimerRef.current !== null) {
+      window.clearTimeout(upHoldTimerRef.current);
+      upHoldTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (upHoldTimerRef.current !== null) {
+        window.clearTimeout(upHoldTimerRef.current);
+        upHoldTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleMoveDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -66,9 +91,36 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   };
 
   const updateMoveStick = (cx: number, cy: number) => {
+    lastMovePos.current = { cx, cy };
     const dx = cx - moveCenter.current.x;
     const dy = cy - moveCenter.current.y;
-    const res = computeMoveStickInput(dx, dy, KNOB_MAX, lastMoveDir.current, hasJetFuelRef.current);
+    const ux = Math.hypot(dx, dy) > 0 ? dx / Math.hypot(dx, dy) : 0;
+    const uy = Math.hypot(dx, dy) > 0 ? dy / Math.hypot(dx, dy) : 0;
+    const enteringUp = Math.hypot(dx, dy) >= KNOB_MAX * 0.15 && -uy >= Math.abs(ux);
+
+    if (enteringUp) {
+      if (!jetUnlockedRef.current && upHoldTimerRef.current === null) {
+        upHoldTimerRef.current = window.setTimeout(() => {
+          upHoldTimerRef.current = null;
+          jetUnlockedRef.current = true;
+          if (movePointerId.current !== null && lastMovePos.current) {
+            updateMoveStick(lastMovePos.current.cx, lastMovePos.current.cy);
+          }
+        }, JETPACK_HOLD_DELAY_MS);
+      }
+    } else {
+      clearUpHoldTimer();
+      jetUnlockedRef.current = false;
+    }
+
+    const res = computeMoveStickInput(
+      dx,
+      dy,
+      KNOB_MAX,
+      lastMoveDir.current,
+      hasJetFuelRef.current,
+      jetUnlockedRef.current
+    );
     lastMoveDir.current = res.nextDir;
 
     const inp = inputRef.current;
@@ -102,6 +154,9 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     if (movePointerId.current !== e.pointerId) return;
     movePointerId.current = null;
     lastMoveDir.current = null;
+    lastMovePos.current = null;
+    clearUpHoldTimer();
+    jetUnlockedRef.current = false;
     const inp = inputRef.current;
     inp.left = false;
     inp.right = false;

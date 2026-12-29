@@ -115,6 +115,8 @@ export const DEFAULT_RESPAWN_MAXWAVE = 240; // sv_respawntime_maxwave default (4
 export const WAVERESPAWN_TIME_MULTIPLIER = 1; // Constants.pas:221 WAVERESPAWN_TIME_MULITPLIER
 export const SPARK_GRAVITY_MULT = 1 / 1.4; // Anims.pas:402 SparkParts.GravityMultiplier
 export const SPARK_EDAMPING = 0.998; // Anims.pas:403 SparkParts.EDamping
+export const SPARK_SURFACECOEF = 0.700; // Sprites.pas:43 SPARK_SURFACECOEF
+export const DEFAULT_VOTE_PERCENT = 60; // Cvar.pas:960 sv_votepercent default
 export const SURVIVAL_RESPAWNTIME = 300; // SECOND * 5
 export const DEFAULT_MAX_GRENADES = 2; // sv_maxgrenades default
 export const MULTIKILL_INTERVAL = 180; // MULTIKILLINTERVAL
@@ -307,4 +309,5 @@ export const DEFAULT_CONFIG = {
   showChat: true,
   chatLength: 6,
   killFeedLength: 15,
+  demoAutoRecord: false, // Cvar.pas:804 demo_autorecord default
 };

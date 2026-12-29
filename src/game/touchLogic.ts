@@ -1,5 +1,7 @@
 export type MoveDir = 'left' | 'right' | null;
 
+export const JETPACK_HOLD_DELAY_MS = 500;
+
 export interface MoveStickResult {
   knobX: number;
   knobY: number;
@@ -9,6 +11,7 @@ export interface MoveStickResult {
   up: boolean;
   down: boolean;
   jet: boolean;
+  isUpSector: boolean;
   nextDir: MoveDir;
 }
 
@@ -32,10 +35,11 @@ export interface AimStickResult {
 
 /**
  * Pure left-joystick mapper for OpenSoldat touch controls.
- * - Top 45° sector (-135° to -45°, i.e. -uy >= |ux|): Jetpack flight.
- *   Crucially, `up` is kept FALSE when jetpacking with fuel because
- *   physics.ts `else if (right && ctrl.up)` blocks `s.fx` horizontal motion
- *   when `ctrl.jet` resets `legsAnim` to FALL every tick!
+ * - Top 45° sector (-135° to -45°, i.e. -uy >= |ux|):
+ *   First jumps (`up = true, jet = false`). Once `jetReady` is true (after
+ *   JETPACK_HOLD_DELAY_MS = 500ms) and player has fuel, engages jetpack
+ *   with `up = false` because physics.ts `else if (right && ctrl.up)` blocks
+ *   `s.fx` horizontal motion when `ctrl.jet` resets `legsAnim` to FALL every tick!
  * - Bottom 45° sector (+45° to +135°, i.e. uy >= |ux|): Crouch / roll.
  *   Pulling straight down (|ux| <= DOWN_STOP_UX) stops horizontal walking cleanly.
  */
@@ -44,7 +48,8 @@ export function computeMoveStickInput(
   dy: number,
   knobMax: number,
   prevDir: MoveDir,
-  hasJetFuel = true
+  hasJetFuel = true,
+  jetReady = true
 ): MoveStickResult {
   const dist = Math.hypot(dx, dy);
   if (dist < knobMax * CENTER_DEADZONE_RATIO) {
@@ -57,6 +62,7 @@ export function computeMoveStickInput(
       up: false,
       down: false,
       jet: false,
+      isUpSector: false,
       nextDir: null,
     };
   }
@@ -114,8 +120,8 @@ export function computeMoveStickInput(
     }
   }
 
-  const jet = isUpJet && hasJetFuel;
-  const up = isUpJet && !hasJetFuel;
+  const jet = isUpJet && hasJetFuel && jetReady;
+  const up = isUpJet && !jet;
   const down = isDown;
 
   return {
@@ -127,6 +133,7 @@ export function computeMoveStickInput(
     up,
     down,
     jet,
+    isUpSector: isUpJet,
     nextDir,
   };
 }

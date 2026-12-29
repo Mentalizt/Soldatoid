@@ -148,7 +148,6 @@ export interface MapDef {
   stationaryGuns?: { x: number; y: number }[];
   colliders?: { x: number; y: number; r: number }[];
   pickups: PickupSpawn[];
-  killY: number;
   jetAmount?: number;
   grenadePacks?: number;
   medikits?: number;
@@ -463,6 +462,9 @@ export interface Particle {
     | 'sand'
     | 'snow';
   bounces?: number;
+  collideCount?: number;
+  ownerTeam?: TeamId;
+  holdedThing?: number;
   rot?: number;
   vrot?: number;
   text?: string;
@@ -689,6 +691,7 @@ export interface GameConfig {
   showChat?: boolean;
   chatLength?: number;
   killFeedLength?: number;
+  demoAutoRecord?: boolean;
 }
 
 export type AppPhase = 'menu' | 'playing' | 'paused' | 'ended';
@@ -773,5 +776,16 @@ export interface HudSnapshot {
     alphaCarried: boolean;
     bravoHome: boolean;
     bravoCarried: boolean;
+    htfCarrierTeam?: TeamId;
+  };
+  isReplay?: boolean;
+  replay?: {
+    id: string;
+    mapName: string;
+    mode: GameMode;
+    frameIndex: number;
+    totalFrames: number;
+    paused: boolean;
+    speed: number;
   };
 }

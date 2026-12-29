@@ -552,6 +552,11 @@ class SoundEngine {
     this.playCustom(['clipfall'], Math.min(1, attenuation) * 0.4);
   }
 
+  public playTs(attenuation = 1): void {
+    if (attenuation <= 0) return;
+    this.playCustom(['ts'], Math.min(1, attenuation) * 0.35);
+  }
+
   public playDistGun(distRatio: number): void {
     if (!this.distantBattle || distRatio <= 0.5) return;
     const att = distRatio > 1 ? distRatio - 1 : 1 - 2 * distRatio;

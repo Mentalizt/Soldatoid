@@ -17,7 +17,6 @@ export const EMPTY_MAP: MapDef = {
   minY: 0,
   maxX: 0,
   maxY: 0,
-  killY: 0,
   theme: {
     skyTop: '#0d1013',
     skyBottom: '#0d1013',

@@ -547,7 +547,6 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     minY,
     maxX,
     maxY,
-    killY: maxY + 100,
     theme: {
       skyTop,
       skyBottom,

@@ -17,7 +17,6 @@ import {
   getWeaponBulletStem,
   getWeaponClipSprite,
   getWeaponClipStem,
-  getWeaponFireSprite,
   getWeaponShellSprite,
   getWeaponShellStem,
   getWeaponSprite,
@@ -45,15 +44,56 @@ import { SoldatEngine } from './engine';
 import { hasLineOfSight } from './geometry';
 import { GOSTEK_ID, GOSTEK_SPRITES, type GostekSpriteDef } from './gostekData';
 import { ANIM_ID, createGostekSkeleton, getPlayerMoveAcc, updateGostekJoints } from './physics';
-import type { FlagState, MapPoly, MapSceneryItem, ParticleSystemState, Player, PolyType, Ragdoll, StationaryGun, WeaponDef, WeaponId } from './types';
+import type { FlagState, MapPoly, MapSceneryItem, ParticleSystemState, Player, PolyType, Ragdoll, StationaryGun, WeaponId } from './types';
 import { getWeaponDef } from './weapons';
 
-// Exact opensoldat/base/master/shared/weapons-gfx/*.png widths divided by DefaultScale (4.5)
-const FALLBACK_BARREL_LENGTH: Record<WeaponDef['id'], number> = {
-  eagle: 16, mp5: 13, ak74: 19, steyr: 17, spas12: 17, ruger: 18, m79: 15, barrett: 21,
-  m249: 18, minigun: 26, colt: 14, knife: 8, chainsaw: 24, law: 18, bow: 8, bow2: 8,
-  flamer: 20, m2: 34, noweapon: 6, fragnade: 3, clusternade: 4, cluster: 3, thrownknife: 8,
+// Exact Things.pas:180-185, 223-538 ground weapon base stems & Tex2 clip eligibility
+const GROUND_WEAPON_STEMS: Partial<Record<WeaponId, string>> = {
+  eagle: 'n-deserteagle',
+  mp5: 'mp5',
+  ak74: 'ak74',
+  steyr: 'steyraug',
+  spas12: 'spas12',
+  ruger: 'ruger77',
+  m79: 'm79',
+  barrett: 'barretm82',
+  m249: 'm249',
+  minigun: 'minigun',
+  colt: 'n-colt1911',
+  knife: 'knife',
+  chainsaw: 'chainsaw',
+  law: 'law',
+  bow: 'n-bow',
+  bow2: 'n-bow',
+  flamer: 'flamer',
 };
+
+const GROUND_WEAPON_HAS_CLIP = new Set<WeaponId>(['mp5', 'ak74', 'steyr', 'barrett', 'm249']);
+
+// Exact client/Gfx.pas:1508, 2304-2317 (GfxSpriteVertices / GfxDrawSprite):
+// m = T(tx, ty) * T(rx, ry) * R(rVert) * T(-rx, -ry) * S(sc, sc), where rVert = -r_call
+function drawGfxSprite(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement | HTMLCanvasElement,
+  tx: number,
+  ty: number,
+  rx: number,
+  ry: number,
+  rVert: number,
+  sc: number
+): void {
+  const sw = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+  const sh = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+  if (sw <= 0 || sh <= 0) return;
+  ctx.save();
+  ctx.translate(tx, ty);
+  ctx.translate(rx, ry);
+  if (rVert !== 0) ctx.rotate(rVert);
+  ctx.translate(-rx, -ry);
+  ctx.scale(sc, sc);
+  ctx.drawImage(img, 0, 0, sw, sh);
+  ctx.restore();
+}
 
 function isBackgroundPolyType(t: PolyType): boolean {
   // Exact client/MapGraphics.pas:206 BACKPOLY = [POLY_TYPE_BACKGROUND, POLY_TYPE_BACKGROUND_TRANSITION]
@@ -167,12 +207,42 @@ export function renderGame(
   }
   for (const w of engine.droppedWeapons) {
     if (w.life < 300 && (w.life % 6) < 3) continue;
-    const def = getWeaponDef(w.weaponId, engine.config.realistic);
-    ctx.save();
-    ctx.translate(w.x, w.y - 3);
-    ctx.rotate(w.rot);
-    drawWeaponSilhouette(ctx, def, 0, 0, w.facing ?? 1, Boolean(w.showClip), true);
-    ctx.restore();
+    const baseStem = GROUND_WEAPON_STEMS[w.weaponId];
+    if (!baseStem) continue;
+    const f: 1 | -1 = w.facing === -1 ? -1 : 1;
+    const candidates =
+      f === -1
+        ? baseStem === 'knife' || baseStem === 'chainsaw'
+          ? [`${baseStem}2`, baseStem]
+          : [`${baseStem}-2`, baseStem]
+        : [baseStem];
+    const sprite = getWeaponSpriteByName(candidates);
+    if (!sprite) continue;
+    const sw = sprite instanceof HTMLImageElement ? sprite.naturalWidth : sprite.width;
+    const sh = sprite instanceof HTMLImageElement ? sprite.naturalHeight : sprite.height;
+    if (sw <= 0 || sh <= 0) continue;
+
+    // Exact Things.pas:180-185: _p = (Pos1.X, Pos1.Y - 3), _ra = (0, 2), Roto = Angle2Points(Pos1, Pos2), GfxDrawSprite(..., -Roto)
+    const p1 = w.skeleton?.pos[1];
+    const p2 = w.skeleton?.pos[2];
+    const px = p1 ? p1.x : w.x;
+    const py = (p1 ? p1.y : w.y) - 3;
+    const roto = p1 && p2 ? Math.atan2(p2.y - p1.y, p2.x - p1.x) : w.rot;
+    const modStem = `weapons-gfx/${baseStem}`;
+    const sc = computeSpriteScale(sw, sh, modStem, false, isRestrictedWeaponStem(modStem, sprite), sprite);
+    drawGfxSprite(ctx, sprite, px, py, 0, 2, roto, sc);
+
+    if (w.showClip && GROUND_WEAPON_HAS_CLIP.has(w.weaponId)) {
+      const clipSprite = getWeaponClipSprite(w.weaponId, f);
+      if (clipSprite) {
+        const cw = clipSprite instanceof HTMLImageElement ? clipSprite.naturalWidth : clipSprite.width;
+        const ch = clipSprite instanceof HTMLImageElement ? clipSprite.naturalHeight : clipSprite.height;
+        if (cw > 0 && ch > 0) {
+          const cSc = computeSpriteScale(cw, ch, getWeaponClipStem(w.weaponId), false, false, clipSprite);
+          drawGfxSprite(ctx, clipSprite, px, py, 0, 2, roto, cSc);
+        }
+      }
+    }
   }
   for (const flag of engine.flags) {
     if (engine.config.realistic && flag.carrierId !== null) {
@@ -282,7 +352,7 @@ export function renderGame(
         const gSprite = getGostekSprite([gKey]);
         if (gSprite) {
           const tinted = tintSprite(gSprite, `debris_${gKey}_${pt.color}`, pt.color) ?? gSprite;
-          drawImgScaled(ctx, tinted, `gostek-gfx/${gKey}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+          drawImgScaled(ctx, tinted, `gostek-gfx/${gKey}`, pt.x, pt.y, 1, 1, pt.rot ?? 0, 1, false, true);
         }
       } else {
         const spName = pt.sparkKind ?? (pt.kind === 'gib' ? 'stuff' : 'odprysk');
@@ -966,14 +1036,17 @@ function drawPickup(
         drawTexturedQuad(ctx, sprite, sk[2], sk[1], sk[4], sk[3]);
       } else {
         const modPath = kind === 'bow' ? (groundBowSprite ? 'weapons-gfx/n-bow' : 'weapons-gfx/bow') : `textures/objects/${objKey}`;
-        const sc = computeSpriteScale(sw, sh, modPath, false, kind === 'bow', sprite);
-        const dw = sw * sc;
-        const dh = sh * sc;
-        ctx.translate(cx, cy);
+        const sc = computeSpriteScale(sw, sh, modPath, false, kind === 'bow' && !groundBowSprite, sprite);
         if (sk && kind === 'bow') {
-          ctx.rotate(Math.atan2(sk[2].y - sk[1].y, sk[2].x - sk[1].x));
+          // Exact Things.pas:1149-1161: _p = (Pos1.X, Pos1.Y - 3), _ra = (0, 2), Roto = Angle2Points(Pos1, Pos2), GfxDrawSprite(..., -Roto)
+          const roto = Math.atan2(sk[2].y - sk[1].y, sk[2].x - sk[1].x);
+          drawGfxSprite(ctx, sprite, sk[1].x, sk[1].y - 3, 0, 2, roto, sc);
+        } else {
+          const dw = sw * sc;
+          const dh = sh * sc;
+          ctx.translate(cx, cy);
+          ctx.drawImage(sprite, -dw * 0.5, -dh * 0.5, dw, dh);
         }
-        ctx.drawImage(sprite, -dw * 0.5, -dh * 0.5, dw, dh);
       }
       ctx.restore();
       return;
@@ -993,12 +1066,13 @@ function drawImgScaled(
   scaleY = 1,
   rot = 0,
   facing = 1,
-  isRestrictedWeapon = false
+  isRestrictedWeapon = false,
+  isGostekBody = false
 ): void {
   const iw = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
   const ih = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
   if (iw <= 0 || ih <= 0) return;
-  const baseScale = computeSpriteScale(iw, ih, fallbackPath, false, isRestrictedWeapon, img);
+  const baseScale = computeSpriteScale(iw, ih, fallbackPath, isGostekBody, isRestrictedWeapon, img);
   const dw = iw * baseScale * scaleX;
   const dh = ih * baseScale * scaleY;
   ctx.save();
@@ -1588,14 +1662,11 @@ function drawStationaryGun(
     }
   }
 
-  ctx.save();
-  // Exact Things.pas:1224-1235: pivot at (Pos1.X, Pos1.Y - 13) with anchor (5, 4), Angle2Points(Pos4, Pos1)
+  // Exact Things.pas:1224-1235: _p = (Pos1.X, Pos1.Y - 13), _ra = (5, 4), Roto = Angle2Points(Pos4, Pos1), GfxDrawSprite(..., +Roto)
   const pivotX = p1 ? p1.x : gun.x;
   const pivotY = p1 ? p1.y - 13 : gun.y - 13;
-  const angle = p1 && p4 ? Math.atan2(p1.y - p4.y, p1.x - p4.x) : gun.angle;
-  const m2Facing: 1 | -1 = p1 && p4 ? (p4.x >= p1.x ? -1 : 1) : Math.cos(angle) >= 0 ? 1 : -1;
-  ctx.translate(pivotX, pivotY);
-  ctx.rotate(angle);
+  const roto = p1 && p4 ? Math.atan2(p1.y - p4.y, p1.x - p4.x) : -gun.angle;
+  const m2Facing: 1 | -1 = p1 && p4 ? (p4.x >= p1.x ? -1 : 1) : Math.cos(gun.angle) >= 0 ? 1 : -1;
   const m2Sprite = getWeaponSpriteForFacing('m2', m2Facing);
   if (m2Sprite) {
     const sw = m2Sprite instanceof HTMLImageElement ? m2Sprite.naturalWidth : m2Sprite.width;
@@ -1603,8 +1674,6 @@ function drawStationaryGun(
     if (sw > 0 && sh > 0) {
       const m2Stem = m2Facing === -1 ? 'weapons-gfx/m2-2' : 'weapons-gfx/m2';
       const sc = computeSpriteScale(sw, sh, m2Stem, false, false, m2Sprite);
-      const dw = sw * sc;
-      const dh = sh * sc;
       const cg = Math.max(0, 255 - 10 * gun.heat);
       const cb = Math.max(0, 255 - 13 * gun.heat);
       const m2Color = `rgb(255,${cg},${cb})`;
@@ -1612,15 +1681,9 @@ function drawStationaryGun(
         gun.heat > 0
           ? (tintSprite(m2Sprite, `m2_${m2Facing}_${m2Color}`, m2Color) ?? m2Sprite)
           : m2Sprite;
-      ctx.save();
-      if (m2Facing === -1 && m2Sprite === getWeaponSprite('m2')) {
-        ctx.scale(1, -1);
-      }
-      ctx.drawImage(drawnM2, -5, -dh * 0.5, dw, dh);
-      ctx.restore();
+      drawGfxSprite(ctx, drawnM2, pivotX, pivotY, 5, 4, -roto, sc);
     }
   }
-  ctx.restore();
 
   ctx.restore();
 }
@@ -1635,7 +1698,6 @@ function drawSoldier(
   const isMe = p.id === engine.myPlayerId;
   const activeSlot = engine.getActiveSlot(p);
   const backSlot = p.activeSlot === 'primary' ? p.secondary : p.primary;
-  const wDef = getWeaponDef(activeSlot.id, engine.config.realistic);
   const px = p.prevX !== undefined ? p.prevX + (p.x - p.prevX) * interpAlpha : p.x;
   const py = p.prevY !== undefined ? p.prevY + (p.y - p.prevY) * interpAlpha : p.y;
 
@@ -1661,10 +1723,9 @@ function drawSoldier(
   ctx.save();
   const rawSk = p.skeleton && p.skeleton.pos.length > 20 ? p.skeleton : null;
   const sk = rawSk ? interpolateSkeleton(rawSk, interpAlpha) : null;
-  let drawnExact = false;
 
   if (sk) {
-    drawnExact = renderGostekFromSkeleton(ctx, {
+    renderGostekFromSkeleton(ctx, {
       sk,
       facing: p.facing,
       team: p.team,
@@ -1787,20 +1848,6 @@ function drawSoldier(
     ctx.restore();
   }
 
-  // Only draw weapon sprite directly if gostek sprites were not loaded; no wireframe/stickman fallback
-  if (!drawnExact && sk) {
-    const knifeGone = wDef.id === 'knife' && !p.hasKnife;
-    if (!knifeGone && sk.pos[15] && sk.pos[16]) {
-      const ang = Math.atan2(sk.pos[15].y - sk.pos[16].y, sk.pos[15].x - sk.pos[16].x);
-      ctx.save();
-      ctx.globalAlpha = baseAlpha;
-      ctx.translate(sk.pos[16].x, sk.pos[16].y);
-      ctx.rotate(ang);
-      drawWeaponSilhouette(ctx, wDef, 0, 0, p.facing, false, false, (p.fired ?? 0) > 0);
-      ctx.restore();
-    }
-  }
-
   // Teammate name above head in team modes (OpenSoldat never draws floating names on enemies)
   if (!isMe && me && me.team !== 0 && p.team === me.team && p.bonus !== 'predator') {
     const tc = TEAM_COLORS[p.team];
@@ -1813,87 +1860,6 @@ function drawSoldier(
     ctx.fillText(p.name, labelX + 1, labelY + 1);
     ctx.fillStyle = tc.light;
     ctx.fillText(p.name, labelX, labelY);
-  }
-
-  ctx.restore();
-}
-
-function drawWeaponSpriteImage(
-  ctx: CanvasRenderingContext2D,
-  sprite: HTMLImageElement | HTMLCanvasElement,
-  stemPath: string,
-  ox: number,
-  oy: number,
-  facing: number,
-  flipY: boolean
-): void {
-  const sw = sprite instanceof HTMLImageElement ? sprite.naturalWidth : sprite.width;
-  const sh = sprite instanceof HTMLImageElement ? sprite.naturalHeight : sprite.height;
-  if (sw <= 0 || sh <= 0) return;
-  const scale = computeSpriteScale(sw, sh, stemPath, false, isRestrictedWeaponStem(stemPath, sprite), sprite);
-  const drawW = sw * scale;
-  const drawH = sh * scale;
-  ctx.save();
-  ctx.translate(ox, oy);
-  if (flipY && facing === -1) ctx.scale(1, -1);
-  ctx.drawImage(sprite, -drawW * 0.25, -drawH * 0.5, drawW, drawH);
-  ctx.restore();
-}
-
-function drawWeaponSilhouette(
-  ctx: CanvasRenderingContext2D,
-  wDef: WeaponDef,
-  ox: number,
-  oy: number,
-  facing: number,
-  drawClip = false,
-  isGroundDrop = false,
-  fired = false
-): void {
-  ctx.save();
-  ctx.translate(ox, oy);
-
-  const wLen = FALLBACK_BARREL_LENGTH[wDef.id] ?? 18;
-  const f: 1 | -1 = facing === -1 ? -1 : 1;
-  const groundKeyMap: Partial<Record<WeaponId, string>> = {
-    colt: 'n-colt1911',
-    eagle: 'n-deserteagle',
-    bow: 'n-bow',
-    bow2: 'n-bow',
-  };
-  const nBase = isGroundDrop ? groundKeyMap[wDef.id] : undefined;
-  const groundSprite = nBase
-    ? getWeaponSpriteByName(f === -1 ? [`${nBase}-2`, nBase] : [nBase])
-    : null;
-  const customSprite = groundSprite ?? getWeaponSpriteForFacing(wDef.id, f);
-  if (customSprite) {
-    const isUnflipped = groundSprite
-      ? f === -1 && groundSprite === getWeaponSpriteByName([nBase!])
-      : f === -1 && customSprite === getWeaponSprite(wDef.id);
-    const stemPath = groundSprite && nBase ? `weapons-gfx/${nBase}` : `weapons-gfx/${wDef.id}`;
-    drawWeaponSpriteImage(ctx, customSprite, stemPath, 0, 0, f, isUnflipped);
-    if (drawClip && wDef.clipReload) {
-      const clipSprite = getWeaponClipSprite(wDef.id, f);
-      if (clipSprite) {
-        drawWeaponSpriteImage(ctx, clipSprite, getWeaponClipStem(wDef.id), 0, 0, f, isUnflipped);
-      }
-    }
-    if (fired && !isGroundDrop) {
-      const fireSprite = getWeaponFireSprite(wDef.id);
-      if (fireSprite) {
-        const fw = fireSprite instanceof HTMLImageElement ? fireSprite.naturalWidth : fireSprite.width;
-        const fh = fireSprite instanceof HTMLImageElement ? fireSprite.naturalHeight : fireSprite.height;
-        if (fw > 0 && fh > 0) {
-          const fScale = computeSpriteScale(fw, fh, `weapons-gfx/${wDef.id}-fire`, false, isRestrictedWeaponStem(`weapons-gfx/${wDef.id}-fire`, fireSprite), fireSprite);
-          const fdw = fw * fScale;
-          const fdh = fh * fScale;
-          ctx.save();
-          if (f === -1) ctx.scale(1, -1);
-          ctx.drawImage(fireSprite, wLen * 0.4, -fdh * 0.5, fdw, fdh);
-          ctx.restore();
-        }
-      }
-    }
   }
 
   ctx.restore();

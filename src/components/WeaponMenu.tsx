@@ -80,7 +80,7 @@ export const WeaponMenu: React.FC<WeaponMenuProps> = ({
     : undefined;
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center sm:items-start sm:justify-start sm:pl-[5.5%] sm:pt-[14%] [@media(max-height:560px)]:items-center [@media(max-height:560px)]:justify-start [@media(max-height:560px)]:pl-3 [@media(max-height:560px)]:pt-1 [@media(max-height:560px)]:pb-1 p-2 [@media(max-height:560px)]:p-1 bg-black/40 sm:bg-transparent pointer-events-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center sm:items-start sm:justify-start sm:pl-[5.5%] sm:pt-[14%] [@media(max-height:560px)]:items-center [@media(max-height:560px)]:justify-start [@media(max-height:560px)]:pl-3 [@media(max-height:560px)]:pt-1 [@media(max-height:560px)]:pb-1 p-2 [@media(max-height:560px)]:p-1 bg-black/40 sm:bg-transparent pointer-events-auto">
       {/* OpenSoldat LimboMenu (GameMenus.pas:160-170, InterfaceGraphics.pas:652-711) */}
       <div
         className="w-full max-w-[300px] sm:w-[270px] [@media(max-height:560px)]:w-[440px] [@media(max-height:560px)]:max-w-[92vw] max-h-[96dvh] flex flex-col bg-black/74 border border-white/20 font-mono-hud px-3 py-2.5 [@media(max-height:560px)]:px-2.5 [@media(max-height:560px)]:py-1.5 overflow-y-auto"

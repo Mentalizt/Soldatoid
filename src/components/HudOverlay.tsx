@@ -17,13 +17,13 @@ interface HudOverlayProps {
   chatInitialValue: string;
   onSendChat: (text: string) => void;
   onCloseChat: () => void;
-  onToggleTouch: () => void;
   onToggleSound: () => void;
   onPause: () => void;
   onResume: () => void;
   onRestart: () => void;
   onNextMap: () => void;
   onOpenWeapons: () => void;
+  onOpenCommands?: () => void;
   onToggleScoreboard: (open: boolean) => void;
   onReturnToMenu: () => void;
 }
@@ -61,13 +61,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   chatInitialValue,
   onSendChat,
   onCloseChat,
-  onToggleTouch,
   onToggleSound,
   onPause,
   onResume,
   onRestart,
   onNextMap,
   onOpenWeapons,
+  onOpenCommands,
   onToggleScoreboard,
   onReturnToMenu,
 }) => {
@@ -139,6 +139,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const deadDotTex = getInterfaceSprite(['deaddot']);
   const botTex = getInterfaceSprite(['bot']);
   const flagTex = getInterfaceSprite(['flag']);
+  const noFlagTex = getInterfaceSprite(['noflag']);
 
   const backUrl = spriteToDataUrl(backTex);
   const overlayUrl = spriteToDataUrl(overlayTex);
@@ -199,42 +200,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {/* TOP-LEFT: Minimal utility buttons + OpenSoldat console text feed */}
       <div className="fixed top-1.5 left-1.5 sm:top-2 sm:left-2 z-20 flex flex-col items-start gap-1 max-w-[46vw] sm:max-w-[380px]">
         <div className="flex items-center gap-1 pointer-events-auto">
-          <button
-            type="button"
-            onClick={onOpenWeapons}
-            className="px-1.5 py-0.5 bg-black/50 hover:bg-black/75 border border-white/15 text-[9px] sm:text-[10px] font-mono-hud uppercase text-[#e6e6e6] cursor-pointer"
-          >
-            <span className="sm:hidden">WPN</span>
-            <span className="hidden sm:inline">B: Weapons</span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleSound}
-            className="px-1.5 py-0.5 bg-black/50 hover:bg-black/75 border border-white/15 text-[9px] sm:text-[10px] font-mono-hud uppercase text-[#e6e6e6] cursor-pointer"
-          >
-            {soundEnabled ? 'SFX' : 'MUTE'}
-          </button>
-          <button
-            type="button"
-            onClick={onToggleTouch}
-            className={`px-1.5 py-0.5 border text-[9px] sm:text-[10px] font-mono-hud uppercase cursor-pointer ${
-              touchEnabled
-                ? 'bg-[#863e0d]/85 border-[#f4b876]/70 text-white'
-                : 'bg-black/50 border-white/15 text-[#e6e6e6]'
-            }`}
-          >
-            PAD
-          </button>
-          <button
-            type="button"
-            onPointerDown={() => onToggleScoreboard(true)}
-            onPointerUp={() => onToggleScoreboard(false)}
-            onPointerCancel={() => onToggleScoreboard(false)}
-            onPointerLeave={() => onToggleScoreboard(false)}
-            className="sm:hidden px-1.5 py-0.5 bg-black/50 border border-white/15 text-[9px] font-mono-hud uppercase text-[#e6e6e6]"
-          >
-            TAB
-          </button>
           <button
             type="button"
             onClick={onPause}
@@ -300,51 +265,128 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         )}
       </div>
 
-      {/* TOP-RIGHT: OpenSoldat Kill Console (InterfaceGraphics.pas:1537-1583, right-aligned at x=595, y=60+) */}
-      {showKillFeed && (
-      <div
-        className="fixed z-10 pointer-events-none flex flex-col items-end gap-[2px] max-w-[46vw] sm:max-w-[320px]"
-        style={
-          touchEnabled
-            ? { top: '26px', right: '8px' }
-            : { right: pctX(640 - 595), top: pctY(60) }
-        }
-      >
-        {(Math.max(0, Math.min(50, killFeedLength)) > 0
-          ? hud.killFeed.slice(-Math.max(0, Math.min(50, killFeedLength)))
-          : []
-        ).map((entry) => {
-          const entryGun = entry.weaponId ? getInterfaceGunSprite(entry.weaponId) : null;
-          return (
+      {/* TOP-RIGHT: OpenSoldat TeamBox + Status (InterfaceGraphics.pas:1075-1168, 2888-2957) + Kill Console below */}
+      <div className="fixed top-1.5 right-1.5 sm:top-2 sm:right-2 z-10 pointer-events-none flex flex-col items-end gap-1 max-w-[46vw] sm:max-w-[320px]">
+        <div
+          className="flex flex-col items-end gap-0.5"
+          style={{ opacity: Math.min(1, Math.max(0.25, statusAlpha / 100)) }}
+        >
+          {/* Status on top: compact horizontal row, 20% black backdrop, no border (InterfaceGraphics.pas:1075-1122) */}
+          <div
+            className="px-1.5 py-0.5 bg-black/20 flex flex-row items-center gap-2 font-mono-hud leading-none font-bold text-[10px] sm:text-[11px] tabular-nums whitespace-nowrap"
+            style={textShadowStyle}
+          >
+            <span style={{ color: '#58ff5a' }}>
+              {myRank}/{totalPlayers}
+            </span>
+            <span style={{ color: '#ff3732' }}>
+              {hud.player.kills} ({killDiffStr})
+            </span>
+            <span style={{ color: '#7278ff' }}>{hud.scoreLimit}</span>
+            <span className="text-[#eaeaea] text-[9px] sm:text-[10px]">{formatTime(hud.timeLeftSec)}</span>
+          </div>
+
+          {/* TeamBox below: compact horizontal row, 20% black backdrop, no border, NOFLAG indicators, SortedTeamScore colors */}
+          {isTeam && (
             <div
-              key={entry.id}
-              className="flex items-center justify-end gap-1.5 font-mono-hud text-[9px] sm:text-[11px] leading-tight truncate max-w-full"
+              className="relative px-1.5 py-0.5 flex flex-row items-center gap-1.5 font-mono-hud bg-black/20"
               style={textShadowStyle}
             >
-              <span
-                className={entry.isPlayerInvolved ? 'font-bold' : 'font-semibold'}
-                style={{ color: TEAM_COLORS[entry.killerTeam].light }}
-              >
-                {entry.killerName}
-              </span>
-              {entryGun ? (
-                <SpriteIcon sprite={entryGun} width={28} height={11} className="shrink-0" />
-              ) : (
-                <span className="text-[8px] sm:text-[9px] text-[#e8e8e0]/90 uppercase tracking-tight shrink-0">
-                  [{entry.weaponName}]
+              {/* Flag-out-of-base indicators (InterfaceGraphics.pas:2897-2945) */}
+              {hud.mode === 'ctf' && (!hud.flagStatus.alphaHome || !hud.flagStatus.bravoHome) && (
+                <div className="flex items-center gap-0.5">
+                  {!hud.flagStatus.alphaHome &&
+                    (noFlagTex ? (
+                      <SpriteIcon sprite={noFlagTex} width={10} height={10} />
+                    ) : (
+                      <span className="text-[10px] font-bold text-[#ff3232] leading-none">⚑</span>
+                    ))}
+                  {!hud.flagStatus.bravoHome &&
+                    (noFlagTex ? (
+                      <SpriteIcon sprite={noFlagTex} width={10} height={10} />
+                    ) : (
+                      <span className="text-[10px] font-bold text-[#4e8cff] leading-none">⚑</span>
+                    ))}
+                </div>
+              )}
+              {hud.mode === 'inf' && !hud.flagStatus.bravoHome && (
+                <span className="inline-flex items-center">
+                  {noFlagTex ? (
+                    <SpriteIcon sprite={noFlagTex} width={10} height={10} />
+                  ) : (
+                    <span className="text-[10px] font-bold text-[#4e8cff] leading-none">⚑</span>
+                  )}
                 </span>
               )}
-              <span
-                className={entry.isPlayerInvolved ? 'font-bold' : 'font-semibold'}
-                style={{ color: TEAM_COLORS[entry.victimTeam].light }}
-              >
-                {entry.victimName}
-              </span>
+              {hud.mode === 'htf' && hud.flagStatus.htfCarrierTeam ? (
+                <span className="inline-flex items-center">
+                  {noFlagTex ? (
+                    <SpriteIcon sprite={noFlagTex} width={10} height={10} />
+                  ) : (
+                    <span
+                      className="text-[10px] font-bold leading-none"
+                      style={{ color: hud.flagStatus.htfCarrierTeam === 1 ? '#ff3232' : '#4e8cff' }}
+                    >
+                      ⚑
+                    </span>
+                  )}
+                </span>
+              ) : null}
+
+              <div className="flex flex-row items-center gap-2 font-bold leading-none">
+                {teamScores.map((ts) => (
+                  <div
+                    key={ts.team}
+                    className="text-xs sm:text-sm leading-none tabular-nums"
+                    style={{ color: TEAM_COLORS[ts.team].light }}
+                  >
+                    {ts.score}
+                  </div>
+                ))}
+              </div>
             </div>
-          );
-        })}
+          )}
+        </div>
+
+        {/* Kill Console directly beneath top-right score indicator */}
+        {showKillFeed && (
+          <div className="flex flex-col items-end gap-[2px] max-w-full">
+            {(Math.max(0, Math.min(50, killFeedLength)) > 0
+              ? hud.killFeed.slice(-Math.max(0, Math.min(50, killFeedLength)))
+              : []
+            ).map((entry) => {
+              const entryGun = entry.weaponId ? getInterfaceGunSprite(entry.weaponId) : null;
+              return (
+                <div
+                  key={entry.id}
+                  className="flex items-center justify-end gap-1.5 font-mono-hud text-[9px] sm:text-[11px] leading-tight truncate max-w-full"
+                  style={textShadowStyle}
+                >
+                  <span
+                    className={entry.isPlayerInvolved ? 'font-bold' : 'font-semibold'}
+                    style={{ color: TEAM_COLORS[entry.killerTeam].light }}
+                  >
+                    {entry.killerName}
+                  </span>
+                  {entryGun ? (
+                    <SpriteIcon sprite={entryGun} width={28} height={11} className="shrink-0" />
+                  ) : (
+                    <span className="text-[8px] sm:text-[9px] text-[#e8e8e0]/90 uppercase tracking-tight shrink-0">
+                      [{entry.weaponName}]
+                    </span>
+                  )}
+                  <span
+                    className={entry.isPlayerInvolved ? 'font-bold' : 'font-semibold'}
+                    style={{ color: TEAM_COLORS[entry.victimTeam].light }}
+                  >
+                    {entry.victimName}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
-      )}
 
       {/* Center Multikill / Mode Announcement */}
       {hud.bigMessage && (
@@ -418,55 +460,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* TeamBox (InterfaceGraphics.pas:1139-1168: x=575, y=330) */}
-      {isTeam && (
-        <div
-          className={`fixed z-10 pointer-events-none flex flex-col font-mono-hud ${
-            touchEnabled ? 'right-2 top-[30%] items-end gap-0.5 text-[10px]' : ''
-          }`}
-          style={
-            touchEnabled
-              ? textShadowStyle
-              : {
-                  left: pctX(577),
-                  top: pctY(hud.mode === 'tm' ? 330 : 355),
-                  gap: hud.mode === 'tm' ? '6px' : '16px',
-                  ...textShadowStyle,
-                }
-          }
-        >
-          {teamScores.map((ts) => (
-            <div
-              key={ts.team}
-              className="text-sm sm:text-base font-bold leading-none"
-              style={{ color: TEAM_COLORS[ts.team].light }}
-            >
-              {ts.score}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Status (InterfaceGraphics.pas:1076-1122: x=575, y=421 — green pos/total, red kills(diff), blue limit) */}
-      <div
-        className={`fixed z-10 pointer-events-none flex flex-col font-mono-hud leading-[1.15] font-bold ${
-          touchEnabled ? 'right-2 top-[44%] items-end text-[10px]' : 'text-[10px] sm:text-[11px]'
-        }`}
-        style={
-          touchEnabled
-            ? textShadowStyle
-            : { left: pctX(575), top: pctY(400), ...textShadowStyle }
-        }
-      >
-        <span style={{ color: '#58ff5a' }}>
-          {myRank}/{totalPlayers}
-        </span>
-        <span style={{ color: '#ff3732' }}>
-          {hud.player.kills} ({killDiffStr})
-        </span>
-        <span style={{ color: '#7278ff' }}>{hud.scoreLimit}</span>
-        <span className="text-[#eaeaea] mt-0.5 text-[10px]">{formatTime(hud.timeLeftSec)}</span>
-      </div>
+      {/* TeamBox and Status are now positioned at TOP-RIGHT above killfeed per user request */}
 
       {/* DESKTOP BOTTOM INTERFACE — EXACT OpenSoldat InterfaceGraphics.pas 640x480 proportional positions */}
       {!touchEnabled ? (
@@ -801,58 +795,124 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* ESCMENU (GameMenus.pas:115-136, InterfaceGraphics.pas:762-806 — 300x200 translucent box, singleplayer only) */}
+      {/* ESC / PAUSE MENU: TAB scoreboard on top + compact tight options grid below */}
       {hud.phase === 'paused' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-black/30">
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-2 sm:p-4 bg-black/45">
           <div
-            className="relative w-[300px] min-h-[200px] bg-black/62 border border-white/20 px-4 py-5 font-mono-hud flex flex-col justify-between"
+            className="w-full max-w-[460px] max-h-[92dvh] bg-black/78 border border-white/25 font-mono-hud flex flex-col overflow-hidden"
             style={panelBgStyle}
           >
-            <div className="flex flex-col gap-1.5">
+            {/* Top: Compact Scoreboard (TAB) */}
+            <div className="px-2.5 py-1.5 border-b border-white/15 bg-black/45 flex items-center justify-between gap-2 text-[11px] shrink-0">
+              <span className="font-bold uppercase tracking-wider text-[#f2eee0] truncate">
+                {hud.mapName} · {hud.mode.toUpperCase()}{hud.realistic ? ' (R)' : ''}
+              </span>
+              <span className="text-[#b8c4b4] shrink-0 tabular-nums">
+                {hud.scoreLimit} · {formatTime(hud.timeLeftSec)}
+              </span>
+            </div>
+            <div className="overflow-y-auto max-h-[42dvh] border-b border-white/15">
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr className="text-[#a8b6a4] text-[9px] uppercase border-b border-white/10 bg-black/35">
+                    <th className="py-1 px-2.5 text-left">Name</th>
+                    {showCaps && <th className="py-1 px-1.5 text-center">Pts</th>}
+                    <th className="py-1 px-1.5 text-center">K</th>
+                    <th className="py-1 px-2.5 text-right">D</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {hud.scoreboard.map((row) => {
+                    const statusDot = row.alive ? smallDotTex : deadDotTex;
+                    return (
+                      <tr
+                        key={row.id}
+                        className={`border-b border-white/5 ${row.isMe ? 'bg-white/10' : ''}`}
+                        style={{ color: TEAM_COLORS[row.team].light }}
+                      >
+                        <td className="py-0.5 px-2.5 font-bold">
+                          <div className="flex items-center gap-1 min-w-0">
+                            {statusDot && <SpriteIcon sprite={statusDot} width={7} height={7} className="shrink-0" />}
+                            <span className="truncate">{row.name}</span>
+                            {row.isBot &&
+                              (botTex ? (
+                                <SpriteIcon sprite={botTex} width={9} height={9} className="shrink-0" />
+                              ) : (
+                                <span className="text-[8px] font-normal text-[#9aa898] shrink-0">(bot)</span>
+                              ))}
+                          </div>
+                        </td>
+                        {showCaps && (
+                          <td className="py-0.5 px-1.5 text-center font-bold tabular-nums">{row.captures}</td>
+                        )}
+                        <td className="py-0.5 px-1.5 text-center font-bold tabular-nums">{row.kills}</td>
+                        <td className="py-0.5 px-2.5 text-right opacity-85 tabular-nums">{row.deaths}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Bottom: Tight compact options grid */}
+            <div className="p-2 bg-black/55 grid grid-cols-3 gap-1 shrink-0">
               <button
                 type="button"
-                onClick={onReturnToMenu}
-                className="text-left text-sm font-bold text-[#faf5ff] hover:text-[#e07d2a] hover:translate-x-[1px] py-1 transition-colors cursor-pointer"
-                style={textShadowStyle}
+                onClick={onResume}
+                className="soldat-btn-primary col-span-3 min-h-[30px] px-2 text-[11px] font-bold uppercase tracking-wider text-white cursor-pointer"
               >
-                1 Exit to menu
-              </button>
-              <button
-                type="button"
-                onClick={onNextMap}
-                className="text-left text-sm font-bold text-[#faf5ff] hover:text-[#e07d2a] hover:translate-x-[1px] py-1 transition-colors cursor-pointer"
-                style={textShadowStyle}
-              >
-                2 Change map
+                Resume (ESC)
               </button>
               <button
                 type="button"
                 onClick={onOpenWeapons}
-                className="text-left text-sm font-bold text-[#faf5ff] hover:text-[#e07d2a] hover:translate-x-[1px] py-1 transition-colors cursor-pointer"
-                style={textShadowStyle}
+                className="soldat-btn min-h-[28px] px-1.5 text-[10px] font-bold uppercase text-[#e6ece4] cursor-pointer"
               >
-                3 Change weapons
+                Weapons
+              </button>
+              {onOpenCommands && !hud.isReplay ? (
+                <button
+                  type="button"
+                  onClick={onOpenCommands}
+                  className="soldat-btn min-h-[28px] px-1.5 text-[10px] font-bold uppercase text-[#ffe8a3] cursor-pointer"
+                >
+                  CMD / Vote
+                </button>
+              ) : (
+                <span className="min-h-[28px]" />
+              )}
+              <button
+                type="button"
+                onClick={onToggleSound}
+                className={`min-h-[28px] px-1.5 text-[10px] font-bold uppercase border cursor-pointer ${
+                  soundEnabled
+                    ? 'bg-[#466344]/85 border-[#8cc284]/70 text-white'
+                    : 'bg-black/50 border-white/20 text-[#b0bcb0]'
+                }`}
+              >
+                {soundEnabled ? 'SFX: On' : 'SFX: Mute'}
+              </button>
+              <button
+                type="button"
+                onClick={onNextMap}
+                className="soldat-btn min-h-[28px] px-1.5 text-[10px] font-bold uppercase text-[#e2e8e0] cursor-pointer"
+              >
+                Next Map
               </button>
               <button
                 type="button"
                 onClick={onRestart}
-                className="text-left text-sm font-bold text-[#faf5ff] hover:text-[#e07d2a] hover:translate-x-[1px] py-1 transition-colors cursor-pointer"
-                style={textShadowStyle}
+                className="soldat-btn min-h-[28px] px-1.5 text-[10px] font-bold uppercase text-[#e2e8e0] cursor-pointer"
               >
-                4 Restart match
+                Restart
               </button>
-            </div>
-
-            <div className="pt-5 flex items-end justify-between text-[11px]">
               <button
                 type="button"
-                onClick={onResume}
-                className="text-[#faf5ff]/95 hover:text-[#f4c76c] cursor-pointer"
-                style={textShadowStyle}
+                onClick={onReturnToMenu}
+                className="min-h-[28px] px-1.5 text-[10px] font-bold uppercase text-[#ffb5b5] bg-[#4d1818]/65 border border-[#ef4444]/40 hover:border-[#ef4444] cursor-pointer"
               >
-                ESC - return to game
+                Menu
               </button>
-              <span className="text-[10px] text-[#e6ebff]/75">OpenSoldat SP</span>
             </div>
           </div>
         </div>

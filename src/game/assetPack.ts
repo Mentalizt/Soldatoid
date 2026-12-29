@@ -775,12 +775,13 @@ export function getImageScale(imagePath: string, rawPath?: string): number {
     SCALE_OVERRIDES_ROOT.get('defaultscale');
   if (rootHit !== undefined) return rootHit;
 
-  // If user selected a single root wrapper folder (e.g. "OpenSoldat/mod.ini" via folder picker)
-  // without an explicit root or base/mod.ini, let extra un-prefixed uploads inherit its scales.
+  // If user selected a single root/nested wrapper folder (e.g. "OpenSoldat/mod.ini" or
+  // "opensoldat/client/mod.ini") without an explicit root or base/mod.ini, let un-prefixed assets inherit its scales.
   if (SCALE_OVERRIDES_ROOT.size === 0 && SCALE_OVERRIDES_MODS.length === 1) {
     const solo = SCALE_OVERRIDES_MODS[0];
     const slashCount = solo.dir.split('/').length - 1;
-    if (slashCount === 1 && !solo.dir.startsWith('mods/')) {
+    const inModsDir = solo.dir.startsWith('mods/') || solo.dir.includes('/mods/');
+    if (slashCount >= 1 && !inModsDir) {
       const soloHit =
         lookupScaleKeyOrDir(solo.scales, norm) ??
         solo.scales.get('defaultscale');
@@ -1426,13 +1427,6 @@ export function getGostekDamageOverlayWithVariant(
   return null;
 }
 
-export function getGostekDamageOverlay(
-  keys: string[],
-  opts?: { team2?: boolean; left?: boolean }
-): HTMLImageElement | HTMLCanvasElement | null {
-  return getGostekDamageOverlayWithVariant(keys, opts)?.img ?? null;
-}
-
 export function getInterfaceSprite(keys: string[]): HTMLImageElement | HTMLCanvasElement | null {
   if (INTERFACE_GFX_CACHE.size === 0) return null;
   for (const k of keys) {
@@ -1549,26 +1543,6 @@ const WEAPON_CLIP_KEYS: Partial<Record<WeaponId, string>> = {
   colt: 'colt1911-clip',
 };
 
-// Exact OpenSoldat weapons-gfx/*-fire filenames (shared/gfx.inc.in:146-250)
-const WEAPON_FIRE_KEYS: Partial<Record<WeaponId, string>> = {
-  eagle: 'eagles-fire',
-  mp5: 'mp5-fire',
-  ak74: 'ak74-fire',
-  steyr: 'steyraug-fire',
-  spas12: 'spas12-fire',
-  ruger: 'ruger77-fire',
-  m79: 'm79-fire',
-  barrett: 'barret-fire',
-  m249: 'm249-fire',
-  minigun: 'minigun-fire',
-  colt: 'colt1911-fire',
-  chainsaw: 'chainsaw-fire',
-  law: 'law-fire',
-  bow: 'bow-fire',
-  bow2: 'bow-fire',
-  flamer: 'flamer-fire',
-};
-
 export function getWeaponSpriteKeyForFacing(id: WeaponId, facing: 1 | -1): string[] {
   const base = WEAPON_GFX_KEYS[id] ?? [];
   if (facing === 1) return base;
@@ -1629,13 +1603,6 @@ export function getWeaponClipSprite(id: WeaponId, facing: 1 | -1): HTMLImageElem
     if (found) return found;
   }
   return null;
-}
-
-export function getWeaponFireSprite(id: WeaponId): HTMLImageElement | HTMLCanvasElement | null {
-  if (WEAPON_GFX_CACHE.size === 0) return null;
-  const stem = WEAPON_FIRE_KEYS[id];
-  if (!stem) return null;
-  return WEAPON_GFX_CACHE.get(stem) ?? null;
 }
 
 // Exact OpenSoldat BulletImageStyle mappings from shared/Weapons.pas:232-352

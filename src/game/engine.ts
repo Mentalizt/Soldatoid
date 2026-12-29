@@ -42,6 +42,7 @@ import {
   DEFAULT_RESPAWN_TIME,
   DEFAULT_SKINCOLOR,
   DEFAULT_VEST,
+  DEFAULT_VOTE_PERCENT,
   DEFAULTAIMDIST,
   DIE_MESSAGE_COLOR,
   DIST_AWAY,
@@ -101,6 +102,7 @@ import {
   SOUND_MAXDIST,
   SPARK_EDAMPING,
   SPARK_GRAVITY_MULT,
+  SPARK_SURFACECOEF,
   SPRITE_RADIUS,
   STAT_RADIUS,
   SURVIVAL_RESPAWNTIME,
@@ -139,6 +141,7 @@ import {
   raycastPolys,
   segmentCircleHit,
   segmentIntersect,
+  teamCollides,
 } from './geometry';
 
 const GRENADE_CAND_SCRATCH: number[] = [];
@@ -160,6 +163,16 @@ import {
   stepThingVerlet,
   updateGostekJoints,
 } from './physics';
+import {
+  cloneDemoData,
+  DEMO_MAX_FRAMES,
+  DEMO_MIN_FRAMES_TO_SAVE,
+  DEMO_RECORD_INTERVAL_TICKS,
+  saveDemoRecord,
+  type DemoFrame,
+  type DemoMeta,
+  type DemoRecord,
+} from './demoRecorder';
 import { getMapById, MAPS } from './maps';
 import type {
   AppPhase,
@@ -274,6 +287,19 @@ export class SoldatEngine {
   private waveRespawnCounter = 1;
   public bulletTimeTimer = 0;
   private bulletTimeSubTick = 0;
+  private recordingFrames: DemoFrame[] = [];
+  private recordingTickCounter = 0;
+  private recordingActive = false;
+  private recordingSaved = false;
+  public isReplay = false;
+  private replayId = '';
+  private replayMapName = '';
+  private replayMode: GameMode = 'dm';
+  private replayFrames: DemoFrame[] = [];
+  private replayFrameIndex = 0;
+  private replayPaused = false;
+  private replaySpeed = 1;
+  private replayAccumulator = 0;
 
   constructor(config: GameConfig, onHudUpdate: (snap: HudSnapshot) => void) {
     this.config = { ...config };
@@ -344,6 +370,12 @@ export class SoldatEngine {
   }
 
   public setupDemoMatch(): void {
+    void this.finalizeAndSaveDemo();
+    this.isReplay = false;
+    this.replayFrames = [];
+    this.replayFrameIndex = 0;
+    this.replayPaused = false;
+    this.replayAccumulator = 0;
     this.phase = 'menu';
     this.weaponMenuOpen = false;
     this.scoreboardOpen = false;
@@ -396,6 +428,15 @@ export class SoldatEngine {
     sound.setVolume(startVol / 100);
     sound.setDistantBattle(Boolean(this.config.distantBattle));
 
+    this.isReplay = false;
+    this.replayFrames = [];
+    this.replayFrameIndex = 0;
+    this.replayPaused = false;
+    this.replayAccumulator = 0;
+    this.recordingFrames = [];
+    this.recordingTickCounter = 0;
+    this.recordingSaved = false;
+    this.recordingActive = Boolean(this.config.demoAutoRecord);
     this.map = getMapById(this.config.mapId);
     this.config.mapId = this.map.id;
     this.phase = 'playing';
@@ -1291,6 +1332,32 @@ export class SoldatEngine {
   }
 
   public step(input: InputState): void {
+    if (this.isReplay) {
+      this.updateWeather();
+      if (!this.replayPaused && this.replayFrames.length > 0) {
+        const baseRate = 1 / DEMO_RECORD_INTERVAL_TICKS;
+        this.replayAccumulator += baseRate * this.replaySpeed;
+        let stepped = false;
+        while (this.replayAccumulator >= 1) {
+          this.replayAccumulator -= 1;
+          if (this.replayFrameIndex < this.replayFrames.length - 1) {
+            this.replayFrameIndex++;
+            stepped = true;
+          } else {
+            this.replayPaused = true;
+            this.replayAccumulator = 0;
+            stepped = true;
+            break;
+          }
+        }
+        if (stepped) {
+          this.applyDemoFrame(this.replayFrames[this.replayFrameIndex]);
+          this.emitHud();
+        }
+      }
+      return;
+    }
+
     if (this.phase === 'paused' || this.phase === 'ended') {
       this.updateWeather();
       return;
@@ -1487,6 +1554,18 @@ export class SoldatEngine {
     this.killFeed = kfCap === 0 ? [] : this.killFeed.filter((k) => now - k.timestamp < 9000).slice(-kfCap);
     this.chatMessages = chatCap === 0 ? [] : this.chatMessages.filter((c) => now - c.timestamp < 14000).slice(-chatCap);
 
+    // Record compact match demo frame if enabled (demo_autorecord)
+    if (this.phase === 'playing' && this.recordingActive && !this.isReplay) {
+      this.recordingTickCounter++;
+      if (
+        this.recordingTickCounter >= DEMO_RECORD_INTERVAL_TICKS &&
+        this.recordingFrames.length < DEMO_MAX_FRAMES
+      ) {
+        this.recordingTickCounter = 0;
+        this.recordingFrames.push(this.captureDemoFrame());
+      }
+    }
+
     // Check HUD emit
     this.hudThrottle++;
     if (this.hudThrottle >= 4) {
@@ -1561,9 +1640,7 @@ export class SoldatEngine {
     const worldX = this.camera.x + (screenX - this.viewport.width / 2) / this.camera.zoom;
     const worldY = this.camera.y + (screenY - this.viewport.height / 2) / this.camera.zoom;
     const shoulderY = p.y - (p.prone ? 10 : p.crouching ? 20 : 25);
-    const sh = p.skeleton?.pos[16] ?? { x: p.x, y: shoulderY };
-    const closeToShoulder = dist(sh.x, sh.y, worldX, worldY) < 12;
-    const origin = closeToShoulder ? sh : (p.skeleton?.pos[15] ?? sh);
+    const origin = p.skeleton?.pos[15] ?? { x: p.x, y: shoulderY };
     const dx = worldX - origin.x;
     const dy = worldY - origin.y;
     p.aimAngle = Math.hypot(dx, dy) < 1e-4 ? (p.facing === 1 ? 0 : Math.PI) : Math.atan2(dy, dx);
@@ -1688,7 +1765,7 @@ export class SoldatEngine {
         onDeadly: (polyType) => {
           if (!p.alive) return;
           const amount = polyType === 'bloodyDeadly' ? 450 + p.health : 50 + p.health;
-          this.applyDamage(p, amount, 0, 'knife', 'head', physState.x, physState.y - 10, true);
+          this.applyDamage(p, amount, p.id, 'knife', 'head', physState.x, physState.y - 10, true);
         },
         onHurt: (amount, isLava, pos, polyType) => {
           if (!p.alive) return;
@@ -1697,23 +1774,26 @@ export class SoldatEngine {
             sound.playSpecialPoly(polyType === 'lava' ? 'lava' : 'arg', this.getAttenuation(p.x, p.y));
             p.health -= amount;
             if (p.health < 1) {
-              this.applyDamage(p, 10, 0, 'flamer', 'head', pos.x, pos.y - 4, false);
+              this.applyDamage(p, 10, p.id, 'flamer', 'head', pos.x, pos.y - 4, false);
             }
           }
           if (isLava) {
+            // Exact Sprites.pas:3116: CreateSpark(A, Vector2(0, -1.3), 36, Num, 40)
             this.particles.push({
               x: pos.x,
               y: pos.y - 3,
-              vx: (Math.random() - 0.5) * 0.6,
+              vx: 0,
               vy: -1.3,
               size: 3.5,
               color: '#ff7b24',
               alpha: 0.9,
               life: 0,
-              maxLife: 24,
-              gravity: -0.02,
-              drag: 0.98,
-              kind: 'fire',
+              maxLife: 40,
+              gravity: GRAVITY * SPARK_GRAVITY_MULT,
+              drag: SPARK_EDAMPING,
+              kind: 'spark',
+              sparkStyle: 36,
+              sparkKind: 'plomyk',
             });
             if (Math.floor(Math.random() * 3) === 0) {
               // Exact Sprites.pas:3119-3125: spawn real flamer bullet moving opposite player velocity
@@ -1766,13 +1846,13 @@ export class SoldatEngine {
           const m79Def = getWeaponDef('m79', this.config.realistic);
           this.explode(pos.x, pos.y, M79GRENADE_EXPLOSION_RADIUS, m79Def.hitMultiply, p.id, 'm79', false);
           if (p.alive) {
-            this.applyDamage(p, 4000, 0, 'm79', 'head', pos.x, pos.y, true);
+            this.applyDamage(p, 4000, p.id, 'm79', 'head', pos.x, pos.y, true);
           }
         },
         onRealisticFallDamage: (velY, pos) => {
           if (!p.alive || p.invulnTimer > 0 || fallApplied) return;
           fallApplied = true;
-          this.applyDamage(p, velY * 5, 0, 'knife', 'head', pos.x, pos.y - 4, false);
+          this.applyDamage(p, velY * 5, p.id, 'knife', 'head', pos.x, pos.y - 4, false);
         },
         onBounce: () => {
           sound.playBounce(this.getAttenuation(p.x, p.y));
@@ -1901,10 +1981,13 @@ export class SoldatEngine {
     }
 
     if (!p.skeleton) p.skeleton = createGostekSkeleton(p.x, p.y, p.facing);
-    const aimAnchorY = p.y - (p.prone ? 2 : p.crouching ? 10 : 12);
+    const aimAnchor = p.skeleton.pos[15] ?? {
+      x: p.x,
+      y: p.y - (p.prone ? 10 : p.crouching ? 20 : 25),
+    };
     const aimDist = p.aimDist || 10000;
-    const aimWorldX = worldCursor ? worldCursor.x : p.x + Math.cos(p.aimAngle) * aimDist;
-    const aimWorldY = worldCursor ? worldCursor.y : aimAnchorY + Math.sin(p.aimAngle) * aimDist;
+    const aimWorldX = worldCursor ? worldCursor.x : aimAnchor.x + Math.cos(p.aimAngle) * aimDist;
+    const aimWorldY = worldCursor ? worldCursor.y : aimAnchor.y + Math.sin(p.aimAngle) * aimDist;
     updateGostekJoints(
       p.skeleton,
       p.x,
@@ -1919,9 +2002,7 @@ export class SoldatEngine {
       physState.positionMode
     );
     if (worldCursor && p.skeleton.pos[15]) {
-      const sh = p.skeleton.pos[16];
-      const closeToShoulder = sh && dist(sh.x, sh.y, worldCursor.x, worldCursor.y) < 12;
-      const origin = closeToShoulder ? sh : p.skeleton.pos[15];
+      const origin = p.skeleton.pos[15];
       const dx = worldCursor.x - origin.x;
       const dy = worldCursor.y - origin.y;
       p.aimAngle = Math.hypot(dx, dy) < 1e-4 ? (p.facing === 1 ? 0 : Math.PI) : Math.atan2(dy, dx);
@@ -2806,7 +2887,7 @@ export class SoldatEngine {
 
   private dropHeldWeapon(p: Player, thrownByPlayer: boolean): void {
     const slot = this.getActiveSlot(p);
-    if (p.holdingBow || slot.id === 'noweapon') return;
+    if (p.holdingBow || slot.id === 'noweapon' || slot.id === 'flamer') return;
     if (slot.id === 'knife' && !p.hasKnife) return;
     const origin = p.skeleton?.pos[16] ?? { x: p.x + p.facing * 12, y: p.y - 20 };
     const sk = createRifleSkeleton(
@@ -2876,8 +2957,22 @@ export class SoldatEngine {
       slot.ammo = Math.max(0, slot.ammo - 1);
     }
 
-    const aimX = Math.cos(p.aimAngle);
-    const aimY = Math.sin(p.aimAngle);
+    const bAnimId = p.bodyAnimId ?? ANIM_ID.STAND;
+    let aimX = Math.cos(p.aimAngle);
+    let aimY = Math.sin(p.aimAngle);
+    if (
+      (def.bulletStyle === 'knife' || bAnimId === ANIM_ID.MERCY || bAnimId === ANIM_ID.MERCY2) &&
+      p.skeleton?.pos[15] &&
+      p.skeleton?.pos[16]
+    ) {
+      const hx = p.skeleton.pos[15].x - p.skeleton.pos[16].x;
+      const hy = p.skeleton.pos[15].y - p.skeleton.pos[16].y;
+      const hLen = Math.hypot(hx, hy);
+      if (hLen > 1e-4) {
+        aimX = hx / hLen;
+        aimY = hy / hLen;
+      }
+    }
     const shoulderY = p.y - (p.prone ? 10 : p.crouching ? 20 : 25);
     const pos15 = p.skeleton?.pos[15] ?? { x: p.x, y: shoulderY };
     // Exact Sprites.pas:4057-4058: a := Skeleton.Pos[15] - (b * 4) - (0, 2)
@@ -3580,6 +3675,7 @@ export class SoldatEngine {
                   staticType: false,
                   collideCount: 0,
                   collideWithBullets: true,
+                  facing: ownerPl?.facing ?? 1,
                   skeleton: knifeSk,
                 });
               }
@@ -3851,6 +3947,7 @@ export class SoldatEngine {
                 staticType: false,
                 collideCount: 0,
                 collideWithBullets: true,
+                facing: bOwner?.facing ?? 1,
                 skeleton: knifeSk,
               });
               consumed = true;
@@ -4018,6 +4115,7 @@ export class SoldatEngine {
               staticType: false,
               collideCount: 0,
               collideWithBullets: true,
+              facing: ownerPl?.facing ?? 1,
               skeleton: knifeSk,
             });
           }
@@ -4167,6 +4265,7 @@ export class SoldatEngine {
             staticType: false,
             collideCount: 0,
             collideWithBullets: true,
+            facing: ownerPl?.facing ?? 1,
             skeleton: knifeSk,
           });
           sound.playGrenadeBounce(this.getAttenuation(mapHit.x, mapHit.y) * 0.5);
@@ -5320,6 +5419,10 @@ export class SoldatEngine {
       this.winnerTeam = 0;
       this.winnerText = top ? `${top.name} wins` : "It's a tie";
     }
+    if (this.recordingActive && !this.recordingSaved) {
+      this.recordingFrames.push(this.captureDemoFrame());
+      void this.finalizeAndSaveDemo();
+    }
     this.emitHud();
   }
 
@@ -5690,7 +5793,7 @@ export class SoldatEngine {
           gun.skeleton.oldPos[4] = { ...gun.skeleton.pos[4] };
           gun.skeleton.pos[4] = {
             x: gun.skeleton.pos[1].x - nx,
-            y: gun.skeleton.pos[1].y - ny,
+            y: gun.skeleton.pos[1].y + ny,
           };
         }
 
@@ -6226,25 +6329,43 @@ export class SoldatEngine {
         }
       }
 
-      // Exact Things.pas:231-367, 1669-1686, 2143-2175: GUN_RADIUS (10) checked against midpoint, Pos[1], Pos[2] when bare-handed after GUNRESISTTIME - 30
+      // Exact Things.pas:1665-1709, 1930-1962, 2142-2175: select closest alive player within gunRadius, then apply when bare-handed after GUNRESISTTIME - 30
       let picked = false;
+      const gunRadius = w.weaponId === 'knife' ? GUN_RADIUS * 1.5 : GUN_RADIUS;
+      let closestDist = Infinity;
+      let closestPlayer: Player | null = null;
       for (const p of this.players) {
         if (!p.alive || p.holdingBow || p.mountedGunId !== null) continue;
-        if (w.life >= GUNRESISTTIME - 30) continue;
+        let checkX = w.x;
+        let checkY = w.y;
+        let d = dist(p.x, p.y, checkX, checkY);
+        if (d >= gunRadius && w.skeleton !== undefined) {
+          checkX = w.skeleton.pos[1].x;
+          checkY = w.skeleton.pos[1].y;
+          d = dist(p.x, p.y, checkX, checkY);
+          if (d >= gunRadius) {
+            checkX = w.skeleton.pos[2].x;
+            checkY = w.skeleton.pos[2].y;
+            d = dist(p.x, p.y, checkX, checkY);
+          }
+        }
+        if (d < gunRadius && d < closestDist) {
+          closestDist = d;
+          closestPlayer = p;
+        }
+      }
+      if (closestPlayer && w.life < GUNRESISTTIME - 30) {
+        const p = closestPlayer;
         const heldSlot = this.getActiveSlot(p);
         const effHeldId: WeaponId = heldSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : heldSlot.id;
-        const gunRadius = w.weaponId === 'knife' ? GUN_RADIUS * 1.5 : GUN_RADIUS;
-        const withinGunRadius =
-          dist(p.x, p.y, w.x, w.y) < gunRadius ||
-          (w.skeleton !== undefined &&
-            (dist(p.x, p.y, w.skeleton.pos[1].x, w.skeleton.pos[1].y) < gunRadius ||
-              dist(p.x, p.y, w.skeleton.pos[2].x, w.skeleton.pos[2].y) < gunRadius));
-        if (withinGunRadius && effHeldId === 'noweapon' && (p.bodyAnimId ?? ANIM_ID.STAND) !== ANIM_ID.CHANGE) {
+        if (effHeldId === 'noweapon' && (p.bodyAnimId ?? ANIM_ID.STAND) !== ANIM_ID.CHANGE) {
           if (w.weaponId === 'knife' && p.secondary.id === 'knife' && !p.hasKnife) {
             p.hasKnife = true;
+            p.secondary.fireTimer = getWeaponDef('knife', this.config.realistic).fireInterval;
           } else {
             const slot = this.makeSlot(w.weaponId);
             slot.ammo = Math.min(slot.maxAmmo, w.ammo);
+            slot.fireTimer = getWeaponDef(w.weaponId, this.config.realistic).fireInterval;
             if (p.activeSlot === 'secondary') {
               p.secondary = slot;
             } else {
@@ -6255,7 +6376,6 @@ export class SoldatEngine {
           }
           sound.playPickup('weapon', this.getAttenuation(p.x, p.y));
           picked = true;
-          break;
         }
       }
       if (!picked) kept.push(w);
@@ -6353,26 +6473,55 @@ export class SoldatEngine {
   }
 
   private updateParticles(): void {
+    const SPARK_NONEULER_STYLE = new Set([12, 13, 14, 15, 17, 24, 25, 28, 29, 31, 36, 37, 50, 54, 56, 60]);
+    const SPARK_COLLIDABLE_STYLE = new Set([
+      2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 16, 18, 19, 20, 21, 22, 23, 30, 32, 33, 34,
+      40, 41, 42, 43, 48, 49, 51, 52, 57, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+    ]);
+    const bound = this.map.bulletBound ?? (this.map.sectorBound ? this.map.sectorBound + 40 : 0);
+    const maxP = Math.max(0, Math.min(557, this.config.maxParticles ?? 557));
     const kept: Particle[] = [];
+    const spawned: Particle[] = [];
+
     for (const pt of this.particles) {
       pt.life++;
       if (pt.life >= pt.maxLife) continue;
-      if (pt.kind === 'spark') {
-        // Exact Parts.pas:123-131 Euler step for SparkParts
-        pt.vy += pt.gravity;
-        pt.x += pt.vx;
-        pt.y += pt.vy;
-        pt.vx *= pt.drag;
-        pt.vy *= pt.drag;
-      } else {
-        pt.vx *= pt.drag;
-        pt.vy = pt.vy * pt.drag + pt.gravity;
-        pt.x += pt.vx;
-        pt.y += pt.vy;
+
+      const style =
+        pt.sparkStyle ??
+        (pt.kind === 'clip'
+          ? 9
+          : pt.kind === 'shell'
+            ? pt.size >= 3.4
+              ? 51
+              : pt.weaponId === 'm79'
+                ? 52
+                : 7
+            : 0);
+
+      // Exact Sparks.pas:148-149 & Parts.pas:123-131 Euler step (skip NONEULER_STYLE)
+      if (!SPARK_NONEULER_STYLE.has(style)) {
+        if (pt.kind === 'spark') {
+          pt.vy += pt.gravity;
+          pt.x += pt.vx;
+          pt.y += pt.vy;
+          pt.vx *= pt.drag;
+          pt.vy *= pt.drag;
+        } else {
+          pt.vx *= pt.drag;
+          pt.vy = pt.vy * pt.drag + pt.gravity;
+          pt.x += pt.vx;
+          pt.y += pt.vy;
+        }
       }
       if (pt.rot !== undefined && pt.vrot !== undefined) pt.rot += pt.vrot;
 
-      // Blood sticks to terrain polygons as decals!
+      // Exact Sparks.pas:598-606 CheckOutOfBounds
+      if (bound > 0 && (Math.abs(pt.x) > bound || Math.abs(pt.y) > bound)) {
+        continue;
+      }
+
+      // Blood/gib decals stick to terrain polygons (visual decal pass)
       if ((pt.kind === 'blood' || pt.kind === 'gib') && pt.life > 4) {
         const hit = raycastPolys(pt.x - pt.vx, pt.y - pt.vy, pt.x, pt.y, this.map.polys, false);
         if (hit) {
@@ -6388,33 +6537,263 @@ export class SoldatEngine {
         }
       }
 
-      if (pt.kind === 'shell' || pt.kind === 'clip') {
-        const hit = raycastPolys(pt.x - pt.vx, pt.y - pt.vy, pt.x, pt.y + 2, this.map.polys, false);
-        if (hit) {
-          const bounces = pt.bounces ?? 0;
-          const att = this.getAttenuation(pt.x, pt.y);
-          if (pt.kind === 'clip') {
-            if (bounces === 0 || bounces === 4) {
-              sound.playClipFall(att);
-            }
-          } else if (pt.size >= 3.4) {
-            sound.playShell(true, att);
-          } else if (bounces === 0 || bounces === 2 || bounces === 4) {
-            sound.playShell(false, att);
-          }
-          pt.bounces = bounces + 1;
-          if (pt.bounces > 4) {
+      // Exact Sparks.pas:453-591 CheckMapCollision
+      let killed = false;
+      if (SPARK_COLLIDABLE_STYLE.has(style) && pt.kind !== 'blood' && pt.kind !== 'gib') {
+        const colX = pt.x - 8;
+        const colY = pt.y - 1;
+        const candCount = queryPolyIndicesAABB(this.map.polys, colX, colY, colX, colY, GRENADE_CAND_SCRATCH);
+        for (let c = 0; c < candCount; c++) {
+          const poly = this.map.polys[GRENADE_CAND_SCRATCH[c]];
+          if (
+            poly.type === 'onlyBullets' ||
+            poly.type === 'onlyPlayers' ||
+            poly.type === 'background' ||
+            poly.type === 'backgroundWall' ||
+            poly.type === 'backgroundTransition'
+          ) {
             continue;
           }
-          pt.y = hit.y - 2;
-          pt.vy = -pt.vy * 0.45;
-          pt.vx *= 0.65;
+          if (!teamCollides(poly, pt.ownerTeam ?? 0, false)) continue;
+          if (poly.type === 'bouncy' && !(pt.holdedThing && pt.holdedThing > 0)) continue;
+          if (!pointInPolyEdges(colX, colY, poly)) continue;
+
+          const cp = closestPerpendicular(poly, { x: colX, y: colY });
+          const perpLen = Math.hypot(cp.perp.x, cp.perp.y) || 1;
+          const px = (cp.perp.x / perpLen) * cp.d;
+          const py = (cp.perp.y / perpLen) * cp.d;
+
+          pt.vx = (pt.vx - px) * SPARK_SURFACECOEF;
+          pt.vy = (pt.vy - py) * SPARK_SURFACECOEF;
+
+          const collideCount = pt.collideCount ?? pt.bounces ?? 0;
+          const att = this.getAttenuation(pt.x, pt.y);
+
+          switch (style) {
+            case 2:
+            case 62: {
+              const spx = px * 2.5 - 0.5 + Math.floor(Math.random() * 11) / 10;
+              const spy = -(py * 2.5);
+              if (Math.random() < 0.5) {
+                const subStyle = Math.random() < 0.5 ? 26 : 27;
+                spawned.push({
+                  x: colX,
+                  y: colY,
+                  vx: spx,
+                  vy: spy,
+                  size: 1.5,
+                  color: subStyle === 26 ? '#fffe35' : '#aaaaaa',
+                  alpha: 1,
+                  life: 0,
+                  maxLife: 35,
+                  gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                  drag: SPARK_EDAMPING,
+                  kind: 'spark',
+                  sparkStyle: subStyle,
+                  sparkKind: 'odprysk',
+                });
+                sound.playTs(att);
+              }
+              break;
+            }
+            case 33:
+            case 34: {
+              const spx = px * 2.5 - 0.5 + Math.floor(Math.random() * 11) / 10;
+              const spy = -(py * 2.5);
+              const subStyle = Math.floor(Math.random() * 7) === 0 ? 26 : 27;
+              spawned.push({
+                x: colX,
+                y: colY,
+                vx: spx,
+                vy: spy,
+                size: 1.5,
+                color: subStyle === 26 ? '#fffe35' : '#aaaaaa',
+                alpha: 1,
+                life: 0,
+                maxLife: 35,
+                gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                drag: SPARK_EDAMPING,
+                kind: 'spark',
+                sparkStyle: subStyle,
+                sparkKind: 'odprysk',
+              });
+              if (collideCount > 4) killed = true;
+              break;
+            }
+            case 4:
+            case 5: {
+              if (style === 5) {
+                spawned.push({
+                  x: pt.x,
+                  y: pt.y,
+                  vx: pt.vx,
+                  vy: pt.vy,
+                  size: 2.5,
+                  color: '#c8c8c8',
+                  alpha: 0.55,
+                  life: 0,
+                  maxLife: 30,
+                  gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                  drag: SPARK_EDAMPING,
+                  kind: 'smoke',
+                  sparkStyle: 55,
+                  sparkKind: 'minismoke',
+                });
+              }
+              if (collideCount > 1) killed = true;
+              break;
+            }
+            case 6: {
+              if (collideCount === 0 || collideCount === 2 || collideCount === 4) {
+                sound.playClipFall(att);
+              }
+              if (collideCount > 4) killed = true;
+              break;
+            }
+            case 7:
+            case 21:
+            case 22:
+            case 16:
+            case 30:
+            case 52:
+            case 65:
+            case 66:
+            case 67:
+            case 68:
+            case 69:
+            case 70:
+            case 71:
+            case 72:
+            case 73: {
+              if (collideCount === 0 || collideCount === 2 || collideCount === 4) {
+                sound.playShell(false, att);
+              }
+              if (collideCount > 4) killed = true;
+              break;
+            }
+            case 51: {
+              sound.playShell(true, att);
+              if (collideCount > 4) killed = true;
+              break;
+            }
+            case 32:
+            case 48:
+            case 49: {
+              if (collideCount > 2) killed = true;
+              break;
+            }
+            case 9:
+            case 10:
+            case 11:
+            case 18:
+            case 19:
+            case 20:
+            case 23: {
+              if (collideCount === 0 || collideCount === 4) {
+                sound.playClipFall(att);
+              }
+              if (collideCount > 4) killed = true;
+              break;
+            }
+            case 57: {
+              const spx = px * 0.75 - 0.5 + Math.floor(Math.random() * 11) / 10;
+              const spy = -(py * 0.75);
+              spawned.push({
+                x: colX,
+                y: colY,
+                vx: spx,
+                vy: spy,
+                size: 1.5,
+                color: '#d8d8d8',
+                alpha: 0.7,
+                life: 0,
+                maxLife: 50,
+                gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                drag: SPARK_EDAMPING,
+                kind: 'spark',
+                sparkStyle: 58,
+                sparkKind: 'odprysk',
+              });
+              break;
+            }
+          }
+
+          pt.collideCount = collideCount + 1;
+          pt.bounces = pt.collideCount;
+          break;
+        }
+      }
+
+      if (killed) continue;
+
+      // Exact Sparks.pas:170-189 secondary smoke/spark trails
+      const remLife = pt.maxLife - pt.life;
+      if (maxP > 548) {
+        if (style > 64 && remLife > 235 && Math.floor(Math.random() * 32) === 0) {
+          spawned.push({
+            x: pt.x,
+            y: pt.y,
+            vx: pt.vx,
+            vy: pt.vy,
+            size: 2,
+            color: '#c8c8c8',
+            alpha: 0.45,
+            life: 0,
+            maxLife: 40,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'smoke',
+            sparkStyle: 31,
+            sparkKind: 'lilsmoke',
+          });
+        } else if (style === 52) {
+          if (
+            (remLife > 235 && Math.floor(Math.random() * 6) === 0) ||
+            (remLife > 85 && remLife < 235 && Math.floor(Math.random() * 15) === 0) ||
+            (remLife < 85 && Math.floor(Math.random() * 24) === 0)
+          ) {
+            spawned.push({
+              x: pt.x,
+              y: pt.y,
+              vx: pt.vx,
+              vy: pt.vy,
+              size: 2,
+              color: '#c8c8c8',
+              alpha: 0.45,
+              life: 0,
+              maxLife: remLife > 235 ? 40 : remLife > 85 ? 35 : 30,
+              gravity: GRAVITY * SPARK_GRAVITY_MULT,
+              drag: SPARK_EDAMPING,
+              kind: 'smoke',
+              sparkStyle: 31,
+              sparkKind: 'lilsmoke',
+            });
+          }
+        }
+        if (style === 2 && Math.floor(Math.random() * 8) === 0) {
+          spawned.push({
+            x: pt.x,
+            y: pt.y,
+            vx: 0,
+            vy: 0,
+            size: 1.5,
+            color: '#fffe35',
+            alpha: 1,
+            life: 0,
+            maxLife: 35,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'spark',
+            sparkStyle: 26,
+            sparkKind: 'odprysk',
+          });
         }
       }
 
       kept.push(pt);
     }
-    const maxP = Math.max(0, Math.min(557, this.config.maxParticles ?? 557));
+
+    if (spawned.length > 0) kept.push(...spawned);
     this.particles = maxP === 0 ? [] : kept.slice(-maxP);
   }
 
@@ -6922,7 +7301,8 @@ export class SoldatEngine {
     }
 
     const shoulderY = my - (bot.prone ? 10 : bot.crouching ? 20 : 25);
-    bot.aimAngle = Math.atan2(aimY - shoulderY, aimX - mx);
+    const botOrigin = bot.skeleton?.pos[15] ?? { x: mx, y: shoulderY };
+    bot.aimAngle = Math.atan2(aimY - botOrigin.y, aimX - botOrigin.x);
     bot.facing = Math.cos(bot.aimAngle) >= 0 ? 1 : -1;
     if (out.fire) {
       out.fireJustPressed = slot.fireTimer <= 0;
@@ -7610,8 +7990,229 @@ export class SoldatEngine {
         alphaCarried: alphaFlag?.carrierId !== null && alphaFlag !== undefined,
         bravoHome: bravoFlag?.atHome ?? true,
         bravoCarried: bravoFlag?.carrierId !== null && bravoFlag !== undefined,
+        htfCarrierTeam: (() => {
+          const yf = this.flags.find((f) => f.team === 0 && f.carrierId !== null);
+          if (!yf) return 0;
+          return this.players.find((pl) => pl.id === yf.carrierId)?.team ?? 0;
+        })(),
       },
+      isReplay: this.isReplay,
+      replay: this.isReplay
+        ? {
+            id: this.replayId,
+            mapName: this.replayMapName,
+            mode: this.replayMode,
+            frameIndex: this.replayFrameIndex,
+            totalFrames: this.replayFrames.length,
+            paused: this.replayPaused,
+            speed: this.replaySpeed,
+          }
+        : undefined,
     };
+  }
+
+  public captureDemoFrame(): DemoFrame {
+    return cloneDemoData({
+      ticks: this.ticks,
+      timeLeftTicks: this.timeLeftTicks,
+      alphaScore: this.alphaScore,
+      bravoScore: this.bravoScore,
+      charlieScore: this.charlieScore,
+      deltaScore: this.deltaScore,
+      survivalRound: this.survivalRound,
+      htfTimer: this.htfTimer,
+      camera: { ...this.camera },
+      players: this.players,
+      bullets: this.bullets,
+      particles: this.particles,
+      decals: this.decals,
+      ragdolls: this.ragdolls,
+      droppedWeapons: this.droppedWeapons,
+      pickups: this.pickups,
+      flags: this.flags,
+      stationaryGuns: this.stationaryGuns,
+      winnerText: this.winnerText,
+      winnerTeam: this.winnerTeam,
+    });
+  }
+
+  private applyDemoFrame(frame: DemoFrame): void {
+    const f = cloneDemoData(frame);
+    this.ticks = f.ticks;
+    this.timeLeftTicks = f.timeLeftTicks;
+    this.alphaScore = f.alphaScore;
+    this.bravoScore = f.bravoScore;
+    this.charlieScore = f.charlieScore;
+    this.deltaScore = f.deltaScore;
+    this.survivalRound = f.survivalRound;
+    this.htfTimer = f.htfTimer;
+    this.prevCamera = { ...this.camera };
+    this.camera = { ...f.camera };
+    this.players = f.players;
+    this.bullets = f.bullets;
+    this.particles = f.particles;
+    this.decals = f.decals;
+    this.ragdolls = f.ragdolls;
+    this.droppedWeapons = f.droppedWeapons;
+    this.pickups = f.pickups;
+    this.flags = f.flags;
+    this.stationaryGuns = f.stationaryGuns;
+    this.winnerText = f.winnerText ?? '';
+    this.winnerTeam = f.winnerTeam ?? 0;
+  }
+
+  public async finalizeAndSaveDemo(): Promise<DemoMeta | null> {
+    if (!this.recordingActive || this.recordingSaved || this.isReplay) {
+      return null;
+    }
+    const frames = this.recordingFrames;
+    this.recordingActive = false;
+    this.recordingSaved = true;
+    this.recordingFrames = [];
+    this.recordingTickCounter = 0;
+
+    if (frames.length < DEMO_MIN_FRAMES_TO_SAVE) {
+      return null;
+    }
+
+    const durationSec = Math.max(
+      1,
+      Math.round((frames.length * DEMO_RECORD_INTERVAL_TICKS) / TICK_RATE)
+    );
+    let sizeBytes = 0;
+    try {
+      sizeBytes = JSON.stringify(frames).length;
+    } catch {
+      sizeBytes = frames.length * 1024;
+    }
+    const record: DemoRecord = {
+      id: `demo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      mapId: this.map.id,
+      mapName: this.map.name,
+      mode: this.config.mode,
+      realistic: this.config.realistic,
+      createdAt: Date.now(),
+      durationSec,
+      frameCount: frames.length,
+      sizeBytes,
+      myPlayerId: this.myPlayerId,
+      frames,
+    };
+
+    try {
+      await saveDemoRecord(record);
+      this.pushChat('SERVER', 0, `Match recording saved (${durationSec}s).`, true);
+      return {
+        id: record.id,
+        mapId: record.mapId,
+        mapName: record.mapName,
+        mode: record.mode,
+        realistic: record.realistic,
+        createdAt: record.createdAt,
+        durationSec: record.durationSec,
+        frameCount: record.frameCount,
+        sizeBytes: record.sizeBytes,
+        myPlayerId: record.myPlayerId,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public loadDemoReplay(record: DemoRecord): void {
+    this.recordingActive = false;
+    this.recordingFrames = [];
+    this.recordingSaved = true;
+    this.map = getMapById(record.mapId);
+    this.config = {
+      ...this.config,
+      mapId: this.map.id,
+      mode: record.mode,
+      realistic: record.realistic,
+    };
+    this.isReplay = true;
+    this.replayId = record.id;
+    this.replayMapName = record.mapName;
+    this.replayMode = record.mode;
+    this.replayFrames = record.frames;
+    this.replayFrameIndex = 0;
+    this.replayPaused = false;
+    this.replaySpeed = 1;
+    this.replayAccumulator = 0;
+    this.myPlayerId = record.myPlayerId;
+    this.weaponMenuOpen = false;
+    this.scoreboardOpen = false;
+    this.phase = 'playing';
+    if (record.frames.length > 0) {
+      this.applyDemoFrame(record.frames[0]);
+      this.prevCamera = { ...this.camera };
+    }
+    this.emitHud();
+  }
+
+  public setReplayPaused(paused: boolean): void {
+    if (!this.isReplay) return;
+    this.replayPaused = paused;
+    this.emitHud();
+  }
+
+  public setReplaySpeed(speed: number): void {
+    if (!this.isReplay) return;
+    this.replaySpeed = Number.isFinite(speed) ? Math.max(0, Math.min(10, speed)) : 1;
+    this.emitHud();
+  }
+
+  public seekReplay(index: number): void {
+    if (!this.isReplay || this.replayFrames.length === 0) return;
+    this.replayFrameIndex = Math.max(0, Math.min(this.replayFrames.length - 1, Math.round(index)));
+    this.replayAccumulator = 0;
+    this.applyDemoFrame(this.replayFrames[this.replayFrameIndex]);
+    this.prevCamera = { ...this.camera };
+    this.emitHud();
+  }
+
+  public stopReplay(): void {
+    this.setupDemoMatch();
+  }
+
+  public startVote(kind: 'map' | 'kick' | 'restart', target?: string): void {
+    const me = this.getMyPlayer();
+    const voter = me?.name ?? this.config.playerName;
+    const needed = DEFAULT_VOTE_PERCENT;
+
+    if (kind === 'restart') {
+      this.pushChat('SERVER', 0, `${voter} voted to restart match (100% >= ${needed}%).`, true);
+      this.startMatch();
+      return;
+    }
+
+    if (kind === 'map' && target) {
+      const found = MAPS.find(
+        (m) => m.id.toLowerCase() === target.toLowerCase() || m.name.toLowerCase() === target.toLowerCase()
+      );
+      if (!found) {
+        this.pushChat('SERVER', 0, `Map not found (${target})`, true);
+        return;
+      }
+      this.pushChat('SERVER', 0, `${voter} voted for map ${found.name} (100% >= ${needed}%).`, true);
+      this.startMatch({ mapId: found.id });
+      return;
+    }
+
+    if (kind === 'kick' && target) {
+      const numId = parseInt(target, 10);
+      const victim =
+        String(numId) === target
+          ? this.players.find((p) => p.id === numId && p.id !== this.myPlayerId)
+          : this.players.find((p) => p.name.toLowerCase() === target.toLowerCase() && p.id !== this.myPlayerId);
+      if (!victim) {
+        this.pushChat('SERVER', 0, `Player not found (${target})`, true);
+        return;
+      }
+      this.players = this.players.filter((p) => p.id !== victim.id);
+      this.pushChat('SERVER', 0, `${voter} voted to kick ${victim.name} (100% >= ${needed}%).`, true);
+      this.emitHud();
+    }
   }
 
   private checkSurvivalRoundEnd(): void {

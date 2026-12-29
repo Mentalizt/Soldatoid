@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { CommandVoteModal } from './components/CommandVoteModal';
 import { HudOverlay } from './components/HudOverlay';
 import { MainMenu } from './components/MainMenu';
 import { StartupGate } from './components/StartupGate';
@@ -11,6 +12,7 @@ import {
   type ImportProgress,
 } from './game/assetPack';
 import { DEFAULT_CONFIG, TICK_DT } from './game/constants';
+import { DEMO_RECORD_INTERVAL_TICKS, loadDemoRecord } from './game/demoRecorder';
 import { InputState, SoldatEngine } from './game/engine';
 import { MAPS, pickPreferredMapForMode } from './game/maps';
 import { renderGame } from './game/renderer';
@@ -48,6 +50,7 @@ export const App: React.FC = () => {
   const [hasLoadedMaps, setHasLoadedMaps] = useState(() => MAPS.length > 0);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInitial, setChatInitial] = useState('');
+  const [commandMenuOpen, setCommandMenuOpen] = useState(false);
   const [touchEnabled, setTouchEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -58,6 +61,9 @@ export const App: React.FC = () => {
     );
   });
   const touchEnabledRef = useRef<boolean>(touchEnabled);
+  const lastTouchTimeRef = useRef<number>(0);
+  const commandMenuOpenRef = useRef<boolean>(commandMenuOpen);
+  commandMenuOpenRef.current = commandMenuOpen;
 
   const inputRef = useRef<InputState>({
     left: false,
@@ -177,7 +183,9 @@ export const App: React.FC = () => {
 
       if (code === 'Escape') {
         e.preventDefault();
-        if (eng.weaponMenuOpen) {
+        if (commandMenuOpenRef.current) {
+          setCommandMenuOpen(false);
+        } else if (eng.weaponMenuOpen) {
           eng.toggleWeaponMenu(false);
         } else if (eng.phase === 'playing') {
           eng.setPaused(true);
@@ -272,14 +280,54 @@ export const App: React.FC = () => {
     };
 
     const onMouseMove = (e: MouseEvent) => {
+      if (Date.now() - lastTouchTimeRef.current < 800) return;
       if (touchEnabledRef.current) return;
       inputRef.current.mouseX = e.clientX;
       inputRef.current.mouseY = e.clientY;
     };
 
+    const onPointerDownAuto = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        lastTouchTimeRef.current = Date.now();
+        if (!touchEnabledRef.current) {
+          touchEnabledRef.current = true;
+          if (engineRef.current) engineRef.current.touchMode = true;
+          setTouchEnabled(true);
+        }
+      } else if (e.pointerType === 'mouse' && Date.now() - lastTouchTimeRef.current >= 800) {
+        if (touchEnabledRef.current) {
+          touchEnabledRef.current = false;
+          if (engineRef.current) engineRef.current.touchMode = false;
+          setTouchEnabled(false);
+        }
+      }
+    };
+
+    const onPointerMoveAuto = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && Date.now() - lastTouchTimeRef.current >= 800) {
+        if (touchEnabledRef.current) {
+          touchEnabledRef.current = false;
+          if (engineRef.current) engineRef.current.touchMode = false;
+          setTouchEnabled(false);
+        }
+        inputRef.current.mouseX = e.clientX;
+        inputRef.current.mouseY = e.clientY;
+      }
+    };
+
+    const onTouchStartAuto = () => {
+      lastTouchTimeRef.current = Date.now();
+      if (!touchEnabledRef.current) {
+        touchEnabledRef.current = true;
+        if (engineRef.current) engineRef.current.touchMode = true;
+        setTouchEnabled(true);
+      }
+    };
+
     const onMouseDown = (e: MouseEvent) => {
+      if (Date.now() - lastTouchTimeRef.current < 800) return;
       const eng = engineRef.current;
-      if (!eng || eng.phase !== 'playing' || eng.weaponMenuOpen) return;
+      if (!eng || eng.phase !== 'playing' || eng.weaponMenuOpen || commandMenuOpenRef.current) return;
       if (e.button === 0) {
         inputRef.current.fire = true;
         inputRef.current.fireJustPressed = true;
@@ -331,6 +379,9 @@ export const App: React.FC = () => {
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('pointerdown', onPointerDownAuto, { passive: true, capture: true });
+    window.addEventListener('pointermove', onPointerMoveAuto, { passive: true, capture: true });
+    window.addEventListener('touchstart', onTouchStartAuto, { passive: true, capture: true });
     window.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('blur', onBlur);
@@ -401,6 +452,9 @@ export const App: React.FC = () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('pointerdown', onPointerDownAuto, { capture: true });
+      window.removeEventListener('pointermove', onPointerMoveAuto, { capture: true });
+      window.removeEventListener('touchstart', onTouchStartAuto, { capture: true });
       window.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('blur', onBlur);
@@ -435,6 +489,21 @@ export const App: React.FC = () => {
     inputRef.current.instantThrowWeapon = true;
   };
 
+  const handleWatchDemo = async (demoId: string) => {
+    const rec = await loadDemoRecord(demoId);
+    if (!rec || !engineRef.current) return;
+    setCommandMenuOpen(false);
+    setChatOpen(false);
+    engineRef.current.loadDemoReplay(rec);
+  };
+
+  const formatReplayTime = (frameIdx: number) => {
+    const sec = Math.floor((frameIdx * DEMO_RECORD_INTERVAL_TICKS) / 60);
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
   return (
     <div
       className={`fixed inset-0 w-full h-full overflow-hidden bg-black ${
@@ -459,6 +528,7 @@ export const App: React.FC = () => {
           onChange={updateConfig}
           onStart={handleStart}
           onOpenWeapons={() => engineRef.current?.toggleWeaponMenu(true)}
+          onWatchDemo={(demoId) => void handleWatchDemo(demoId)}
         />
       )}
 
@@ -479,7 +549,6 @@ export const App: React.FC = () => {
             if (engineRef.current) engineRef.current.chatOpen = false;
             setChatOpen(false);
           }}
-          onToggleTouch={() => setTouchEnabled((prev) => !prev)}
           onToggleSound={() => {
             const cur = configRef.current.soundVolume ?? 50;
             if (cur > 0) {
@@ -507,12 +576,14 @@ export const App: React.FC = () => {
             }
           }}
           onOpenWeapons={() => engineRef.current?.toggleWeaponMenu(true)}
+          onOpenCommands={() => setCommandMenuOpen(true)}
           onToggleScoreboard={(open) => {
             if (engineRef.current) engineRef.current.scoreboardOpen = open;
           }}
           onReturnToMenu={() => {
             const eng = engineRef.current;
             if (!eng) return;
+            setCommandMenuOpen(false);
             eng.setupDemoMatch();
             const synced = { ...eng.config };
             configRef.current = synced;
@@ -521,11 +592,74 @@ export const App: React.FC = () => {
         />
       )}
 
-      {hud?.phase === 'playing' && !hud.weaponMenuOpen && !chatOpen && touchEnabled && (
+      {hud?.phase === 'playing' && !hud.isReplay && !hud.weaponMenuOpen && !chatOpen && !commandMenuOpen && touchEnabled && (
         <TouchControls
           inputRef={inputRef}
           onSmartUse={handleSmartUse}
           hasJetFuel={hud.player.jetFuel > 0}
+        />
+      )}
+
+      {hud?.isReplay && hud.replay && (
+        <div className="fixed bottom-2 left-1/2 -translate-x-1/2 z-30 w-[94vw] max-w-[600px] bg-black/85 border border-[#f4c76c]/50 px-3 py-2 flex flex-col gap-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-mono-hud text-[#f2eee0]">
+            <span className="truncate">
+              REPLAY · {hud.replay.mapName}{' '}
+              <span className="text-[#f4c76c] uppercase">({hud.replay.mode})</span>
+            </span>
+            <span className="shrink-0 tabular-nums text-[#cfd9cc]">
+              {formatReplayTime(hud.replay.frameIndex)} / {formatReplayTime(Math.max(0, hud.replay.totalFrames - 1))}
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0, hud.replay.totalFrames - 1)}
+            value={hud.replay.frameIndex}
+            onChange={(e) => engineRef.current?.seekReplay(Number(e.target.value))}
+            className="w-full accent-[#e07d2a] cursor-pointer"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setReplayPaused(!hud.replay!.paused)}
+                className="soldat-btn-primary min-h-[30px] px-3 text-[11px] font-bold text-white cursor-pointer"
+              >
+                {hud.replay.paused ? 'Play' : 'Pause'}
+              </button>
+              {[0, 0.5, 1, 2, 4, 10].map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={() => engineRef.current?.setReplaySpeed(spd)}
+                  className={`min-h-[30px] px-1.5 text-[10px] font-mono-hud border cursor-pointer ${
+                    hud.replay!.speed === spd
+                      ? 'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                      : 'bg-black/50 border-white/20 text-[#dce5d8]'
+                  }`}
+                >
+                  {spd}x
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => engineRef.current?.stopReplay()}
+              className="soldat-btn min-h-[30px] px-3 text-[11px] font-bold text-[#ffb5b5] cursor-pointer"
+            >
+              Exit
+            </button>
+          </div>
+        </div>
+      )}
+
+      {hud && hud.phase !== 'menu' && !hud.isReplay && commandMenuOpen && (
+        <CommandVoteModal
+          hud={hud}
+          onSendCommand={(cmd) => engineRef.current?.sendChatOrCommand(cmd)}
+          onVote={(kind, target) => engineRef.current?.startVote(kind, target)}
+          onClose={() => setCommandMenuOpen(false)}
         />
       )}
 

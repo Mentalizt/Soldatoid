@@ -18,6 +18,7 @@ interface MainMenuProps {
   onChange: (partial: Partial<GameConfig>) => void;
   onStart: () => void;
   onOpenWeapons: () => void;
+  onWatchDemo?: (demoId: string) => void;
 }
 
 type MenuTab = 'game' | 'player' | 'options' | 'files';
@@ -106,6 +107,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onChange,
   onStart,
   onOpenWeapons,
+  onWatchDemo,
 }) => {
   const [tab, setTab] = useState<MenuTab>('game');
   const isTeam =
@@ -1491,6 +1493,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
                   )}
                   {renderToggleCell(
+                    'Record Match (Demo)',
+                    'Auto-record matches to Files for replay',
+                    Boolean(config.demoAutoRecord),
+                    () => onChange({ demoAutoRecord: !config.demoAutoRecord }),
+                    'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                  )}
+                  {renderToggleCell(
                     'Force Background',
                     'Use a custom color gradient instead of map sky',
                     Boolean(config.forceBg),
@@ -1530,6 +1539,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               mode={config.mode}
               selectedMapId={config.mapId}
               onSelectMap={(mapId) => onChange({ mapId })}
+              onWatchDemo={onWatchDemo}
             />
           )}
         </div>

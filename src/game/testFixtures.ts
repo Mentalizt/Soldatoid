@@ -6,6 +6,7 @@ import {
 } from './assetPack';
 import { parsePoaFile } from './poaParser';
 import { parsePoFile } from './poParser';
+import { ANIM_META } from './physics';
 
 export interface BotIniOptions {
   name?: string;
@@ -74,7 +75,7 @@ const TEST_GOSTEK_PO = [
   'P3', '-1', '0', '2',
   'P4', '1', '0', '2',
   'P5', '-1', '0', '4',
-  'P6', '0', '0', '4',
+  'P6', '0', '0', '2.666667',
   'P7', '0', '0', '5',
   'P8', '0', '0', '6',
   'P9', '0', '0', '7',
@@ -128,7 +129,7 @@ const TEST_POA_BASE_POINTS: Array<[number, number, number]> = [
   [-1, 0, 2],
   [1, 0, 2],
   [-1, 0, 4],
-  [0, 0, 4],
+  [0, 0, 8 / 3],
   [0, 0, 5],
   [0, 0, 6],
   [0, 0, 7],
@@ -138,7 +139,7 @@ const TEST_POA_BASE_POINTS: Array<[number, number, number]> = [
   [-3, 0, 6],
   [3, 0, 6],
   [-3, 0, 5],
-  [0, 0, 5.5],
+  [0, 0, 6],
   [-1, 0, 0],
   [1, 0, 0],
   [0, 0, 7],
@@ -158,21 +159,17 @@ function buildTestPoaText(frames = 2): string {
   return lines.join('\n');
 }
 
-const TEST_POA_NAMES = [
-  'stoi', 'biegnij', 'biegnijs', 'skok', 'krec', 'spad', 'kuc', 'kucidzie',
-  'lez', 'lezidzie', 'skokwbok', 'przewrot', 'przewrottyl', 'wstaje', 'skokpd',
-  'przyloz', 'celuj', 'zmien', 'rzuc', 'rzucbron', 'kolba', 'knife', 'punch',
-  'przeladuj', 'przeladujspas', 'clipout', 'clipin', 'slideback', 'weaponnone',
-  'cieszy', 'rucha', 'cygaro', 'zapal', 'pal', 'wytrzyj', 'zdejmij', 'krocze',
-  'sikaj', 'litosci', 'litosci2', 'wskaz',
-];
-
 export function registerTestGostekFixtures(): void {
   const po = parsePoFile(TEST_GOSTEK_PO, 'objects/gostek.po');
   if (po) setPoObjectForTest(po);
-  const poaText = buildTestPoaText(2);
-  for (const name of TEST_POA_NAMES) {
-    const poa = parsePoaFile(poaText, `anims/${name}.poa`);
+  const textByFrames = new Map<number, string>();
+  for (const meta of Object.values(ANIM_META)) {
+    let poaText = textByFrames.get(meta.numFrames);
+    if (!poaText) {
+      poaText = buildTestPoaText(meta.numFrames);
+      textByFrames.set(meta.numFrames, poaText);
+    }
+    const poa = parsePoaFile(poaText, `anims/${meta.poaName}.poa`);
     if (poa) setPoaAnimationForTest(poa);
   }
 }
