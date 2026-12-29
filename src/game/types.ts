@@ -153,9 +153,12 @@ export interface MapDef {
   grenadePacks?: number;
   medikits?: number;
   steps?: number;
+  minX?: number;
+  minY?: number;
+  maxX?: number;
+  maxY?: number;
   sectorBound?: number;
-  offsetX?: number;
-  offsetY?: number;
+  bulletBound?: number;
   textureName?: string;
   scenery?: MapSceneryItem[];
   waypoints?: MapWaypoint[];
@@ -172,6 +175,7 @@ export interface StationaryGun {
   heat: number;
   overheated: boolean;
   muzzleFlash: number;
+  skeleton?: ParticleSystemState;
 }
 
 export interface WeaponDef {
@@ -332,6 +336,7 @@ export interface Player {
   skeleton?: ParticleSystemState;
   thingCollisions?: { thingId: number; cooldownEnd: number }[];
   hasParachute?: boolean;
+  paraSkeleton?: ParticleSystemState;
 
   // Stats
   kills: number;
@@ -453,7 +458,10 @@ export interface Particle {
     | 'lilfire'
     | 'smoke'
     | 'helmet'
-    | 'hat';
+    | 'hat'
+    | 'rain'
+    | 'sand'
+    | 'snow';
   bounces?: number;
   rot?: number;
   vrot?: number;
@@ -621,7 +629,6 @@ export interface GameConfig {
   realistic: boolean;
   survival: boolean;
   friendlyFire: boolean;
-  bonusesEnabled: boolean;
   bonusFrequency?: number;
   stationaryGunsEnabled: boolean;
   scoreLimit: number;
@@ -634,27 +641,24 @@ export interface GameConfig {
   hairColor: string;
   jetColor: string;
   headStyle: 'helmet' | 'hat' | 'none';
-  soundEnabled: boolean;
   soundVolume?: number;
   explosionEffect?: boolean;
   distantBattle?: boolean;
-  showMinimap: boolean;
   minimapAlpha?: number;
   statusAlpha?: number;
   forceBg?: boolean;
   forceBgColor1?: string;
   forceBgColor2?: string;
-  showNames: boolean;
   showKillFeed?: boolean;
   showPlayerIndicator?: boolean;
   cameraZoom?: number;
   mapRotation?: string[];
-  selectedBots?: string[];
   disabledWeapons?: WeaponId[];
   botDifficulty?: number;
   botsChat?: boolean;
   respawnTimeSec?: number;
-  waveRespawnTimeSec?: number;
+  respawnMinWaveSec?: number;
+  respawnMaxWaveSec?: number;
   gunsCollide?: boolean;
   maxGrenades?: number;
   healthCooldownSec?: number;
@@ -672,7 +676,6 @@ export interface GameConfig {
   chainStyle?: number;
   sniperLine?: boolean;
   screenShake?: boolean;
-  teamBotMode?: boolean;
   botsAlpha?: number;
   botsBravo?: number;
   botsCharlie?: number;
@@ -698,7 +701,6 @@ export interface HudSnapshot {
   realistic: boolean;
   survival: boolean;
   friendlyFire: boolean;
-  bonusesEnabled: boolean;
   stationaryGunsEnabled: boolean;
   survivalRound: number;
   timeLeftSec: number;

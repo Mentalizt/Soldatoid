@@ -45,6 +45,8 @@ import { GOSTEK_ID, GOSTEK_SPRITES } from './gostekData';
 import { parsePoaFile } from './poaParser';
 import { parsePoFile, scalePoPoints } from './poParser';
 import { AIM_FIRE_THRESHOLD, computeAimStickInput, computeMoveStickInput, type MoveDir } from './touchLogic';
+import { makeBotIni, registerTestGostekFixtures } from './testFixtures';
+registerTestGostekFixtures();
 import {
   ALPHA_MESSAGE_COLOR,
   ARROW_RESIST,
@@ -323,7 +325,7 @@ test('parsePmsFile parses header, UVs, hidden colliders, spawns, and Section 8 w
   assert.ok(res.map.polys[0].uvs);
   assert.equal(res.map.polys.some((p) => p.hidden), false, 'Colliders must not be stored as hidden polygons');
   assert.equal(res.map.colliders?.length, 1);
-  assert.deepEqual(res.map.colliders?.[0], { x: 620, y: 110, r: 24 });
+  assert.deepEqual(res.map.colliders?.[0], { x: 500, y: 350, r: 24 });
   assert.equal(res.map.spawns.length, 2);
   assert.equal(res.map.waypoints?.length, 2);
   assert.equal(res.map.waypoints?.[0].up, true);
@@ -348,7 +350,17 @@ test('parsePoaFile, parseBotFile, and parseWeaponsIni parse authentic formats', 
   assert.ok(Math.abs(poa.frames[0][1].y - -9) < 1e-6);
 
   const bot = parseBotFile(
-    `[BOT]\nName=Boogie\nColor1=$001020FF\nColor2=$00304050\nHair_Color=$00112233\nSkin_Color=$00A0C4E8\nHeadgear=2\nFavourite_Weapon=Spas-12\nSecondary_Weapon=2\nAccuracy=20\n`,
+    makeBotIni({
+      name: 'Boogie',
+      color1: '$001020FF',
+      color2: '$00304050',
+      hairColor: '$00112233',
+      skinColor: '$00A0C4E8',
+      headgear: 2,
+      favWeapon: 'Spas-12',
+      secWeapon: '2',
+      accuracy: 20,
+    }),
     'Boogie.bot'
   );
   assert.equal(bot.name, 'Boogie');
@@ -361,7 +373,14 @@ test('parsePoaFile, parseBotFile, and parseWeaponsIni parse authentic formats', 
   assert.equal(bot.jetColor, '#ffbd24');
   assert.equal(bot.accuracy, 20);
   const fullBot = parseBotFile(
-    `[BOT]\nName=FullBot\nAccuracy=15\nShoot_Dead=1\nGrenade_Frequency=40\nChat_Frequency=10\nCamping=25\n`,
+    makeBotIni({
+      name: 'FullBot',
+      accuracy: 15,
+      shootDead: 1,
+      grenadeFreq: 40,
+      chatFreq: 10,
+      camping: 25,
+    }),
     'FullBot.bot'
   );
   assert.equal(fullBot.accuracy, 15);
@@ -370,9 +389,9 @@ test('parsePoaFile, parseBotFile, and parseWeaponsIni parse authentic formats', 
   assert.equal(fullBot.chatFreq, 25);
   assert.equal(fullBot.camper, 25);
 
-  const defaultSkinBot = parseBotFile(`[BOT]\nName=DefaultSkin\n`, 'DefaultSkin.bot');
-  assert.equal(defaultSkinBot.skinColor, DEFAULT_SKINCOLOR);
-  assert.equal(DEFAULT_SKINCOLOR, '#e6b478');
+  // SharedConfig.pas strictness: missing [BOT] section or missing required key must throw
+  assert.throws(() => parseBotFile('Name=NoSection\n', 'NoSection.bot'), /Section "\[Bot\]" not found/);
+  assert.throws(() => parseBotFile('[BOT]\nName=PartialBot\n', 'Partial.bot'), /not found/);
 
   // SharedConfig.pas:281, 286, 297 - weapons.ini Damage -> HitMultiply, BulletStyle (3=shotgun), NoCollision
   const ini = parseWeaponsIni(
@@ -417,7 +436,7 @@ test('OpenSoldat 1:1 constants, Weapons.pas stats, CalculateBink, and CreateWMCh
   assert.equal(DEFAULT_CONFIG.mode, 'ctf');
   assert.equal(DEFAULT_CONFIG.scoreLimit, 10);
   assert.equal(DEFAULT_CONFIG.timeLimitSec, 600);
-  assert.equal(DEFAULT_CONFIG.bonusesEnabled, false);
+  assert.equal(DEFAULT_CONFIG.bonusFrequency, 0);
   assert.equal(DEFAULT_CONFIG.playerName, 'Major');
   assert.equal(DEFAULT_CONFIG.playerTeam, 0);
   assert.equal(DEFAULT_CONFIG.primaryWeapon, 'eagle');
@@ -530,7 +549,6 @@ test('OpenSoldat menu parity: infBlueLimitSec, htfPointsTimeSec, bonus toggles, 
       mapId: 'offline_menu_parity_map',
       mode: 'dm',
       botCount: 0,
-      bonusesEnabled: true,
       bonusFrequency: 5,
       bonusBerserker: false,
       bonusPredator: false,
@@ -602,7 +620,7 @@ test('OpenSoldat menu parity: infBlueLimitSec, htfPointsTimeSec, bonus toggles, 
 test('SoldatEngine enforces OpenSoldat 1:1 jump physics, Speed*HitMultiply bullet damage, Vest, Berserker, and shell-by-shell SPAS-12 reload', () => {
   clearCustomMaps();
   const botProfile = parseBotFile(
-    `[BOT]\nName=Boogie\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=20\n`,
+    makeBotIni({ name: 'Boogie', color1: '$001020FF', color2: '$00304050', favWeapon: 'AK-74', accuracy: 20 }),
     'Boogie.bot'
   );
   setLoadedBotsForTest([botProfile]);
@@ -701,7 +719,7 @@ test('OpenSoldat Control.pas / Sprites.pas parity: CHANGE frame 25, PUNCH/MELEE 
   const arena = makeFlatTestMap('control_full_parity');
   registerCustomMap(arena);
   setLoadedBotsForTest([
-    parseBotFile('[BOT]\nName=DummyBot\nColor1=$00FF0000\nColor2=$0000FF00\nAccuracy=0\n', 'DummyBot.bot'),
+    parseBotFile(makeBotIni({ name: 'DummyBot', color1: '$00FF0000', color2: '$0000FF00', accuracy: 0 }), 'DummyBot.bot'),
   ]);
 
   const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'control_full_parity', mode: 'tm', playerTeam: 1, botCount: 1 }, () => {});
@@ -824,7 +842,7 @@ test('OpenSoldat Control.pas / Sprites.pas parity: CHANGE frame 25, PUNCH/MELEE 
 test('Survival round reset restores flags and pickups, and loaded bots trigger FallSave jetting on vy > 3.35', () => {
   clearCustomMaps();
   const botProfile = parseBotFile(
-    `[BOT]\nName=Boogie\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=20\n`,
+    makeBotIni({ name: 'Boogie', color1: '$001020FF', color2: '$00304050', favWeapon: 'AK-74', accuracy: 20 }),
     'Boogie.bot'
   );
   setLoadedBotsForTest([botProfile]);
@@ -975,7 +993,7 @@ test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x 
     mode: 'dm',
     primaryWeapon: 'm79',
     secondaryWeapon: 'knife',
-    bonusesEnabled: true,
+    bonusFrequency: 3,
     botCount: 0,
   });
   const me = engine.getMyPlayer()!;
@@ -1305,12 +1323,12 @@ test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x 
   assert.equal(me.bonus, 'berserker', 'Picks up berserker once spawn protection ends');
   assert.equal(me.health, me.maxHealth, 'Berserker pickup must restore health to maxHealth');
 
-  // Cvar.pas:942-946: vest/clusters are gated by bonusesEnabled
-  engine.config.bonusesEnabled = false;
+  // Cvar.pas:942-946: vest/clusters are gated by sv_bonus_frequency > 0
+  engine.setConfig({ bonusFrequency: 0, bonusVest: true });
   me.vest = 0;
   engine.pickups = [{ id: 2, kind: 'vest', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   engine.step(makeEmptyInput());
-  assert.equal(me.vest, 0, 'Vest pickup must be disabled when bonusesEnabled is false');
+  assert.equal(me.vest, 0, 'Vest pickup must be disabled when sv_bonus_frequency is 0');
 
   // Cvar.pas:1043: sv_bullettime defaults to False (bulletTimeTimer = 0 until enabled and triggered); EMPTY_MAP carries no invented flag spawns
   assert.equal(Boolean(engine.config.bulletTime), false, 'sv_bullettime must default to false');
@@ -1449,7 +1467,7 @@ test('OpenSoldat develop sync: poly type 23, thrownknife, 420 tick timeouts, 5x 
 test('OpenSoldat GitHub sync: BulletParts Euler, stuck arrow fall, prone jetpack, minigun recoil, Rambo immunity, pierce, punch disarm, OwnerVulnerableTime, and NoCollision', () => {
   clearCustomMaps();
   const botProfile = parseBotFile(
-    `[BOT]\nName=TargetBot\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=20\n`,
+    makeBotIni({ name: 'TargetBot', color1: '$001020FF', color2: '$00304050', favWeapon: 'AK-74', accuracy: 20 }),
     'TargetBot.bot'
   );
   setLoadedBotsForTest([botProfile]);
@@ -1949,7 +1967,7 @@ test('OpenSoldat develop sync: PMS collider radius/1.7, unclamped bounciness, se
     colliders: [{ x: 600, y: 460, r: 34 }], // r / 1.7 = 20
   };
   const botProfile = parseBotFile(
-    `[BOT]\nName=SyncBot\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=20\n`,
+    makeBotIni({ name: 'SyncBot', color1: '$001020FF', color2: '$00304050', favWeapon: 'AK-74', accuracy: 20 }),
     'SyncBot.bot'
   );
   setLoadedBotsForTest([botProfile]);
@@ -2211,8 +2229,7 @@ test('OpenSoldat develop sync: PMS collider radius/1.7, unclamped bounciness, se
   me.holdingBow = false;
   me.primary = { ...me.primary, id: 'barrett', ammo: 10, maxAmmo: 10 };
   me.secondary = { ...me.secondary, id: 'eagle', ammo: 7, maxAmmo: 7 };
-  eng.config.bonusesEnabled = true;
-  eng.config.bonusFlamegod = true;
+  eng.setConfig({ bonusFrequency: 3, bonusFlamegod: true });
   eng.pickups = [{ id: 10, kind: 'flamegod', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
   eng.step(empty);
   assert.equal(me.bonus, 'flamegod');
@@ -2621,15 +2638,15 @@ test('OpenSoldat 1:1 Round 7: Ruger full reload, CheckOutOfBounds, grenade rayca
   flat.flagSpawns = { alpha: { x: 100, y: 495 }, bravo: { x: 900, y: 495 } };
   registerCustomMap(flat);
   const botProfile = parseBotFile(
-    ['Name=R7Bot', 'Color1=$00ff0000', 'Color2=$0000ff00', 'Headgear=1', 'Accuracy=0'].join('\n'),
+    makeBotIni({ name: 'R7Bot', color1: '$00ff0000', color2: '$0000ff00', headgear: 1, accuracy: 0 }),
     'r7bot.bot'
   );
   setLoadedBotsForTest([botProfile]);
   const eng = new SoldatEngine(
-    { ...DEFAULT_CONFIG, mapId: 'r7_test', mode: 'ctf', playerTeam: 1, botCount: 1, bonusesEnabled: true, primaryWeapon: 'ruger' },
+    { ...DEFAULT_CONFIG, mapId: 'r7_test', mode: 'ctf', playerTeam: 1, botCount: 1, bonusFrequency: 3, primaryWeapon: 'ruger' },
     () => {}
   );
-  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'r7_test', mode: 'ctf', playerTeam: 1, botCount: 1, bonusesEnabled: true, primaryWeapon: 'ruger' });
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'r7_test', mode: 'ctf', playerTeam: 1, botCount: 1, bonusFrequency: 3, primaryWeapon: 'ruger' });
   const me = eng.getMyPlayer()!;
   const bot = eng.players.find((p) => p.isBot)!;
   bot.team = 2;
@@ -2738,7 +2755,7 @@ test('OpenSoldat parity pass: jet 1->0 snap, punch clears bodyAnimSpeed, roll bl
   flat.flagSpawns = { alpha: { x: 400, y: 495 }, bravo: { x: 800, y: 495 } };
   registerCustomMap(flat);
   const botProfile = parseBotFile(
-    ['Name=ParityBot', 'Color1=$00ff0000', 'Color2=$0000ff00', 'Accuracy=0'].join('\n'),
+    makeBotIni({ name: 'ParityBot', color1: '$00ff0000', color2: '$0000ff00', accuracy: 0 }),
     'paritybot.bot'
   );
   setLoadedBotsForTest([botProfile]);
@@ -2830,7 +2847,10 @@ test('OpenSoldat rescan parity: type 23 bullets, roll/flamegod guards, explosion
   clearCustomMaps();
   const map = makeFlatTestMap('rescan_parity');
   registerCustomMap(map);
-  const botProfile = parseBotFile(`[BOT]\nName=RescanBot\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nAccuracy=0\n`, 'RescanBot.bot');
+  const botProfile = parseBotFile(
+    makeBotIni({ name: 'RescanBot', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', accuracy: 0 }),
+    'RescanBot.bot'
+  );
   setLoadedBotsForTest([botProfile]);
   const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_parity', mode: 'tm', playerTeam: 1, friendlyFire: false, botCount: 1 }, () => {});
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_parity', mode: 'tm', playerTeam: 1, friendlyFire: false, botCount: 1 });
@@ -2981,10 +3001,23 @@ test('full audit parity: Thing poly 23 & ownerTeam, jetColor defaults, Rambo bow
   };
   registerCustomMap(arena);
   setLoadedBotsForTest([
-    parseBotFile('[BOT]\nName=BotA\nFavourite_Weapon=AK-74\nSecondary_Weapon=0\nAccuracy=5\nColor1=$00444444\nColor2=$00222222\nHair_Color=$00111111\nSkin_Color=$00E6B478\nHeadgear=1\n', 'bota.bot'),
+    parseBotFile(
+      makeBotIni({
+        name: 'BotA',
+        favWeapon: 'AK-74',
+        secWeapon: '0',
+        accuracy: 5,
+        color1: '$00444444',
+        color2: '$00222222',
+        hairColor: '$00111111',
+        skinColor: '$00E6B478',
+        headgear: 1,
+      }),
+      'bota.bot'
+    ),
   ]);
 
-  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'audit_full_map', mode: 'rambo', botCount: 1, bonusesEnabled: false }, () => {});
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'audit_full_map', mode: 'rambo', botCount: 1, bonusFrequency: 0 }, () => {});
   eng.startMatch();
   const me = eng.players.find((p) => !p.isBot)!;
   const bot = eng.players.find((p) => p.isBot)!;
@@ -3044,7 +3077,10 @@ test('OpenSoldat parity: INF survival uneven penalty, dropped weapon CHANGE guar
   const empty = makeEmptyInput();
 
   // 1. Sprites.pas:2174-2186: INF survival round win applies -5 * (alphaCount - bravoCount) penalty and clamps >= 0
-  const botStub = parseBotFile('Name=AuditBot\nColor1=$0000FF\nColor2=$000000\nHeadgear=1\nAccuracy=50\nFavourite_Weapon=AK-74\n', 'AuditBot.bot');
+  const botStub = parseBotFile(
+    makeBotIni({ name: 'AuditBot', color1: '$0000FF', color2: '$000000', headgear: 1, accuracy: 50, favWeapon: 'AK-74' }),
+    'AuditBot.bot'
+  );
   setLoadedBotsForTest([botStub, { ...botStub, name: 'AuditBot2' }]);
   const infEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'opensoldat_audit_fixes', mode: 'inf', playerTeam: 1, botCount: 2, survival: true }, () => {});
   infEng.startMatch({ ...DEFAULT_CONFIG, mapId: 'opensoldat_audit_fixes', mode: 'inf', playerTeam: 1, botCount: 2, survival: true });
@@ -3137,7 +3173,10 @@ test('OpenSoldat parity: INF survival uneven penalty, dropped weapon CHANGE guar
 test('OpenSoldat re-scan parity: FlagThrow Up+Down, teammate pushback with FF off, direct M79 hitPartId, chainsaw hit shake', () => {
   clearCustomMaps();
   setLoadedBotsForTest([
-    parseBotFile('[BOT]\nName=Mate\nFavWeapon=AK-74\nSecWeapon=USSOCOM\nAccuracy=10\n', 'Mate.bot'),
+    parseBotFile(
+      makeBotIni({ name: 'Mate', favWeapon: 'AK-74', secWeapon: '1', accuracy: 10 }),
+      'Mate.bot'
+    ),
   ]);
   registerCustomMap({
     id: 'rescan_round2',
@@ -3339,8 +3378,8 @@ test('OpenSoldat deep re-scan parity: PMS box counts, spawn filters, BigMessage 
   };
   registerCustomMap(pmsMap);
 
-  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', bonusesEnabled: true, bonusCluster: true, bonusBerserker: true }, () => {});
-  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusesEnabled: true, bonusCluster: true, bonusBerserker: true });
+  const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', bonusFrequency: 3, bonusCluster: true, bonusBerserker: true }, () => {});
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusFrequency: 3, bonusCluster: true, bonusBerserker: true });
   assert.equal(eng.pickups.filter((p) => p.kind === 'medkit').length, 1, 'Should spawn exact medikits count');
   assert.equal(eng.pickups.filter((p) => p.kind === 'grenades').length, 2, 'Should spawn exact grenadePacks count');
   assert.equal(eng.pickups.filter((p) => p.kind === 'vest' || p.kind === 'berserker').length, 0, 'Should not pre-spawn bonus kits at start');
@@ -3355,7 +3394,7 @@ test('OpenSoldat deep re-scan parity: PMS box counts, spawn filters, BigMessage 
   me.vest = 0;
   me.hasClusters = false;
   me.grenades = 0;
-  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusesEnabled: true, bonusCluster: true, bonusBerserker: true });
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'rescan_pms_counts', mode: 'ctf', playerTeam: 1, botCount: 0, bonusFrequency: 3, bonusCluster: true, bonusBerserker: true });
   const me2 = eng.getMyPlayer()!;
   me2.invulnTimer = 0;
   me2.vest = 0;
@@ -3437,27 +3476,39 @@ test('OpenSoldat GitHub sync: WeatherEffects velocities, ServerLoop bonus cadenc
   registerCustomMap(sandMap);
 
   const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'weather_rain', botCount: 0 }, () => {});
+  const empty = makeEmptyInput();
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', botCount: 0 });
-  assert.equal(eng.weatherDrops[0]?.drift, 0, 'Rain horizontal velocity = 0 (WeatherEffects.pas:44)');
-  assert.equal(eng.weatherDrops[0]?.speed, 12, 'Rain vertical velocity = 12 (WeatherEffects.pas:45)');
+  eng.ticks = 17 - 1;
+  eng.step(empty);
+  const rainSparks = eng.particles.filter((p) => p.sparkStyle === 38);
+  assert.equal(rainSparks.length, 8, 'WeatherEffects.pas MakeRain emits 8 style-38 sparks every 17 ticks');
+  assert.equal(rainSparks[0]?.vx, 0, 'Rain horizontal velocity = 0 (WeatherEffects.pas:44)');
+  assert.ok(Math.abs((rainSparks[0]?.vy ?? 0) - (12 + GRAVITY * 2.25)) < 0.05, 'Rain vertical velocity starts at 12 (WeatherEffects.pas:45)');
 
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_snow', botCount: 0 });
-  assert.equal(eng.weatherDrops[0]?.drift, 1, 'Snow horizontal velocity = 1 (WeatherEffects.pas:94)');
-  assert.equal(eng.weatherDrops[0]?.speed, 2, 'Snow vertical velocity = 2 (WeatherEffects.pas:95)');
+  eng.ticks = 17 - 1;
+  eng.step(empty);
+  const snowSparks = eng.particles.filter((p) => p.sparkStyle === 53);
+  assert.equal(snowSparks.length, 8, 'WeatherEffects.pas MakeSnow emits 8 style-53 sparks every 17 ticks');
+  assert.equal(snowSparks[0]?.vx, 1, 'Snow horizontal velocity = 1 (WeatherEffects.pas:94)');
+  assert.ok(Math.abs((snowSparks[0]?.vy ?? 0) - (2 + GRAVITY * 2.25)) < 0.05, 'Snow vertical velocity starts at 2 (WeatherEffects.pas:95)');
 
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_sand', botCount: 0 });
-  assert.equal(eng.weatherDrops[0]?.drift, 10, 'Sandstorm horizontal velocity = 10 (WeatherEffects.pas:129)');
-  assert.equal(eng.weatherDrops[0]?.speed, 7, 'Sandstorm vertical velocity = 7 (WeatherEffects.pas:130)');
+  eng.ticks = 17 - 1;
+  eng.step(empty);
+  const sandSparks = eng.particles.filter((p) => p.sparkStyle === 39);
+  assert.equal(sandSparks.length, 8, 'WeatherEffects.pas MakeSandStorm emits 8 style-39 sparks every 17 ticks');
+  assert.equal(sandSparks[0]?.vx, 10, 'Sandstorm horizontal velocity = 10 (WeatherEffects.pas:129)');
+  assert.ok(Math.abs((sandSparks[0]?.vy ?? 0) - (7 + GRAVITY * 2.25)) < 0.05, 'Sandstorm vertical velocity starts at 7 (WeatherEffects.pas:130)');
 
   // ServerLoop.pas:379-425 periodic bonus spawning disabled in survival & realistic
-  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', bonusesEnabled: true, realistic: true, botCount: 0 });
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', bonusFrequency: 3, realistic: true, botCount: 0 });
   eng.pickups = [];
   eng.ticks = 799;
-  const empty = makeEmptyInput();
   eng.step(empty);
   assert.equal(eng.pickups.length, 0, 'Realistic mode must never spawn periodic bonuses');
 
-  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', bonusesEnabled: true, survival: true, botCount: 0 });
+  eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'weather_rain', bonusFrequency: 3, survival: true, botCount: 0 });
   eng.pickups = [];
   eng.ticks = 799;
   eng.step(empty);
@@ -3465,7 +3516,7 @@ test('OpenSoldat GitHub sync: WeatherEffects velocities, ServerLoop bonus cadenc
 
   // Bullets.pas:1560 + AI.pas fragnade flee + ServerCommands.pas / Cvar.pas
   const botProfile = parseBotFile(
-    `[BOT]\nName=Dante\nColor1=$001020FF\nColor2=$00304050\nFavourite_Weapon=Ak-74\nAccuracy=15\n`,
+    makeBotIni({ name: 'Dante', color1: '$001020FF', color2: '$00304050', favWeapon: 'AK-74', accuracy: 15 }),
     'Dante.bot'
   );
   setLoadedBotsForTest([botProfile]);
@@ -3540,7 +3591,7 @@ test('OpenSoldat GitHub sync: WeatherEffects velocities, ServerLoop bonus cadenc
   eng.sendChatOrCommand('/sv_friendlyfire 1');
   assert.equal(eng.config.friendlyFire, true, '/sv_friendlyfire 1 updates friendlyFire');
   eng.sendChatOrCommand('/sv_bonus_frequency 0');
-  assert.equal(eng.config.bonusesEnabled, false, '/sv_bonus_frequency 0 disables bonusesEnabled');
+  assert.equal(eng.config.bonusFrequency, 0, '/sv_bonus_frequency 0 sets bonusFrequency to 0');
   eng.sendChatOrCommand('/sv_gamemode 0');
   assert.equal(eng.config.mode, 'dm', '/sv_gamemode 0 switches to Deathmatch');
 
@@ -3801,23 +3852,22 @@ test('OpenSoldat GitHub sync: extended .bot keys, Dummy bots, Berserker self-dmg
 
   // 1. Extended SharedConfig.pas .bot keys
   const parsed = parseBotFile(
-    [
-      '[BOT]',
-      'Name=Dummy',
-      'Color1=$000000ff',
-      'Color2=$00ff0000',
-      'Hair=3',
-      'Chain=1',
-      'Friend=Terminator',
-      'OnStartUse=2',
-      'Dummy=1',
-      'Chat_Frequency=2',
-      'Chat_Kill=Gotcha!',
-      'Chat_Dead=Ugh!',
-      'Chat_LowHealth=Medic!',
-      'Chat_SeeEnemy=Found you!',
-      'Chat_Winning=Winning!',
-    ].join('\n'),
+    makeBotIni({
+      name: 'Dummy',
+      color1: '$000000ff',
+      color2: '$00ff0000',
+      hair: 3,
+      chain: 1,
+      friend: 'Terminator',
+      onStartUse: 2,
+      dummy: 1,
+      chatFreq: 2,
+      chatKill: 'Gotcha!',
+      chatDead: 'Ugh!',
+      chatLowHealth: 'Medic!',
+      chatSeeEnemy: 'Found you!',
+      chatWinning: 'Winning!',
+    }),
     'Dummy.bot'
   );
   assert.equal(parsed.hairStyle, 3);
@@ -4237,7 +4287,10 @@ test('OpenSoldat parity: SpawnBoxes non-repeat + box skeleton, SPAS-12 frame-24 
 
 test('OpenSoldat parity: bot fires mounted M2, ragdoll onFire emits flames, snow breath vapor, and AI friend/interest/goToThing', () => {
   clearCustomMaps();
-  const friendProfile = parseBotFile(`[BOT]\nName=Buddy\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nFriend=Player\nAccuracy=40\n`, 'Buddy.bot');
+  const friendProfile = parseBotFile(
+    makeBotIni({ name: 'Buddy', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', friend: 'Player', accuracy: 40 }),
+    'Buddy.bot'
+  );
   setLoadedBotsForTest([friendProfile]);
 
   const arena: MapDef = {
@@ -4772,8 +4825,8 @@ test('GOSTEK_SPRITES 131-entry parity, feet-to-kit pickup collision, bot teammat
   const arena = makeFlatTestMap('gostek_pickup_ai_test');
   registerCustomMap(arena);
   setLoadedBotsForTest([
-    parseBotFile('[BOT]\nName=MateBot\nColor1=$00FF0000\nColor2=$0000FF00\nAccuracy=10\n', 'MateBot.bot'),
-    parseBotFile('[BOT]\nName=EnemyBot\nColor1=$000000FF\nColor2=$0000FF00\nAccuracy=10\n', 'EnemyBot.bot'),
+    parseBotFile(makeBotIni({ name: 'MateBot', color1: '$00FF0000', color2: '$0000FF00', accuracy: 10 }), 'MateBot.bot'),
+    parseBotFile(makeBotIni({ name: 'EnemyBot', color1: '$000000FF', color2: '$0000FF00', accuracy: 10 }), 'EnemyBot.bot'),
   ]);
 
   const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'gostek_pickup_ai_test', mode: 'tm', playerTeam: 1, botCount: 2 }, () => {});
@@ -4813,8 +4866,7 @@ test('GOSTEK_SPRITES 131-entry parity, feet-to-kit pickup collision, bot teammat
   assert.equal(me.health, me.maxHealth, 'Floor medkit within KIT_RADIUS of player feet must be picked up');
 
   // Closest eligible player wins, skipping invulnerable player for bonus kits (Things.pas:1716-1719)
-  eng.config.bonusesEnabled = true;
-  eng.config.bonusBerserker = true;
+  eng.setConfig({ bonusFrequency: 3, bonusBerserker: true });
   me.bonus = 'none';
   me.invulnTimer = 30;
   botA.x = 405;
@@ -4911,7 +4963,7 @@ test('getImageScale handles extensions, trailing slashes, parent dir inheritance
   const arena = makeFlatTestMap('nade_kit_cluster_skip');
   registerCustomMap(arena);
   setLoadedBotsForTest([
-    parseBotFile('[BOT]\nName=MateBot\nColor1=$00FF0000\nColor2=$0000FF00\nAccuracy=10\n', 'MateBot.bot'),
+    parseBotFile(makeBotIni({ name: 'MateBot', color1: '$00FF0000', color2: '$0000FF00', accuracy: 10 }), 'MateBot.bot'),
   ]);
   const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'nade_kit_cluster_skip', mode: 'tm', playerTeam: 1, botCount: 1 }, () => {});
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'nade_kit_cluster_skip', mode: 'tm', playerTeam: 1, botCount: 1 });
@@ -5054,7 +5106,7 @@ test('OpenSoldat full audit parity: custom-interfaces, shell/clip stems, M2 bree
   registerCustomMap(arena);
 
   const sniperBot = parseBotFile(
-    `[BOT]\nName=DeadKiller\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nShoot_Dead=1\nAccuracy=10\n`,
+    makeBotIni({ name: 'DeadKiller', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', shootDead: 1, accuracy: 10 }),
     'DeadKiller.bot'
   );
   setLoadedBotsForTest([sniperBot]);
@@ -5064,7 +5116,7 @@ test('OpenSoldat full audit parity: custom-interfaces, shell/clip stems, M2 bree
       ...DEFAULT_CONFIG,
       mapId: 'audit_parity_final',
       mode: 'dm',
-      bonusesEnabled: true,
+      bonusFrequency: 3,
       stationaryGunsEnabled: true,
       botCount: 1,
     },
@@ -5110,8 +5162,8 @@ test('OpenSoldat full audit parity: custom-interfaces, shell/clip stems, M2 bree
   eng.step({ ...makeEmptyInput(), twinAimActive: true, twinAimX: 1, twinAimY: 0, fire: true, fireJustPressed: true });
   const m2Bul = eng.bullets.find((b) => b.style === 'm2');
   assert.ok(m2Bul, 'Mounted M2 must fire bullet');
-  assert.equal(m2Bul!.startX, gun.x + 4, 'M2 bullet startX must be gun.x + 4 when aiming right');
-  assert.equal(m2Bul!.startY, gun.y - 24, 'M2 bullet startY must anchor at turret pivot');
+  assert.equal(m2Bul!.startX, gun.skeleton!.pos[4].x + 4, 'M2 bullet startX must be StatSkeleton Pos[4].x + 4 per Things.pas:2265');
+  assert.equal(m2Bul!.startY, gun.skeleton!.pos[4].y - 10, 'M2 bullet startY must be StatSkeleton Pos[4].y - 10 per Things.pas:2266');
   assert.ok(
     eng.particles.some((pt) => pt.kind === 'smoke' && pt.sparkKind === 'lilsmoke'),
     'M2 shot must emit lilsmoke muzzle spark'
@@ -5310,7 +5362,7 @@ test('OpenSoldat parity: fireWeapon muzzle formula, wall collision shift, and M2
     );
   }
 
-  // 3. Exact Things.pas:2265-2274: M2 bullet spawns at (gun.x + 4, gun.y - 24) and smoke at (Pos + Norm) with vel Norm * 0.1
+  // 3. Exact Things.pas:2265-2274: M2 bullet spawns at (StatSkeleton.Pos[4].x + 4, StatSkeleton.Pos[4].y - 10) and smoke at (Pos + Norm) with vel Norm * 0.1
   const gun = eng.stationaryGuns[0];
   gun.operatorId = me.id;
   gun.fireTimer = 0;
@@ -5326,8 +5378,8 @@ test('OpenSoldat parity: fireWeapon muzzle formula, wall collision shift, and M2
   eng.step({ ...makeEmptyInput(), twinAimActive: true, twinAimX: -1, twinAimY: 0, fire: true, fireJustPressed: true });
   const m2Left = eng.bullets.find((b) => b.style === 'm2');
   assert.ok(m2Left, 'Mounted M2 aiming left must fire bullet');
-  assert.equal(m2Left!.startX, gun.x + 4, 'M2 bullet startX must be gun.x + 4 per Things.pas:2265');
-  assert.equal(m2Left!.startY, gun.y - 24, 'M2 bullet startY must be gun.y - 24 per Things.pas:2266');
+  assert.equal(m2Left!.startX, gun.skeleton!.pos[4].x + 4, 'M2 bullet startX must be StatSkeleton Pos[4].x + 4 per Things.pas:2265');
+  assert.equal(m2Left!.startY, gun.skeleton!.pos[4].y - 10, 'M2 bullet startY must be StatSkeleton Pos[4].y - 10 per Things.pas:2266');
   const smoke = eng.particles.find((pt) => pt.kind === 'smoke' && pt.sparkKind === 'lilsmoke');
   assert.ok(smoke, 'M2 shot must emit lilsmoke spark');
   const bvx0 = m2Left!.vx / 0.99;
@@ -5619,7 +5671,7 @@ test('OpenSoldat parity: close-cursor aim inside shoulder-hand segment does not 
   const map = makeFlatTestMap('close_cursor_aim_test');
   registerCustomMap(map);
   const eng = new SoldatEngine(
-    { ...DEFAULT_CONFIG, mapId: map.id, botCount: 0, soundEnabled: false },
+    { ...DEFAULT_CONFIG, mapId: map.id, botCount: 0, soundVolume: 0 },
     () => {}
   );
   eng.touchMode = false;
@@ -5682,6 +5734,7 @@ test('soldatt.7z data formats: .po objects, .poa scientific notation, .bot & wea
     assert.equal(sk.constraints.length, 4, 'createBoxSkeleton should use loaded kit.po constraints');
   } finally {
     clearPoObjectsForTest();
+    registerTestGostekFixtures();
   }
 
   // .poa with UTF-8 BOM, scientific notation, and comma decimal
@@ -5700,9 +5753,9 @@ test('soldatt.7z data formats: .po objects, .poa scientific notation, .bot & wea
   assert.equal(w2.barrett?.hitMultiply, 6.0);
   assert.equal(w2.barrett?.ammo, 10);
 
-  // .bot accepts soldatt.7z keys and both Barret/Barrett + M72 LAW aliases
-  const bot1 = parseBotFile('[BOT]\nName=Sniper\nFavourite_Weapon=Barrett M82A1\nSecondary_Weapon=0\n', 'Sniper.bot');
-  const bot2 = parseBotFile('[BOT]\nName=Test\nFavourite_Weapon=M72 LAW\nChat_Seeenemy=Hey\n', 'Test.bot');
+  // .bot accepts SharedConfig.pas keys + Barrett/M72 LAW aliases
+  const bot1 = parseBotFile(makeBotIni({ name: 'Sniper', favWeapon: 'Barrett M82A1', secWeapon: '0' }), 'Sniper.bot');
+  const bot2 = parseBotFile(makeBotIni({ name: 'Test', favWeapon: 'M72 LAW', chatSeeEnemy: 'Hey' }), 'Test.bot');
   assert.equal(bot1.favPrimary, 'barrett');
   assert.equal(bot2.favPrimary, 'law');
   assert.equal(bot2.chatSeeEnemy, 'Hey');
@@ -5825,7 +5878,7 @@ test('end-to-end .smod ZIP import: path boundaries, custom-interfaces, mod.ini U
       name: 'broken.smod',
       arrayBuffer: async () => new TextEncoder().encode('not-a-zip-archive').buffer,
     } as unknown as File;
-    await assert.rejects(() => importGameFiles([badFile]), /okunamadı/);
+    await assert.rejects(() => importGameFiles([badFile]), /could not be read/);
 
     // 4. 7-Zip disguised as .smod must throw the 7-Zip Turkish error
     const sevenZFile = {
@@ -5853,7 +5906,9 @@ test('end-to-end .smod ZIP import: path boundaries, custom-interfaces, mod.ini U
     zip.file('configs/bots/Jorg.bot', new Uint8Array([
       ...new TextEncoder().encode('[BOT]\nName='),
       0x4a, 0xf6, 0x72, 0x67,
-      ...new TextEncoder().encode('\nFavourite_Weapon=M72 LAW\n'),
+      ...new TextEncoder().encode(
+        '\nColor1=$001020FF\nColor2=$00304050\nSkin_Color=$00E6B478\nHair_Color=$00112233\nHair=0\nHeadgear=1\nChain=0\nFavourite_Weapon=M72 LAW\nSecondary_Weapon=0\nAccuracy=20\nShoot_Dead=0\nGrenade_Frequency=20\nOnStartUse=0\nChat_Frequency=0\nCamping=0\n'
+      ),
     ]));
     zip.file('anims/stand.poa', '1\n1.0\n2.0\n3.0\nENDFILE\n');
     zip.file('objects/gostek.po', 'P1\n0\n0\n0\nP2\n1\n0\n0\nENDFILE\n');
@@ -5951,6 +6006,7 @@ test('end-to-end .smod ZIP import: path boundaries, custom-interfaces, mod.ini U
     assert.equal(getAssetSummary().totalBytes, firstBytes, 'Re-importing identical .smod must not double-count bytes');
   } finally {
     await clearAssetPack();
+    registerTestGostekFixtures();
     (globalThis as { document?: unknown }).document = prevDoc;
     (globalThis as { ImageData?: unknown }).ImageData = prevImageData;
     (globalThis as { indexedDB?: unknown }).indexedDB = prevIdb;
@@ -6204,7 +6260,6 @@ test('OpenSoldat offline menu settings wire bonusFrequency, healthCooldownSec, i
       mode: 'inf',
       botCount: 0,
       bonusFrequency: 5,
-      bonusesEnabled: true,
       healthCooldownSec: 5,
       infRedAward: 40,
       screenShake: false,
@@ -6214,7 +6269,7 @@ test('OpenSoldat offline menu settings wire bonusFrequency, healthCooldownSec, i
   eng.startMatch();
   const priv = eng as unknown as {
     svBonusFrequency: number;
-    config: { bonusFrequency?: number; bonusesEnabled: boolean; infRedAward?: number; screenShake?: boolean };
+    config: { bonusFrequency?: number; infRedAward?: number; screenShake?: boolean };
     healthCooldowns: Map<number, number>;
     pickups: Array<{ id: number; kind: string; x: number; y: number; spawnX: number; spawnY: number; respawnTimer: number; active: boolean }>;
     updatePickups: () => void;
@@ -6226,7 +6281,6 @@ test('OpenSoldat offline menu settings wire bonusFrequency, healthCooldownSec, i
   eng.sendChatOrCommand('/sv_bonus_frequency 0');
   assert.equal(priv.svBonusFrequency, 0);
   assert.equal(priv.config.bonusFrequency, 0);
-  assert.equal(priv.config.bonusesEnabled, false);
 
   // healthCooldownSec applies custom ticks (5s = 300 ticks) on medkit pickup
   const me = eng.getMyPlayer()!;
@@ -6270,7 +6324,7 @@ test('OpenSoldat offline menu settings wire bonusFrequency, healthCooldownSec, i
   clearCustomMaps();
 });
 
-test('OpenSoldat offline menu parity: mapRotation, selectedBots, disabledWeapons, bonus pickup gates, and survival INF infRedAward', () => {
+test('OpenSoldat offline menu parity: mapRotation, disabledWeapons, bonus pickup gates, and survival INF infRedAward', () => {
   clearCustomMaps();
   const mapA = makeFlatTestMap('rot_map_a');
   const mapB = makeFlatTestMap('rot_map_b');
@@ -6279,9 +6333,9 @@ test('OpenSoldat offline menu parity: mapRotation, selectedBots, disabledWeapons
   registerCustomMap(mapB);
   registerCustomMap(mapC);
 
-  const bot1 = parseBotFile(`[BOT]\nName=AlphaBot\nColor1=$00112233\nColor2=$00445566\nAccuracy=20\n`, 'AlphaBot.bot');
-  const bot2 = parseBotFile(`[BOT]\nName=BravoBot\nColor1=$00332211\nColor2=$00665544\nAccuracy=20\n`, 'BravoBot.bot');
-  const bot3 = parseBotFile(`[BOT]\nName=CharlieBot\nColor1=$00223311\nColor2=$00556644\nAccuracy=20\n`, 'CharlieBot.bot');
+  const bot1 = parseBotFile(makeBotIni({ name: 'AlphaBot', color1: '$00112233', color2: '$00445566', accuracy: 20 }), 'AlphaBot.bot');
+  const bot2 = parseBotFile(makeBotIni({ name: 'BravoBot', color1: '$00332211', color2: '$00665544', accuracy: 20 }), 'BravoBot.bot');
+  const bot3 = parseBotFile(makeBotIni({ name: 'CharlieBot', color1: '$00223311', color2: '$00556644', accuracy: 20 }), 'CharlieBot.bot');
   setLoadedBotsForTest([bot1, bot2, bot3]);
 
   try {
@@ -6303,20 +6357,19 @@ test('OpenSoldat offline menu parity: mapRotation, selectedBots, disabledWeapons
     rotEng.nextMap();
     assert.equal(rotEng.map.id, 'rot_map_a', 'nextMap must wrap back to start of mapRotation');
 
-    // 2. selectedBots spawns exact matching profiles
+    // 2. botCount spawns loaded profiles in roster order
     const botEng = new SoldatEngine(
       {
         ...DEFAULT_CONFIG,
         mapId: 'rot_map_a',
         mode: 'dm',
-        botCount: 3,
-        selectedBots: ['AlphaBot', 'CharlieBot'],
+        botCount: 2,
       },
       () => {}
     );
     botEng.startMatch();
-    const spawnedBotNames = botEng.players.filter((p) => p.isBot).map((p) => p.name).sort();
-    assert.deepEqual(spawnedBotNames, ['AlphaBot', 'CharlieBot']);
+    const spawnedBotNames = botEng.players.filter((p) => p.isBot).map((p) => p.name);
+    assert.deepEqual(spawnedBotNames, ['AlphaBot', 'BravoBot']);
 
     // 3. disabledWeapons falls back in startMatch and selectLoadout
     const wepEng = new SoldatEngine(
@@ -6346,7 +6399,6 @@ test('OpenSoldat offline menu parity: mapRotation, selectedBots, disabledWeapons
         mapId: 'rot_map_a',
         mode: 'dm',
         botCount: 0,
-        bonusesEnabled: true,
         bonusFrequency: 3,
         bonusBerserker: false,
         bonusVest: true,
@@ -6411,19 +6463,17 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     theme: { skyTop: '#334455', skyBottom: '#112233', weather: 'rain' as const },
   };
   registerCustomMap(rainMap);
-  const bot = parseBotFile(`[BOT]\nName=TeamBot\nColor1=$00112233\nColor2=$00445566\nAccuracy=20\n`, 'TeamBot.bot');
+  const bot = parseBotFile(makeBotIni({ name: 'TeamBot', color1: '$00112233', color2: '$00445566', accuracy: 20 }), 'TeamBot.bot');
   setLoadedBotsForTest([bot]);
 
   try {
-    // 1. teamBotMode spawns exact counts per team in CTF (2 teams) and TM (4 teams)
+    // 1. botsAlpha..botsDelta spawn exact counts per team in CTF (2 teams) and TM (4 teams)
     const ctfEng = new SoldatEngine(
       {
         ...DEFAULT_CONFIG,
         mapId: 'extras_menu_map',
         mode: 'ctf',
         playerTeam: 1,
-        teamBotMode: true,
-        selectedBots: [],
         botsAlpha: 1,
         botsBravo: 3,
       },
@@ -6440,8 +6490,6 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
         mapId: 'extras_menu_map',
         mode: 'tm',
         playerTeam: 1,
-        teamBotMode: true,
-        selectedBots: [],
         botsAlpha: 1,
         botsBravo: 2,
         botsCharlie: 1,
@@ -6479,8 +6527,7 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     );
     pEng.startMatch();
     const priv = pEng as unknown as {
-      particles: Array<{ x: number; y: number; vx: number; vy: number; size: number; color: string; alpha: number; life: number; maxLife: number; gravity: number; drag: number; kind: 'smoke' }>;
-      weatherDrops: Array<{ x: number; y: number; speed: number; len: number; drift: number }>;
+      particles: Array<{ x: number; y: number; vx: number; vy: number; size: number; color: string; alpha: number; life: number; maxLife: number; gravity: number; drag: number; kind: 'smoke' | 'spark'; sparkStyle?: number }>;
       updateParticles: () => void;
       updateWeather: () => void;
     };
@@ -6501,9 +6548,10 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     priv.updateParticles();
     assert.equal(priv.particles.length, 557, 'Particles must use OpenSoldat default r_maxsparks = 557 cap');
 
-    const dropBeforeY = priv.weatherDrops[0]?.y;
+    priv.particles = [];
+    pEng.ticks = 17;
     priv.updateWeather();
-    assert.equal(priv.weatherDrops[0]?.y, dropBeforeY, 'weatherEffects=false must freeze weather updates');
+    assert.equal(priv.particles.length, 0, 'weatherEffects=false must emit no weather sparks');
 
     // 4. chatLength caps pushChat
     pEng.pushChat('A', 0, '1');
@@ -6520,7 +6568,6 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
         primaryWeapon: 'ak74',
         secondaryWeapon: 'colt',
         botCount: 1,
-        selectedBots: ['TeamBot'],
         advanceMode: true,
         advanceAmount: 2,
       },
@@ -6641,12 +6688,18 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     sound.setDistantBattle(true);
     sound.setGrenadeEffectTimer(0);
 
-    // 7. waveRespawnTimeSec in team modes + /waverespawntime + gunsCollide=false
-    ctfEng.setConfig({ waveRespawnTimeSec: 7 });
+    // 7. Upstream wave respawn counter (sv_respawntime_minwave / maxwave) in team modes + gunsCollide=false
+    ctfEng.sendChatOrCommand('/sv_respawntime_minwave 120');
+    ctfEng.sendChatOrCommand('/sv_respawntime_maxwave 420');
+    assert.equal(ctfEng.config.respawnMinWaveSec, 2);
+    assert.equal(ctfEng.config.respawnMaxWaveSec, 7);
     const ctfMe = ctfEng.getMyPlayer()!;
     ctfMe.alive = true;
     ctfMe.invulnTimer = 0;
     ctfMe.vest = 0;
+    const ctfWavePriv = ctfEng as unknown as { waveRespawnCounter: number; waveRespawnTime: number };
+    const expectedWaveRespawn = ctfWavePriv.waveRespawnCounter + 120;
+    assert.equal(ctfWavePriv.waveRespawnTime, 300, 'With 5 players (>minwave 120), WaveRespawnTime = maxwave - minwave');
     (ctfEng as unknown as {
       applyDamage: (
         v: typeof ctfMe,
@@ -6659,9 +6712,7 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
         br: boolean
       ) => void;
     }).applyDamage(ctfMe, 999, 0, 'colt', 'chest', ctfMe.x, ctfMe.y, false);
-    assert.equal(ctfMe.respawnTimer, 7 * 60, 'CTF must use waveRespawnTimeSec');
-    ctfEng.sendChatOrCommand('/waverespawntime 4');
-    assert.equal(ctfEng.config.waveRespawnTimeSec, 4);
+    assert.equal(ctfMe.respawnTimer, expectedWaveRespawn, 'CTF must use WaveRespawnCounter + sv_respawntime_minwave');
 
     pEng.setConfig({ gunsCollide: false });
     const dwSk = createRifleSkeleton(pMe.x, pMe.y - 16, 'ak74');
@@ -6721,9 +6772,10 @@ test('OpenSoldat Cvar.pas defaults, Bot AI parity, and indexed TGA + smod edge t
   assert.equal(DEFAULT_CONFIG.distantBattle, false);
   assert.equal(DEFAULT_CONFIG.minimapAlpha, 90);
   assert.equal(DEFAULT_CONFIG.statusAlpha, 78);
-  assert.equal(DEFAULT_CONFIG.forceBgColor1, '#0000ff');
-  assert.equal(DEFAULT_CONFIG.forceBgColor2, '#0000ff');
-  assert.equal(DEFAULT_CONFIG.waveRespawnTimeSec, 4);
+  assert.equal(DEFAULT_CONFIG.forceBgColor1, '#ff0000');
+  assert.equal(DEFAULT_CONFIG.forceBgColor2, '#ff0000');
+  assert.equal(DEFAULT_CONFIG.respawnMinWaveSec, 2);
+  assert.equal(DEFAULT_CONFIG.respawnMaxWaveSec, 4);
   assert.equal(DEFAULT_CONFIG.gunsCollide, false);
   assert.equal(DEFAULT_CONFIG.bonusBerserker, false);
   assert.equal(DEFAULT_CONFIG.bonusPredator, false);
@@ -6740,30 +6792,24 @@ test('OpenSoldat Cvar.pas defaults, Bot AI parity, and indexed TGA + smod edge t
   assert.equal(DEFAULT_CONFIG.smoothEdges, false);
 
   // 2. botParser WEAPON_NAME_MAP supports missing OpenSoldat bot weapon names
-  const botText = [
-    '[BOT]',
-    'Name=BowBot',
-    'Favourite_Weapon=Rambo Bow',
-    'Secondary_Weapon=0',
-    'Accuracy=40',
-    'OnStartUse=1',
-  ].join('\n');
-  const parsedBow = parseBotFile(botText, 'BowBot.bot');
+  const parsedBow = parseBotFile(
+    makeBotIni({ name: 'BowBot', favWeapon: 'Rambo Bow', secWeapon: '0', accuracy: 40, onStartUse: 1 }),
+    'BowBot.bot'
+  );
   assert.equal(parsedBow.favPrimary, 'bow');
   assert.equal(parsedBow.onStartUse, 1);
 
-  assert.equal(parseBotFile('[BOT]\nName=FlameBot\nFavourite_Weapon=Flamed Arrows\n', 'FlameBot.bot').favPrimary, 'bow2');
-  assert.equal(parseBotFile('[BOT]\nName=PyroBot\nFavourite_Weapon=Flamer\n', 'PyroBot.bot').favPrimary, 'flamer');
-  assert.equal(parseBotFile('[BOT]\nName=M2Bot\nFavourite_Weapon=Stationary Gun\n', 'M2Bot.bot').favPrimary, 'm2');
-  assert.equal(parseBotFile('[BOT]\nName=UnarmedBot\nFavourite_Weapon=Hands\n', 'UnarmedBot.bot').favPrimary, 'noweapon');
+  assert.equal(parseBotFile(makeBotIni({ name: 'FlameBot', favWeapon: 'Flamed Arrows' }), 'FlameBot.bot').favPrimary, 'bow2');
+  assert.equal(parseBotFile(makeBotIni({ name: 'PyroBot', favWeapon: 'Flamer' }), 'PyroBot.bot').favPrimary, 'flamer');
+  assert.equal(parseBotFile(makeBotIni({ name: 'M2Bot', favWeapon: 'Stationary Gun' }), 'M2Bot.bot').favPrimary, 'm2');
+  assert.equal(parseBotFile(makeBotIni({ name: 'UnarmedBot', favWeapon: 'Hands' }), 'UnarmedBot.bot').favPrimary, 'noweapon');
 
   clearCustomMaps();
   const arena = makeFlatTestMap('cvar_bot_smod_test');
   registerCustomMap(arena);
   setLoadedBotsForTest([
-    parsedBow,
-    parseBotFile('[BOT]\nName=ColtBot\nFavourite_Weapon=USSOCOM\nAccuracy=40\nOnStartUse=2\n', 'ColtBot.bot'),
-    parseBotFile('[BOT]\nName=HandsBot\nFavourite_Weapon=Hands\nAccuracy=50\nOnStartUse=0\n', 'HandsBot.bot'),
+    parseBotFile(makeBotIni({ name: 'ColtBot', favWeapon: 'USSOCOM', accuracy: 40, onStartUse: 2 }), 'ColtBot.bot'),
+    parseBotFile(makeBotIni({ name: 'HandsBot', favWeapon: 'Hands', accuracy: 50, onStartUse: 0 }), 'HandsBot.bot'),
   ]);
 
   try {
@@ -6774,7 +6820,6 @@ test('OpenSoldat Cvar.pas defaults, Bot AI parity, and indexed TGA + smod edge t
         mode: 'tm',
         playerTeam: 1,
         botCount: 2,
-        selectedBots: ['ColtBot', 'HandsBot'],
         botDifficulty: 100,
       },
       () => {}

@@ -137,7 +137,9 @@ let hasModIni = false;
 const ASSET_SIZES = new Map<string, number>();
 let totalBytes = 0;
 let listeners: Array<() => void> = [];
-let restoredOnce = false;
+let restorePromise: Promise<AssetPackSummary> | null = null;
+let lastRestoreProgress: ImportProgress | null = null;
+const restoreProgressListeners = new Set<(p: ImportProgress) => void>();
 
 function notify(): void {
   PATTERN_CACHE.clear();
@@ -896,12 +898,16 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
       return { applied: true };
     }
     case 'bot': {
-      const text = decodeIniText(rec.data);
-      const profile = parseBotFile(text, rec.name);
-      const idx = BOT_PROFILES.findIndex((b) => b.name.toLowerCase() === profile.name.toLowerCase());
-      if (idx >= 0) BOT_PROFILES[idx] = profile;
-      else BOT_PROFILES.push(profile);
-      return { applied: true };
+      try {
+        const text = decodeIniText(rec.data);
+        const profile = parseBotFile(text, rec.name);
+        const idx = BOT_PROFILES.findIndex((b) => b.name.toLowerCase() === profile.name.toLowerCase());
+        if (idx >= 0) BOT_PROFILES[idx] = profile;
+        else BOT_PROFILES.push(profile);
+        return { applied: true };
+      } catch {
+        return { applied: false };
+      }
     }
     case 'poa': {
       const text = decodeIniText(rec.data);
@@ -968,26 +974,66 @@ function syncImportedMapsOrder(): void {
   IMPORTED_MAPS.sort((a, b) => (rank.get(a.id) ?? 99999) - (rank.get(b.id) ?? 99999));
 }
 
-export async function restoreAssetPack(): Promise<AssetPackSummary> {
-  if (restoredOnce) return getAssetSummary();
-  restoredOnce = true;
-  const rows = await dbGetAll();
-  rows.sort((a, b) => getEntryPriority(a.path) - getEntryPriority(b.path));
-  ASSET_SIZES.clear();
-  totalBytes = 0;
-  for (const rec of rows) {
-    const res = await applyRecord(rec);
-    if (res.applied) {
-      const normPath = rec.path.replace(/\\/g, '/').toLowerCase();
-      recordAssetSize(normPath, rec.size);
+export function restoreAssetPack(
+  onProgress?: (p: ImportProgress) => void
+): Promise<AssetPackSummary> {
+  if (onProgress) {
+    restoreProgressListeners.add(onProgress);
+    if (lastRestoreProgress && restorePromise) {
+      onProgress(lastRestoreProgress);
     }
   }
-  if (mapsListOrder.length > 0) {
-    reorderMapsByList(mapsListOrder);
-    syncImportedMapsOrder();
+  if (restorePromise) {
+    return restorePromise.finally(() => {
+      if (onProgress) restoreProgressListeners.delete(onProgress);
+    });
   }
-  if (rows.length > 0) notify();
-  return getAssetSummary();
+
+  const emitProgress = (p: ImportProgress) => {
+    lastRestoreProgress = p;
+    for (const fn of restoreProgressListeners) {
+      fn(p);
+    }
+  };
+
+  restorePromise = (async () => {
+    const rows = await dbGetAll();
+    rows.sort((a, b) => getEntryPriority(a.path) - getEntryPriority(b.path));
+    ASSET_SIZES.clear();
+    totalBytes = 0;
+    const total = rows.length;
+    if (total > 0) {
+      emitProgress({ done: 0, total, current: '' });
+    }
+    const batchSize = 20;
+    for (let i = 0; i < total; i++) {
+      const rec = rows[i];
+      const res = await applyRecord(rec);
+      if (res.applied) {
+        const normPath = rec.path.replace(/\\/g, '/').toLowerCase();
+        recordAssetSize(normPath, rec.size);
+      }
+      if (i + 1 === total || (i + 1) % batchSize === 0) {
+        emitProgress({ done: i + 1, total, current: '' });
+        if (i + 1 < total) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+    }
+    if (mapsListOrder.length > 0) {
+      reorderMapsByList(mapsListOrder);
+      syncImportedMapsOrder();
+    }
+    if (rows.length > 0) notify();
+    return getAssetSummary();
+  })().finally(() => {
+    lastRestoreProgress = null;
+    restoreProgressListeners.clear();
+  });
+
+  return restorePromise.finally(() => {
+    if (onProgress) restoreProgressListeners.delete(onProgress);
+  });
 }
 
 export async function importGameFiles(
@@ -1006,7 +1052,7 @@ export async function importGameFiles(
     const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
     const lower = f.name.toLowerCase();
     if (lower.endsWith('.smod') || lower.endsWith('.zip')) {
-      onProgress?.({ done: 0, total: files.length, current: `${f.name} açılıyor...` });
+      onProgress?.({ done: 0, total: files.length, current: `Extracting ${f.name}...` });
       try {
         const buf = await f.arrayBuffer();
         const sig = new Uint8Array(buf, 0, Math.min(6, buf.byteLength));
@@ -1020,7 +1066,7 @@ export async function importGameFiles(
           sig[5] === 0x1c
         ) {
           throw new Error(
-            `${f.name} bir 7-Zip (.7z) arşivi. Lütfen içeriğini çıkarıp .smod/.zip (ZIP formatı) veya klasör olarak yükleyin.`
+            `${f.name} is a 7-Zip (.7z) archive. Please extract its contents and upload as a .smod / .zip (ZIP format) archive or folder.`
           );
         }
         const zip = await JSZip.loadAsync(buf);
@@ -1039,12 +1085,12 @@ export async function importGameFiles(
           throw err;
         }
         throw new Error(
-          `${f.name} okunamadı. Dosyanın geçerli bir .smod / .zip (ZIP formatı) arşivi olduğundan emin olun.`
+          `${f.name} could not be read. Make sure the file is a valid .smod / .zip (ZIP format) archive.`
         );
       }
     } else if (lower.endsWith('.7z')) {
       throw new Error(
-        `${f.name} bir 7-Zip (.7z) arşivi. Lütfen içeriğini çıkarıp .smod/.zip (ZIP formatı) veya klasör olarak yükleyin.`
+        `${f.name} is a 7-Zip (.7z) archive. Please extract its contents and upload as a .smod / .zip (ZIP format) archive or folder.`
       );
     } else {
       const cat = classifyPath(rel);
@@ -1224,6 +1270,14 @@ export function getPoaAnimation(names: string | string[]): PoaAnimation | null {
     if (hit) return hit;
   }
   return null;
+}
+
+export function setPoaAnimationForTest(anim: PoaAnimation): void {
+  POA_CACHE.set(anim.name.toLowerCase(), anim);
+}
+
+export function clearPoaAnimationsForTest(): void {
+  POA_CACHE.clear();
 }
 
 export function getPoObject(name: string): PoObject | null {

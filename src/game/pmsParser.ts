@@ -432,15 +432,11 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     throw new Error('No valid geometry found in .PMS file.');
   }
 
-  // Normalize map coordinates to positive canvas world space with comfortable margins
-  const pad = 120;
-  const shiftX = pad - minX;
-  const shiftY = pad - minY;
-  const width = Math.max(800, Math.ceil(maxX - minX + pad * 2));
-  const height = Math.max(600, Math.ceil(maxY - minY + pad * 2));
+  const width = Math.max(1, Math.ceil(maxX - minX));
+  const height = Math.max(1, Math.ceil(maxY - minY));
 
   const polys: MapPoly[] = rawPolys.map((rp) => ({
-    points: rp.pts.map((p) => ({ x: p.x + shiftX, y: p.y + shiftY })),
+    points: rp.pts,
     normals: rp.normals,
     type: rp.type,
     fill: rp.fill,
@@ -450,8 +446,8 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
   }));
 
   const colliders = rawColliders.map((col) => ({
-    x: col.x + shiftX,
-    y: col.y + shiftY,
+    x: col.x,
+    y: col.y,
     r: col.r,
   }));
 
@@ -465,8 +461,8 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
   let ramboBow: { x: number; y: number } | undefined;
 
   for (const s of rawSpawns) {
-    const x = s.x + shiftX;
-    const y = s.y + shiftY;
+    const x = s.x;
+    const y = s.y;
     switch (s.team) {
       case 0:
         spawns.push({ x, y, team: 0 });
@@ -547,7 +543,11 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     modes,
     width,
     height,
-    killY: height + 100,
+    minX,
+    minY,
+    maxX,
+    maxY,
+    killY: maxY + 100,
     theme: {
       skyTop,
       skyBottom,
@@ -567,13 +567,16 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
     jetAmount: mapJetAmount,
     steps: stepsCode,
     ...(numSectors > 0 && sectorDivision > 0
-      ? { sectorBound: numSectors * sectorDivision - 50, offsetX: shiftX, offsetY: shiftY }
+      ? {
+          sectorBound: numSectors * sectorDivision - 50,
+          bulletBound: numSectors * sectorDivision - 10,
+        }
       : {}),
     grenadePacks: grenades,
     medikits,
     textureName,
-    scenery: rawScenery.length > 0 ? rawScenery.map((s) => ({ ...s, x: s.x + shiftX, y: s.y + shiftY })) : undefined,
-    waypoints: rawWaypoints.length > 0 ? rawWaypoints.map((w) => ({ ...w, x: w.x + shiftX, y: w.y + shiftY })) : undefined,
+    scenery: rawScenery.length > 0 ? rawScenery : undefined,
+    waypoints: rawWaypoints.length > 0 ? rawWaypoints : undefined,
     isCustom: true,
   };
 

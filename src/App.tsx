@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { GameFilesModal } from './components/GameFilesModal';
 import { HudOverlay } from './components/HudOverlay';
 import { MainMenu } from './components/MainMenu';
+import { StartupGate } from './components/StartupGate';
 import { TouchControls } from './components/TouchControls';
 import { WeaponMenu } from './components/WeaponMenu';
-import { getAssetSummary, onAssetPackChange, restoreAssetPack } from './game/assetPack';
+import {
+  getAssetSummary,
+  onAssetPackChange,
+  restoreAssetPack,
+  type ImportProgress,
+} from './game/assetPack';
 import { DEFAULT_CONFIG, TICK_DT } from './game/constants';
 import { InputState, SoldatEngine } from './game/engine';
 import { MAPS, pickPreferredMapForMode } from './game/maps';
@@ -35,8 +40,11 @@ export const App: React.FC = () => {
   const [config, setConfig] = useState<GameConfig>(() => loadConfig());
   const configRef = useRef<GameConfig>(config);
   configRef.current = config;
+  const prevSoundVolRef = useRef<number>((config.soundVolume ?? 50) > 0 ? (config.soundVolume ?? 50) : 50);
+  const prevMinimapAlphaRef = useRef<number>((config.minimapAlpha ?? 90) > 0 ? (config.minimapAlpha ?? 90) : 90);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [assetReady, setAssetReady] = useState(false);
+  const [restoreProgress, setRestoreProgress] = useState<ImportProgress | null>(null);
   const [hasLoadedMaps, setHasLoadedMaps] = useState(() => MAPS.length > 0);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInitial, setChatInitial] = useState('');
@@ -111,7 +119,11 @@ export const App: React.FC = () => {
       }
     });
 
-    void restoreAssetPack().then((sum) => {
+    let cancelled = false;
+    void restoreAssetPack((p) => {
+      if (!cancelled) setRestoreProgress(p);
+    }).then((sum) => {
+      if (cancelled) return;
       setHasLoadedMaps(sum.maps.length > 0);
       if (sum.maps.length === 0) {
         engine.setConfig({ mapId: '' });
@@ -122,6 +134,7 @@ export const App: React.FC = () => {
         setConfig((prev) => ({ ...prev, mapId: firstId }));
         engine.setConfig({ mapId: firstId });
       }
+      setRestoreProgress(null);
       setAssetReady(true);
     });
 
@@ -186,7 +199,13 @@ export const App: React.FC = () => {
       }
 
       if (code === 'KeyM' && eng.phase === 'playing') {
-        eng.setConfig({ showMinimap: !eng.config.showMinimap });
+        const cur = eng.config.minimapAlpha ?? 90;
+        if (cur > 0) {
+          prevMinimapAlphaRef.current = cur;
+          eng.setConfig({ minimapAlpha: 0 });
+        } else {
+          eng.setConfig({ minimapAlpha: prevMinimapAlphaRef.current });
+        }
         return;
       }
 
@@ -324,6 +343,15 @@ export const App: React.FC = () => {
     const frame = (now: number) => {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
+
+      if (engine.phase === 'menu') {
+        acc = 0;
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, engine.viewport.width, engine.viewport.height);
+        rafId = requestAnimationFrame(frame);
+        return;
+      }
+
       acc += dt;
 
       while (acc >= TICK_DT) {
@@ -360,6 +388,7 @@ export const App: React.FC = () => {
     rafId = requestAnimationFrame(frame);
 
     return () => {
+      cancelled = true;
       unsubAssets();
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
@@ -408,15 +437,16 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`fixed inset-0 w-full h-full overflow-hidden bg-[#0e1114] ${
+      className={`fixed inset-0 w-full h-full overflow-hidden bg-black ${
         isAimingCanvas ? 'cursor-none' : 'cursor-default'
       }`}
     >
       <canvas ref={canvasRef} className="block w-full h-full touch-none" />
 
-      {assetReady && !hasLoadedMaps && (
-        <GameFilesModal
-          mandatory
+      {(!assetReady || !hasLoadedMaps) && (
+        <StartupGate
+          phase={!assetReady ? 'loading' : 'upload'}
+          restoreProgress={restoreProgress}
           mode={config.mode}
           selectedMapId={config.mapId}
           onSelectMap={(mapId) => updateConfig({ mapId })}
@@ -435,7 +465,7 @@ export const App: React.FC = () => {
       {hud && hud.phase !== 'menu' && (
         <HudOverlay
           hud={hud}
-          soundEnabled={config.soundEnabled}
+          soundEnabled={(config.soundVolume ?? 50) > 0}
           showKillFeed={config.showKillFeed !== false}
           killFeedLength={config.killFeedLength ?? 15}
           showChat={config.showChat !== false}
@@ -450,7 +480,15 @@ export const App: React.FC = () => {
             setChatOpen(false);
           }}
           onToggleTouch={() => setTouchEnabled((prev) => !prev)}
-          onToggleSound={() => updateConfig({ soundEnabled: !config.soundEnabled })}
+          onToggleSound={() => {
+            const cur = configRef.current.soundVolume ?? 50;
+            if (cur > 0) {
+              prevSoundVolRef.current = cur;
+              updateConfig({ soundVolume: 0 });
+            } else {
+              updateConfig({ soundVolume: prevSoundVolRef.current });
+            }
+          }}
           onPause={() => engineRef.current?.setPaused(true)}
           onResume={() => engineRef.current?.setPaused(false)}
           onRestart={() => engineRef.current?.startMatch(configRef.current)}

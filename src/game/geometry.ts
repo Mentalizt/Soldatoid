@@ -373,6 +373,358 @@ export function closestPerpendicular(
   };
 }
 
+// =============================================================================
+// Spatial Sector Grid Index (mirrors OpenSoldat PolyMap.pas Sectors grid)
+// =============================================================================
+
+const GRID_CELL_SIZE = 128;
+const GRID_MAX_POLY_SPAN = 12; // Polys spanning >12 cells in X or Y go to `oversized`
+
+export interface PolyBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface PolySpatialIndex {
+  length: number;
+  cellSize: number;
+  minCx: number;
+  minCy: number;
+  cols: number;
+  rows: number;
+  cells: (number[] | null)[];
+  oversized: number[];
+  bounds: PolyBounds[];
+  stamps: Uint32Array;
+  stamp: number;
+}
+
+const POLY_INDEX_CACHE = new WeakMap<MapPoly[], PolySpatialIndex>();
+
+function computePolyBounds(poly: MapPoly): PolyBounds {
+  const pts = poly.points;
+  if (pts.length === 0) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  let minX = pts[0].x;
+  let maxX = pts[0].x;
+  let minY = pts[0].y;
+  let maxY = pts[0].y;
+  for (let i = 1; i < pts.length; i++) {
+    const px = pts[i].x;
+    const py = pts[i].y;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function buildPolySpatialIndex(polys: MapPoly[]): PolySpatialIndex {
+  const n = polys.length;
+  const bounds: PolyBounds[] = new Array(n);
+  let worldMinX = Infinity;
+  let worldMinY = Infinity;
+  let worldMaxX = -Infinity;
+  let worldMaxY = -Infinity;
+
+  for (let i = 0; i < n; i++) {
+    const b = computePolyBounds(polys[i]);
+    bounds[i] = b;
+    if (b.minX < worldMinX) worldMinX = b.minX;
+    if (b.minY < worldMinY) worldMinY = b.minY;
+    if (b.maxX > worldMaxX) worldMaxX = b.maxX;
+    if (b.maxY > worldMaxY) worldMaxY = b.maxY;
+  }
+
+  if (!Number.isFinite(worldMinX)) {
+    return {
+      length: n,
+      cellSize: GRID_CELL_SIZE,
+      minCx: 0,
+      minCy: 0,
+      cols: 0,
+      rows: 0,
+      cells: [],
+      oversized: [],
+      bounds,
+      stamps: new Uint32Array(n),
+      stamp: 1,
+    };
+  }
+
+  const invCell = 1 / GRID_CELL_SIZE;
+  const minCx = Math.floor(worldMinX * invCell);
+  const minCy = Math.floor(worldMinY * invCell);
+  const maxCx = Math.floor(worldMaxX * invCell);
+  const maxCy = Math.floor(worldMaxY * invCell);
+  let cols = maxCx - minCx + 1;
+  let rows = maxCy - minCy + 1;
+
+  // Safety cap for degenerate maps spanning huge coordinate ranges
+  let cellSize = GRID_CELL_SIZE;
+  if (cols * rows > 16384) {
+    const maxSpan = Math.max(worldMaxX - worldMinX, worldMaxY - worldMinY, 1);
+    cellSize = Math.ceil(maxSpan / 64);
+    const inv = 1 / cellSize;
+    const adjMinCx = Math.floor(worldMinX * inv);
+    const adjMinCy = Math.floor(worldMinY * inv);
+    cols = Math.floor(worldMaxX * inv) - adjMinCx + 1;
+    rows = Math.floor(worldMaxY * inv) - adjMinCy + 1;
+    const cells: (number[] | null)[] = new Array(cols * rows).fill(null);
+    const oversized: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const b = bounds[i];
+      if (polys[i].points.length < 3) continue;
+      const x0 = Math.floor(b.minX * inv) - adjMinCx;
+      const x1 = Math.floor(b.maxX * inv) - adjMinCx;
+      const y0 = Math.floor(b.minY * inv) - adjMinCy;
+      const y1 = Math.floor(b.maxY * inv) - adjMinCy;
+      if (x1 - x0 > GRID_MAX_POLY_SPAN || y1 - y0 > GRID_MAX_POLY_SPAN) {
+        oversized.push(i);
+        continue;
+      }
+      for (let cy = y0; cy <= y1; cy++) {
+        const rowOff = cy * cols;
+        for (let cx = x0; cx <= x1; cx++) {
+          const ci = rowOff + cx;
+          let bucket = cells[ci];
+          if (!bucket) {
+            bucket = [];
+            cells[ci] = bucket;
+          }
+          bucket.push(i);
+        }
+      }
+    }
+    return {
+      length: n,
+      cellSize,
+      minCx: adjMinCx,
+      minCy: adjMinCy,
+      cols,
+      rows,
+      cells,
+      oversized,
+      bounds,
+      stamps: new Uint32Array(n),
+      stamp: 1,
+    };
+  }
+
+  const cells: (number[] | null)[] = new Array(cols * rows).fill(null);
+  const oversized: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const b = bounds[i];
+    if (polys[i].points.length < 3) continue;
+    const x0 = Math.floor(b.minX * invCell) - minCx;
+    const x1 = Math.floor(b.maxX * invCell) - minCx;
+    const y0 = Math.floor(b.minY * invCell) - minCy;
+    const y1 = Math.floor(b.maxY * invCell) - minCy;
+    if (x1 - x0 > GRID_MAX_POLY_SPAN || y1 - y0 > GRID_MAX_POLY_SPAN) {
+      oversized.push(i);
+      continue;
+    }
+    for (let cy = y0; cy <= y1; cy++) {
+      const rowOff = cy * cols;
+      for (let cx = x0; cx <= x1; cx++) {
+        const ci = rowOff + cx;
+        let bucket = cells[ci];
+        if (!bucket) {
+          bucket = [];
+          cells[ci] = bucket;
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  return {
+    length: n,
+    cellSize,
+    minCx,
+    minCy,
+    cols,
+    rows,
+    cells,
+    oversized,
+    bounds,
+    stamps: new Uint32Array(n),
+    stamp: 1,
+  };
+}
+
+export function getPolySpatialIndex(polys: MapPoly[]): PolySpatialIndex | null {
+  if (polys.length <= 16) return null;
+  let idx = POLY_INDEX_CACHE.get(polys);
+  if (!idx || idx.length !== polys.length) {
+    idx = buildPolySpatialIndex(polys);
+    POLY_INDEX_CACHE.set(polys, idx);
+  }
+  return idx;
+}
+
+function nextStamp(idx: PolySpatialIndex): number {
+  idx.stamp = (idx.stamp + 1) >>> 0;
+  if (idx.stamp === 0) {
+    idx.stamps.fill(0);
+    idx.stamp = 1;
+  }
+  return idx.stamp;
+}
+
+function sortSmallIntArray(out: number[]): void {
+  const len = out.length;
+  for (let i = 1; i < len; i++) {
+    const key = out[i];
+    let j = i - 1;
+    while (j >= 0 && out[j] > key) {
+      out[j + 1] = out[j];
+      j--;
+    }
+    out[j + 1] = key;
+  }
+}
+
+/**
+ * Queries candidate polygon indices whose AABB may overlap [minX..maxX, minY..maxY].
+ * Writes ascending-sorted unique polygon indices into `out` and returns `out.length`.
+ */
+export function queryPolyIndicesAABB(
+  polys: MapPoly[],
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  out: number[]
+): number {
+  out.length = 0;
+  const idx = getPolySpatialIndex(polys);
+  if (!idx) {
+    for (let i = 0; i < polys.length; i++) out.push(i);
+    return out.length;
+  }
+
+  const stamp = nextStamp(idx);
+  const stamps = idx.stamps;
+  const bounds = idx.bounds;
+
+  const over = idx.oversized;
+  for (let i = 0; i < over.length; i++) {
+    const pi = over[i];
+    const b = bounds[pi];
+    if (b.maxX >= minX && b.minX <= maxX && b.maxY >= minY && b.minY <= maxY) {
+      stamps[pi] = stamp;
+      out.push(pi);
+    }
+  }
+
+  if (idx.cols > 0 && idx.rows > 0) {
+    const inv = 1 / idx.cellSize;
+    let x0 = Math.floor(minX * inv) - idx.minCx;
+    let x1 = Math.floor(maxX * inv) - idx.minCx;
+    let y0 = Math.floor(minY * inv) - idx.minCy;
+    let y1 = Math.floor(maxY * inv) - idx.minCy;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= idx.cols) x1 = idx.cols - 1;
+    if (y1 >= idx.rows) y1 = idx.rows - 1;
+
+    for (let cy = y0; cy <= y1; cy++) {
+      const rowOff = cy * idx.cols;
+      for (let cx = x0; cx <= x1; cx++) {
+        const bucket = idx.cells[rowOff + cx];
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const pi = bucket[k];
+          if (stamps[pi] === stamp) continue;
+          const b = bounds[pi];
+          if (b.maxX >= minX && b.minX <= maxX && b.maxY >= minY && b.minY <= maxY) {
+            stamps[pi] = stamp;
+            out.push(pi);
+          }
+        }
+      }
+    }
+  }
+
+  if (out.length > 1) sortSmallIntArray(out);
+  return out.length;
+}
+
+/**
+ * Allocation-free segment-segment intersection returning parametric t along (ax,ay)->(bx,by),
+ * or -1 if no intersection.
+ */
+function segmentIntersectT(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): number {
+  const rX = bx - ax;
+  const rY = by - ay;
+  const sX = dx - cx;
+  const sY = dy - cy;
+  const denom = rX * sY - rY * sX;
+  if (denom > -1e-8 && denom < 1e-8) return -1;
+  const invDenom = 1 / denom;
+  const acX = cx - ax;
+  const acY = cy - ay;
+  const t = (acX * sY - acY * sX) * invDenom;
+  if (t < 0 || t > 1) return -1;
+  const u = (acX * rY - acY * rX) * invDenom;
+  if (u < 0 || u > 1) return -1;
+  return t;
+}
+
+function testPolyRaycast(
+  poly: MapPoly,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  rdx: number,
+  rdy: number,
+  bestT: number,
+  hitOut: SegmentHit
+): number {
+  const pts = poly.points;
+  let curBest = bestT;
+  const len = pts.length;
+  for (let i = 0; i < len; i++) {
+    const c = pts[i];
+    const d = pts[i + 1 === len ? 0 : i + 1];
+    const t = segmentIntersectT(ax, ay, bx, by, c.x, c.y, d.x, d.y);
+    if (t >= 0 && t < curBest) {
+      curBest = t;
+      const ex = d.x - c.x;
+      const ey = d.y - c.y;
+      const elen = Math.hypot(ex, ey) || 1;
+      let nx = -ey / elen;
+      let ny = ex / elen;
+      if (nx * rdx + ny * rdy > 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      hitOut.t = t;
+      hitOut.x = ax + t * rdx;
+      hitOut.y = ay + t * rdy;
+      hitOut.nx = nx;
+      hitOut.ny = ny;
+      hitOut.poly = poly;
+    }
+  }
+  return curBest;
+}
+
 export function raycastPolys(
   ax: number, ay: number,
   bx: number, by: number,
@@ -381,40 +733,124 @@ export function raycastPolys(
   ownerTeam = 0,
   hasFlag = false
 ): SegmentHit | null {
-  let closest: SegmentHit | null = null;
+  const rdx = bx - ax;
+  const rdy = by - ay;
+  const segMinX = ax < bx ? ax : bx;
+  const segMaxX = ax > bx ? ax : bx;
+  const segMinY = ay < by ? ay : by;
+  const segMaxY = ay > by ? ay : by;
+
   let bestT = 1.0001;
+  let hasHit = false;
+  const hitOut: SegmentHit = { t: bestT, x: 0, y: 0, nx: 0, ny: 0, poly: polys[0] };
 
-  for (let p = 0; p < polys.length; p++) {
-    const poly = polys[p];
-    if (forBullets ? !polyBlocksBullet(poly, ownerTeam) : !polyBlocksPlayer(poly, ownerTeam, hasFlag)) {
-      continue;
-    }
-
-    const pts = poly.points;
-    for (let i = 0; i < pts.length; i++) {
-      const c = pts[i];
-      const d = pts[(i + 1) % pts.length];
-      const hit = segmentIntersect(ax, ay, bx, by, c.x, c.y, d.x, d.y);
-      if (hit && hit.t < bestT) {
-        bestT = hit.t;
-        const ex = d.x - c.x;
-        const ey = d.y - c.y;
-        const len = Math.hypot(ex, ey) || 1;
-        let nx = -ey / len;
-        let ny = ex / len;
-        // Make sure normal opposes incoming ray
-        const rdx = bx - ax;
-        const rdy = by - ay;
-        if (nx * rdx + ny * rdy > 0) {
-          nx = -nx;
-          ny = -ny;
-        }
-        closest = { t: hit.t, x: hit.x, y: hit.y, nx, ny, poly };
+  const idx = getPolySpatialIndex(polys);
+  if (!idx) {
+    for (let p = 0; p < polys.length; p++) {
+      const poly = polys[p];
+      if (forBullets ? !polyBlocksBullet(poly, ownerTeam) : !polyBlocksPlayer(poly, ownerTeam, hasFlag)) {
+        continue;
       }
+      const nextT = testPolyRaycast(poly, ax, ay, bx, by, rdx, rdy, bestT, hitOut);
+      if (nextT < bestT) {
+        bestT = nextT;
+        hasHit = true;
+      }
+    }
+    return hasHit ? hitOut : null;
+  }
+
+  const stamp = nextStamp(idx);
+  const stamps = idx.stamps;
+  const bounds = idx.bounds;
+
+  // Test oversized polygons first so early-exit during DDA cannot miss them
+  const over = idx.oversized;
+  for (let i = 0; i < over.length; i++) {
+    const pi = over[i];
+    const b = bounds[pi];
+    if (b.maxX < segMinX || b.minX > segMaxX || b.maxY < segMinY || b.minY > segMaxY) continue;
+    const poly = polys[pi];
+    if (forBullets ? !polyBlocksBullet(poly, ownerTeam) : !polyBlocksPlayer(poly, ownerTeam, hasFlag)) continue;
+    const nextT = testPolyRaycast(poly, ax, ay, bx, by, rdx, rdy, bestT, hitOut);
+    if (nextT < bestT) {
+      bestT = nextT;
+      hasHit = true;
     }
   }
 
-  return closest;
+  if (idx.cols === 0 || idx.rows === 0) {
+    return hasHit ? hitOut : null;
+  }
+
+  const cs = idx.cellSize;
+  const inv = 1 / cs;
+  const cols = idx.cols;
+  const rows = idx.rows;
+  const minCx = idx.minCx;
+  const minCy = idx.minCy;
+
+  let cx = Math.floor(ax * inv) - minCx;
+  let cy = Math.floor(ay * inv) - minCy;
+  const endCx = Math.floor(bx * inv) - minCx;
+  const endCy = Math.floor(by * inv) - minCy;
+
+  const stepX = rdx > 0 ? 1 : rdx < 0 ? -1 : 0;
+  const stepY = rdy > 0 ? 1 : rdy < 0 ? -1 : 0;
+  const tDeltaX = stepX !== 0 ? Math.abs(cs / rdx) : Infinity;
+  const tDeltaY = stepY !== 0 ? Math.abs(cs / rdy) : Infinity;
+  let tMaxX =
+    stepX > 0
+      ? ((cx + minCx + 1) * cs - ax) / rdx
+      : stepX < 0
+        ? ((cx + minCx) * cs - ax) / rdx
+        : Infinity;
+  let tMaxY =
+    stepY > 0
+      ? ((cy + minCy + 1) * cs - ay) / rdy
+      : stepY < 0
+        ? ((cy + minCy) * cs - ay) / rdy
+        : Infinity;
+
+  const maxSteps = Math.abs(endCx - cx) + Math.abs(endCy - cy) + 2;
+  for (let s = 0; s < maxSteps; s++) {
+    if (cx >= 0 && cx < cols && cy >= 0 && cy < rows) {
+      const bucket = idx.cells[cy * cols + cx];
+      if (bucket) {
+        for (let k = 0; k < bucket.length; k++) {
+          const pi = bucket[k];
+          if (stamps[pi] === stamp) continue;
+          stamps[pi] = stamp;
+          const b = bounds[pi];
+          if (b.maxX < segMinX || b.minX > segMaxX || b.maxY < segMinY || b.minY > segMaxY) continue;
+          const poly = polys[pi];
+          if (forBullets ? !polyBlocksBullet(poly, ownerTeam) : !polyBlocksPlayer(poly, ownerTeam, hasFlag)) {
+            continue;
+          }
+          const nextT = testPolyRaycast(poly, ax, ay, bx, by, rdx, rdy, bestT, hitOut);
+          if (nextT < bestT) {
+            bestT = nextT;
+            hasHit = true;
+          }
+        }
+      }
+    }
+
+    const cellExitT = tMaxX < tMaxY ? tMaxX : tMaxY;
+    if (hasHit && bestT <= cellExitT) break;
+    if (cx === endCx && cy === endCy) break;
+    if (cellExitT > 1.0001) break;
+
+    if (tMaxX < tMaxY) {
+      cx += stepX;
+      tMaxX += tDeltaX;
+    } else {
+      cy += stepY;
+      tMaxY += tDeltaY;
+    }
+  }
+
+  return hasHit ? hitOut : null;
 }
 
 /**
@@ -444,6 +880,25 @@ export function polyBlocksSight(poly: MapPoly): boolean {
   }
 }
 
+function polyBlocksSegmentSight(
+  poly: MapPoly,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): boolean {
+  const pts = poly.points;
+  const len = pts.length;
+  for (let i = 0; i < len; i++) {
+    const c = pts[i];
+    const d = pts[i + 1 === len ? 0 : i + 1];
+    if (segmentIntersectT(ax, ay, bx, by, c.x, c.y, d.x, d.y) >= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Exact OpenSoldat PolyMap.pas:640-710 RayCast(a, b, dist, 1001, False, False, False) negated:
  * returns true if (ax, ay) has unobstructed sight to (bx, by) within maxDist.
@@ -456,20 +911,124 @@ export function hasLineOfSight(
   polys: MapPoly[],
   maxDist = 1001
 ): boolean {
-  if (Math.hypot(bx - ax, by - ay) > maxDist) return false;
-  for (let p = 0; p < polys.length; p++) {
-    const poly = polys[p];
+  const rdx = bx - ax;
+  const rdy = by - ay;
+  if (rdx * rdx + rdy * rdy > maxDist * maxDist) return false;
+
+  const idx = getPolySpatialIndex(polys);
+  if (!idx) {
+    for (let p = 0; p < polys.length; p++) {
+      const poly = polys[p];
+      if (!polyBlocksSight(poly)) continue;
+      if (pointInPoly(ax, ay, poly.points)) return false;
+      if (polyBlocksSegmentSight(poly, ax, ay, bx, by)) return false;
+    }
+    return true;
+  }
+
+  const segMinX = ax < bx ? ax : bx;
+  const segMaxX = ax > bx ? ax : bx;
+  const segMinY = ay < by ? ay : by;
+  const segMaxY = ay > by ? ay : by;
+  const bounds = idx.bounds;
+
+  // Check oversized polygons first
+  const over = idx.oversized;
+  for (let i = 0; i < over.length; i++) {
+    const pi = over[i];
+    const b = bounds[pi];
+    if (b.maxX < segMinX || b.minX > segMaxX || b.maxY < segMinY || b.minY > segMaxY) continue;
+    const poly = polys[pi];
     if (!polyBlocksSight(poly)) continue;
-    if (pointInPoly(ax, ay, poly.points)) return false;
-    const pts = poly.points;
-    for (let i = 0; i < pts.length; i++) {
-      const c = pts[i];
-      const d = pts[(i + 1) % pts.length];
-      if (segmentIntersect(ax, ay, bx, by, c.x, c.y, d.x, d.y)) {
-        return false;
+    if (ax >= b.minX && ax <= b.maxX && ay >= b.minY && ay <= b.maxY && pointInPoly(ax, ay, poly.points)) {
+      return false;
+    }
+    if (polyBlocksSegmentSight(poly, ax, ay, bx, by)) return false;
+  }
+
+  if (idx.cols === 0 || idx.rows === 0) return true;
+
+  const cs = idx.cellSize;
+  const inv = 1 / cs;
+  const cols = idx.cols;
+  const rows = idx.rows;
+  const minCx = idx.minCx;
+  const minCy = idx.minCy;
+  const stamp = nextStamp(idx);
+  const stamps = idx.stamps;
+
+  let cx = Math.floor(ax * inv) - minCx;
+  let cy = Math.floor(ay * inv) - minCy;
+  const endCx = Math.floor(bx * inv) - minCx;
+  const endCy = Math.floor(by * inv) - minCy;
+
+  // Check if start point (ax, ay) is inside any blocking poly in start cell
+  if (cx >= 0 && cx < cols && cy >= 0 && cy < rows) {
+    const startBucket = idx.cells[cy * cols + cx];
+    if (startBucket) {
+      for (let k = 0; k < startBucket.length; k++) {
+        const pi = startBucket[k];
+        stamps[pi] = stamp;
+        const b = bounds[pi];
+        if (b.maxX < segMinX || b.minX > segMaxX || b.maxY < segMinY || b.minY > segMaxY) continue;
+        const poly = polys[pi];
+        if (!polyBlocksSight(poly)) continue;
+        if (ax >= b.minX && ax <= b.maxX && ay >= b.minY && ay <= b.maxY && pointInPoly(ax, ay, poly.points)) {
+          return false;
+        }
+        if (polyBlocksSegmentSight(poly, ax, ay, bx, by)) return false;
       }
     }
   }
+
+  if (cx === endCx && cy === endCy) return true;
+
+  const stepX = rdx > 0 ? 1 : rdx < 0 ? -1 : 0;
+  const stepY = rdy > 0 ? 1 : rdy < 0 ? -1 : 0;
+  const tDeltaX = stepX !== 0 ? Math.abs(cs / rdx) : Infinity;
+  const tDeltaY = stepY !== 0 ? Math.abs(cs / rdy) : Infinity;
+  let tMaxX =
+    stepX > 0
+      ? ((cx + minCx + 1) * cs - ax) / rdx
+      : stepX < 0
+        ? ((cx + minCx) * cs - ax) / rdx
+        : Infinity;
+  let tMaxY =
+    stepY > 0
+      ? ((cy + minCy + 1) * cs - ay) / rdy
+      : stepY < 0
+        ? ((cy + minCy) * cs - ay) / rdy
+        : Infinity;
+
+  const maxSteps = Math.abs(endCx - cx) + Math.abs(endCy - cy) + 2;
+  for (let s = 0; s < maxSteps; s++) {
+    const cellExitT = tMaxX < tMaxY ? tMaxX : tMaxY;
+    if (cellExitT > 1.0001) break;
+    if (tMaxX < tMaxY) {
+      cx += stepX;
+      tMaxX += tDeltaX;
+    } else {
+      cy += stepY;
+      tMaxY += tDeltaY;
+    }
+    if (cx >= 0 && cx < cols && cy >= 0 && cy < rows) {
+      const bucket = idx.cells[cy * cols + cx];
+      if (bucket) {
+        for (let k = 0; k < bucket.length; k++) {
+          const pi = bucket[k];
+          if (stamps[pi] === stamp) continue;
+          stamps[pi] = stamp;
+          const b = bounds[pi];
+          if (b.maxX < segMinX || b.minX > segMaxX || b.maxY < segMinY || b.minY > segMaxY) continue;
+          const poly = polys[pi];
+          if (!polyBlocksSight(poly)) continue;
+          if (polyBlocksSegmentSight(poly, ax, ay, bx, by)) return false;
+        }
+      }
+    }
+    if (cx === endCx && cy === endCy) break;
+  }
+
   return true;
 }
 
@@ -493,10 +1052,44 @@ export function segmentCircleHit(
 }
 
 export function isPointSolid(x: number, y: number, polys: MapPoly[], forBullets = true, ownerTeam = 0): MapPoly | null {
-  for (let i = 0; i < polys.length; i++) {
-    const poly = polys[i];
+  const idx = getPolySpatialIndex(polys);
+  if (!idx) {
+    for (let i = 0; i < polys.length; i++) {
+      const poly = polys[i];
+      if (forBullets ? !polyBlocksBullet(poly, ownerTeam) : !polyBlocksPlayer(poly, ownerTeam, false)) continue;
+      if (pointInPoly(x, y, poly.points)) return poly;
+    }
+    return null;
+  }
+
+  const bounds = idx.bounds;
+  const over = idx.oversized;
+  for (let i = 0; i < over.length; i++) {
+    const pi = over[i];
+    const b = bounds[pi];
+    if (x < b.minX || x > b.maxX || y < b.minY || y > b.maxY) continue;
+    const poly = polys[pi];
     if (forBullets ? !polyBlocksBullet(poly, ownerTeam) : !polyBlocksPlayer(poly, ownerTeam, false)) continue;
     if (pointInPoly(x, y, poly.points)) return poly;
+  }
+
+  if (idx.cols > 0 && idx.rows > 0) {
+    const inv = 1 / idx.cellSize;
+    const cx = Math.floor(x * inv) - idx.minCx;
+    const cy = Math.floor(y * inv) - idx.minCy;
+    if (cx >= 0 && cx < idx.cols && cy >= 0 && cy < idx.rows) {
+      const bucket = idx.cells[cy * idx.cols + cx];
+      if (bucket) {
+        for (let k = 0; k < bucket.length; k++) {
+          const pi = bucket[k];
+          const b = bounds[pi];
+          if (x < b.minX || x > b.maxX || y < b.minY || y > b.maxY) continue;
+          const poly = polys[pi];
+          if (forBullets ? !polyBlocksBullet(poly, ownerTeam) : !polyBlocksPlayer(poly, ownerTeam, false)) continue;
+          if (pointInPoly(x, y, poly.points)) return poly;
+        }
+      }
+    }
   }
   return null;
 }

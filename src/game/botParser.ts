@@ -1,4 +1,4 @@
-import { BOTS_DIFFICULTY } from './constants';
+import { BOTS_DIFFICULTY, PLAYERNAME_CHARS } from './constants';
 import type { WeaponId } from './types';
 
 export interface ParsedBotProfile {
@@ -28,10 +28,12 @@ export interface ParsedBotProfile {
   dummy: boolean; // SharedConfig.pas:220 Dummy
 }
 
-function soldatColorToHex(raw: string, fallback: string): string {
+function soldatColorToHex(raw: string, sectionName: string): string {
   const s = raw.trim();
-  if (/^#[0-9a-f]{6}$/i.test(s)) return s;
+  if (!s) throw new Error(`Value "${sectionName}" not found`);
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
   if (s.startsWith('$')) {
+    if (!/^\$[0-9a-f]+$/i.test(s)) throw new Error(`Value "${sectionName}" is not a number`);
     const n = parseInt(s.slice(1), 16);
     if (Number.isFinite(n)) {
       // Delphi TColor is $00BBGGRR
@@ -41,20 +43,28 @@ function soldatColorToHex(raw: string, fallback: string): string {
       return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
     }
   }
-  const dec = parseInt(s, 10);
-  if (Number.isFinite(dec) && dec >= 0) {
-    const r = dec & 0xff;
-    const g = (dec >>> 8) & 0xff;
-    const b = (dec >>> 16) & 0xff;
-    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+  if (/^-?\d+$/.test(s)) {
+    const dec = parseInt(s, 10);
+    if (Number.isFinite(dec) && dec >= 0) {
+      const r = dec & 0xff;
+      const g = (dec >>> 8) & 0xff;
+      const b = (dec >>> 16) & 0xff;
+      return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+    }
   }
-  return fallback;
+  throw new Error(`Value "${sectionName}" is not a number`);
 }
 
-function magicColorToHex(raw: string, fallback: string): string {
+function magicColorToHex(raw: string, sectionName: string): string {
   const s = raw.trim();
-  if (/^#[0-9a-f]{6}$/i.test(s)) return s;
-  const n = s.startsWith('$') ? parseInt(s.slice(1), 16) : parseInt(s, 10);
+  if (!s) throw new Error(`Value "${sectionName}" not found`);
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+  let n = NaN;
+  if (s.startsWith('$') && /^\$[0-9a-f]+$/i.test(s)) {
+    n = parseInt(s.slice(1), 16);
+  } else if (/^-?\d+$/.test(s)) {
+    n = parseInt(s, 10);
+  }
   if (Number.isFinite(n) && n >= 0) {
     // SharedConfig.pas:60 ReadConfMagicColor keeps direct $00RRGGBB layout passed to RGBA()
     const r = (n >>> 16) & 0xff;
@@ -62,7 +72,7 @@ function magicColorToHex(raw: string, fallback: string): string {
     const b = n & 0xff;
     return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
   }
-  return fallback;
+  throw new Error(`Value "${sectionName}" is not a number`);
 }
 
 // Exact OpenSoldat Guns[i].Name values matched by WeaponNameToNum (shared/Weapons.pas:1419-1432)
@@ -92,151 +102,94 @@ const WEAPON_NAME_MAP: Record<string, WeaponId> = {
 
 const SECONDARY_BY_INDEX: WeaponId[] = ['colt', 'knife', 'chainsaw', 'law'];
 
+function readConfStr(vals: Map<string, string>, key: string, allowBlank = false): string {
+  const val = vals.get(key.toLowerCase()) ?? '';
+  if (!val && !allowBlank) {
+    throw new Error(`Value "${key}" not found`);
+  }
+  return val;
+}
+
+function readConfInt(vals: Map<string, string>, key: string): number {
+  const val = readConfStr(vals, key, false);
+  if (!/^-?\d+$/.test(val)) {
+    throw new Error(`Value "${key}" is not a number`);
+  }
+  return parseInt(val, 10);
+}
+
+function readConfBool(vals: Map<string, string>, key: string, allowBlank = false): boolean {
+  const val = readConfStr(vals, key, allowBlank);
+  return val === '1';
+}
+
 /**
  * Parses an authentic OpenSoldat bots/*.bot INI file (shared/SharedConfig.pas:154-228).
+ * Strictly requires [BOT] section and all non-AllowBlank ReadConf keys with zero invented fallbacks.
  */
-export function parseBotFile(text: string, fileName: string): ParsedBotProfile {
-  const fallbackName = fileName.replace(/\.bot$/i, '') || 'Bot';
-  let name = fallbackName;
-  let shirt = '#555d59';
-  let pants = '#2a2e2c';
-  let hair = '#262018';
-  const jetColor = '#ffbd24'; // DEFAULT_JETCOLOR (SharedConfig.pas:207)
-  let skinColor = '#e6b478'; // cl_player_skin default ($00E6B478)
-  let head: 'helmet' | 'hat' | 'none' = 'none';
-  let hairStyle = 0;
-  let chainStyle = 0;
-  let favPrimary: WeaponId = 'ak74';
-  let favSecondary: WeaponId = 'colt';
-  let friend = '';
-  let accuracy = 0;
-  let deadKill = false;
-  let grenadeFreq = 0;
-  let onStartUse = 0;
-  let chatFreq = 0;
-  let chatKill = '';
-  let chatDead = '';
-  let chatLowHealth = '';
-  let chatSeeEnemy = '';
-  let chatWinning = '';
-  let camper = 0;
-  let dummy = false;
+export function parseBotFile(text: string, _fileName: string): ParsedBotProfile {
+  let hasBotSection = false;
+  let inBotSection = false;
+  const vals = new Map<string, string>();
 
-  for (const rawLine of text.split(/\r?\n/)) {
+  for (const rawLine of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || line.startsWith(';') || line.startsWith('#') || line.startsWith('[')) continue;
+    if (!line || line.startsWith(';') || line.startsWith('#')) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      const sec = line.slice(1, -1).trim().toUpperCase();
+      inBotSection = sec === 'BOT';
+      if (inBotSection) hasBotSection = true;
+      continue;
+    }
+    if (!inBotSection) continue;
     const eq = line.indexOf('=');
     if (eq === -1) continue;
     const key = line.slice(0, eq).trim().toLowerCase();
     const val = line.slice(eq + 1).trim();
-
-    switch (key) {
-      case 'name':
-        if (val) name = val.slice(0, 24);
-        break;
-      case 'color1':
-        shirt = soldatColorToHex(val, shirt);
-        break;
-      case 'color2':
-        pants = soldatColorToHex(val, pants);
-        break;
-      case 'hair_color':
-        hair = soldatColorToHex(val, hair);
-        break;
-      case 'skin_color':
-        skinColor = magicColorToHex(val, skinColor);
-        break;
-      case 'hair': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) hairStyle = num;
-        break;
-      }
-      case 'headgear': {
-        const hs = parseInt(val, 10);
-        head = hs === 0 ? 'none' : hs === 2 ? 'hat' : 'helmet';
-        break;
-      }
-      case 'chain': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) chainStyle = num;
-        break;
-      }
-      case 'favourite_weapon': {
-        const mapped = WEAPON_NAME_MAP[val.toLowerCase()];
-        if (mapped) favPrimary = mapped;
-        break;
-      }
-      case 'secondary_weapon': {
-        const idx = parseInt(val, 10);
-        if (Number.isInteger(idx) && idx >= 0 && idx < SECONDARY_BY_INDEX.length) {
-          favSecondary = SECONDARY_BY_INDEX[idx];
-        }
-        break;
-      }
-      case 'friend':
-        friend = val;
-        break;
-      case 'accuracy': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) {
-          // SharedConfig.pas:184 Trunc(Accuracy * (bots_difficulty.Value / 100))
-          accuracy = Math.trunc(num * (BOTS_DIFFICULTY / 100));
-        }
-        break;
-      }
-      case 'shoot_dead': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) deadKill = num !== 0;
-        break;
-      }
-      case 'grenade_frequency': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) grenadeFreq = num;
-        break;
-      }
-      case 'onstartuse': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) onStartUse = num;
-        break;
-      }
-      case 'chat_frequency': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) {
-          // SharedConfig.pas:189 Round(2.5 * ChatFreq)
-          chatFreq = Math.round(2.5 * num);
-        }
-        break;
-      }
-      case 'chat_kill':
-        chatKill = val;
-        break;
-      case 'chat_dead':
-        chatDead = val;
-        break;
-      case 'chat_lowhealth':
-        chatLowHealth = val;
-        break;
-      case 'chat_seeenemy':
-        chatSeeEnemy = val;
-        break;
-      case 'chat_winning':
-        chatWinning = val;
-        break;
-      case 'camping': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) camper = num;
-        break;
-      }
-      case 'dummy': {
-        const num = parseInt(val, 10);
-        if (Number.isFinite(num)) dummy = num !== 0;
-        else dummy = val.toLowerCase() === 'true';
-        break;
-      }
-      default:
-        break;
-    }
+    vals.set(key, val);
   }
+
+  if (!hasBotSection) {
+    throw new Error('Section "[Bot]" not found');
+  }
+
+  const favWeaponName = readConfStr(vals, 'Favourite_Weapon', false);
+  const favPrimary = WEAPON_NAME_MAP[favWeaponName.toLowerCase()];
+  if (!favPrimary) {
+    throw new Error(`Unknown Favourite_Weapon "${favWeaponName}"`);
+  }
+
+  const secWepIdx = readConfInt(vals, 'Secondary_Weapon');
+  if (secWepIdx < 0 || secWepIdx >= SECONDARY_BY_INDEX.length) {
+    throw new Error(`Invalid Secondary_Weapon "${secWepIdx}"`);
+  }
+  const favSecondary = SECONDARY_BY_INDEX[secWepIdx];
+
+  const friend = readConfStr(vals, 'Friend', true);
+  // SharedConfig.pas:184 Trunc(Accuracy * (bots_difficulty.Value / 100))
+  const accuracy = Math.trunc(readConfInt(vals, 'Accuracy') * (BOTS_DIFFICULTY / 100));
+  const deadKill = readConfBool(vals, 'Shoot_Dead', false);
+  const grenadeFreq = readConfInt(vals, 'Grenade_Frequency');
+  const onStartUse = readConfInt(vals, 'OnStartUse');
+  // SharedConfig.pas:189 Round(2.5 * ChatFreq)
+  const chatFreq = Math.round(2.5 * readConfInt(vals, 'Chat_Frequency'));
+  const chatKill = readConfStr(vals, 'Chat_Kill', true);
+  const chatDead = readConfStr(vals, 'Chat_Dead', true);
+  const chatLowHealth = readConfStr(vals, 'Chat_LowHealth', true);
+  const chatSeeEnemy = readConfStr(vals, 'Chat_SeeEnemy', true);
+  const chatWinning = readConfStr(vals, 'Chat_Winning', true);
+  const camper = readConfInt(vals, 'Camping');
+  const name = readConfStr(vals, 'Name', false).slice(0, PLAYERNAME_CHARS);
+  const shirt = soldatColorToHex(readConfStr(vals, 'Color1', false), 'Color1');
+  const pants = soldatColorToHex(readConfStr(vals, 'Color2', false), 'Color2');
+  const skinColor = magicColorToHex(readConfStr(vals, 'Skin_Color', false), 'Skin_Color');
+  const hair = soldatColorToHex(readConfStr(vals, 'Hair_Color', false), 'Hair_Color');
+  const jetColor = '#ffbd24'; // DEFAULT_JETCOLOR (SharedConfig.pas:207)
+  const hairStyle = readConfInt(vals, 'Hair');
+  const headgear = readConfInt(vals, 'Headgear');
+  const head: 'helmet' | 'hat' | 'none' = headgear === 0 ? 'none' : headgear === 2 ? 'hat' : 'helmet';
+  const chainStyle = readConfInt(vals, 'Chain');
+  const dummy = readConfBool(vals, 'Dummy', true);
 
   return {
     name,

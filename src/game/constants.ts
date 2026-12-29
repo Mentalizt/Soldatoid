@@ -66,6 +66,12 @@ export const SPRITE_RADIUS = 16;
 export const MINMOVEDELTA = 0.63;
 export const PARA_SPEED = -0.5 * GRAVITY;
 export const PARA_DISTANCE = 500;
+export const PARA_SCALE = 5.0; // Anims.pas:407 LoadPOObject('objects/para.po', 5.0)
+export const PARA_VDAMPING = 0.993; // Things.pas:478
+export const PARA_GRAVITY_MULT = 1.15; // Things.pas:479
+export const STAT_SCALE = 4.0; // Anims.pas:409 LoadPOObject('objects/stat.po', 4.0)
+export const STAT_VDAMPING = 0.99; // Things.pas:541
+export const STAT_GRAVITY_MULT = 0.2; // Things.pas:542
 export const THING_PUSH_MULTIPLIER = 9;
 export const THING_COLLISION_COOLDOWN = 60;
 export const WEAPON_THROWN_VEL_1 = 0.01;
@@ -104,6 +110,11 @@ export const AFTER_EXPLOSION_RADIUS = 50;
 export const DEFAULT_CEASEFIRE_TIME = 90;
 export const DEFAULT_HEALTH_COOLDOWN = 120; // sv_healthcooldown default (2s at 60 ticks/sec)
 export const DEFAULT_RESPAWN_TIME = 180; // sv_respawntime default
+export const DEFAULT_RESPAWN_MINWAVE = 120; // sv_respawntime_minwave default (2s)
+export const DEFAULT_RESPAWN_MAXWAVE = 240; // sv_respawntime_maxwave default (4s)
+export const WAVERESPAWN_TIME_MULTIPLIER = 1; // Constants.pas:221 WAVERESPAWN_TIME_MULITPLIER
+export const SPARK_GRAVITY_MULT = 1 / 1.4; // Anims.pas:402 SparkParts.GravityMultiplier
+export const SPARK_EDAMPING = 0.998; // Anims.pas:403 SparkParts.EDamping
 export const SURVIVAL_RESPAWNTIME = 300; // SECOND * 5
 export const DEFAULT_MAX_GRENADES = 2; // sv_maxgrenades default
 export const MULTIKILL_INTERVAL = 180; // MULTIKILLINTERVAL
@@ -228,7 +239,6 @@ export const DEFAULT_CONFIG = {
   realistic: false,
   survival: false,
   friendlyFire: false,
-  bonusesEnabled: false,
   bonusFrequency: 0,
   stationaryGunsEnabled: false,
   scoreLimit: 10,
@@ -241,27 +251,24 @@ export const DEFAULT_CONFIG = {
   hairColor: '#000000',
   jetColor: '#00008b',
   headStyle: 'none' as const,
-  soundEnabled: true,
   soundVolume: 50,
   explosionEffect: false,
   distantBattle: false,
-  showMinimap: true,
   minimapAlpha: 90,
   statusAlpha: 78,
   forceBg: false,
-  forceBgColor1: '#0000ff',
-  forceBgColor2: '#0000ff',
-  showNames: true,
+  forceBgColor1: '#ff0000',
+  forceBgColor2: '#ff0000',
   showKillFeed: true,
   showPlayerIndicator: true,
   cameraZoom: 0,
   mapRotation: [] as string[],
-  selectedBots: [] as string[],
   disabledWeapons: [] as WeaponId[],
   botDifficulty: BOTS_DIFFICULTY,
   botsChat: true,
   respawnTimeSec: 3,
-  waveRespawnTimeSec: 4,
+  respawnMinWaveSec: 2,
+  respawnMaxWaveSec: 4,
   gunsCollide: false,
   maxGrenades: DEFAULT_MAX_GRENADES,
   healthCooldownSec: 2,
@@ -279,7 +286,6 @@ export const DEFAULT_CONFIG = {
   chainStyle: 0,
   sniperLine: false,
   screenShake: false,
-  teamBotMode: false,
   botsAlpha: 0,
   botsBravo: 0,
   botsCharlie: 0,

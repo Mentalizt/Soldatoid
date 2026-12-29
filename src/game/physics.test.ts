@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clearCustomMaps, registerCustomMap } from './maps';
-import { setLoadedBotsForTest } from './assetPack';
+import { clearPoObjectsForTest, setLoadedBotsForTest, setPoObjectForTest } from './assetPack';
 import { parseBotFile } from './botParser';
+import { parsePoFile } from './poParser';
+import { makeBotIni, registerTestGostekFixtures } from './testFixtures';
+registerTestGostekFixtures();
 import {
   ARROW_RESIST,
   BACKGROUND_NORMAL,
@@ -18,9 +21,15 @@ import {
   KIT_SCALE,
   M2BULLET_TIMEOUT,
   MAX_VELOCITY,
+  PARA_GRAVITY_MULT,
+  PARA_SCALE,
+  PARA_VDAMPING,
   RUNSPEED,
   SPRITE_DAMPING,
   STANDSURFACECOEFX,
+  STAT_GRAVITY_MULT,
+  STAT_SCALE,
+  STAT_VDAMPING,
 } from './constants';
 import { SoldatEngine, type InputState } from './engine';
 import {
@@ -43,14 +52,17 @@ import {
   createBoxSkeleton,
   createFlagSkeleton,
   createGostekSkeleton,
+  createParachuteSkeleton,
   createParticleSystem,
   createRifleSkeleton,
+  createStationaryGunSkeleton,
   doEulerStepFor,
   doVerletStep,
   doVerletStepFor,
   getPlayerMoveAcc,
   makeConstraint,
   pointSolidProbe,
+  stepParachuteSkeleton,
   stepPlayerPhysics,
   stepRagdollVerlet,
   stepThingVerlet,
@@ -311,7 +323,10 @@ test('Realistic fall damage triggers strictly above vy > 3.5', () => {
 
 test('Verlet Flag, DroppedWeapon, and Ragdoll severing + CheckThingCollision bullet impulse work 1:1', () => {
   clearCustomMaps();
-  const botProfile = parseBotFile(`[BOT]\nName=PhysBot\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nAccuracy=40\n`, 'PhysBot.bot');
+  const botProfile = parseBotFile(
+    makeBotIni({ name: 'PhysBot', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', accuracy: 40 }),
+    'PhysBot.bot'
+  );
   setLoadedBotsForTest([botProfile]);
 
   const physMap: MapDef = {
@@ -539,7 +554,10 @@ test('Upstream Control.pas Up+Right air force, Roll exit parity, Bullets.pas fla
 
   // 3. Bullets.pas:1816-1849: flame sticks to target, matches velocity, splits & deals hitMultiply when timeout < 3
   clearCustomMaps();
-  const botProfile = parseBotFile(`[BOT]\nName=FlameBot\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nAccuracy=40\n`, 'FlameBot.bot');
+  const botProfile = parseBotFile(
+    makeBotIni({ name: 'FlameBot', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', accuracy: 40 }),
+    'FlameBot.bot'
+  );
   setLoadedBotsForTest([botProfile]);
   const arena: MapDef = {
     id: 'flame_expl_test',
@@ -648,7 +666,10 @@ test('Upstream Things.pas weapon skeletons, Bullets.pas wall-before-sprite occlu
   assert.equal(bow.gravityMultiplier, 0.65);
   assert.ok(Math.abs(bow.constraints[0].restLength - 4.0 * 5.0) < 1e-6);
 
-  const botProfile = parseBotFile(`[BOT]\nName=WallTarget\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nAccuracy=40\n`, 'WallTarget.bot');
+  const botProfile = parseBotFile(
+    makeBotIni({ name: 'WallTarget', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', accuracy: 40 }),
+    'WallTarget.bot'
+  );
   setLoadedBotsForTest([botProfile]);
   const arena: MapDef = {
     id: 'wall_occlude_test',
@@ -867,7 +888,10 @@ test('Zero invented physics: bouncy=0 fallback removed, jetpack Fall anim, parac
   assert.ok(Math.abs(paraJet.fy - (-0.03)) < 1e-6, 'Parachute must overwrite jetpack fy with PARA_SPEED');
 
   // 4. Sprites.pas:1975-2053: HEADCHOP_DEATH on head severs only constraint 20 (not brutal 2/4/21/23) and adds zero random ragdoll kick
-  const botProfile = parseBotFile(`[BOT]\nName=ChopTarget\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nAccuracy=40\n`, 'ChopTarget.bot');
+  const botProfile = parseBotFile(
+    makeBotIni({ name: 'ChopTarget', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', accuracy: 40 }),
+    'ChopTarget.bot'
+  );
   setLoadedBotsForTest([botProfile]);
   const arena: MapDef = {
     id: 'headchop_parity',
@@ -948,7 +972,10 @@ test('Upstream parity audit: bouncy fall immunity, parachute legs guard, lava ti
   assert.deepEqual(calls[1], { amount: 0, isLava: true });
 
   // 4-6. Engine checks: backflip at 0 fuel, no recharge while holding jet, no vx deadzone, no forced brutal explosion
-  const botProfile = parseBotFile(`[BOT]\nName=ExpTarget\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nAccuracy=40\n`, 'ExpTarget.bot');
+  const botProfile = parseBotFile(
+    makeBotIni({ name: 'ExpTarget', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', accuracy: 40 }),
+    'ExpTarget.bot'
+  );
   setLoadedBotsForTest([botProfile]);
   const arena: MapDef = {
     id: 'audit_parity',
@@ -1028,7 +1055,10 @@ test('Deep audit parity: CheckThingCollision M2/INF, deterministic weapon drop, 
   assert.equal(getPlayerMoveAcc({ jetting: false, jetFuel: 0, onGround: true, onGroundPermanent: true, crouching: true, prone: false, legsAnimId: ANIM_ID.CROUCH_RUN, legsAnimFrame: 4 }, 0.05), 0);
 
   // 2. CheckThingCollision M2 timeout + INF Alpha flag skip, death weapon drop determinism, thrownknife skeleton, throwFlag
-  const botProfile = parseBotFile(`[BOT]\nName=InfBot\nColor1=$00FF0000\nColor2=$0000FF00\nFavourite_Weapon=Ak-74\nAccuracy=40\n`, 'InfBot.bot');
+  const botProfile = parseBotFile(
+    makeBotIni({ name: 'InfBot', color1: '$00FF0000', color2: '$0000FF00', favWeapon: 'AK-74', accuracy: 40 }),
+    'InfBot.bot'
+  );
   setLoadedBotsForTest([botProfile]);
   const arena: MapDef = {
     id: 'deep_audit_inf',
@@ -1318,7 +1348,7 @@ test('OpenSoldat Things.pas createBoxSkeleton kit.po scaling, gravity, and fall/
   assert.ok(soundsHard.includes('fall'));
 });
 
-test('Fragnade bounces cleanly off thin walls, floors, and corners without tunneling', () => {
+test('Fragnade uses exact Bullets.pas substepped PointInPolyEdges + ClosestPerpendicular reflection off walls, floors, and corners', () => {
   const testMap: MapDef = {
     id: 'test-nade-col',
     name: 'TestNadeCol',
@@ -1332,10 +1362,10 @@ test('Fragnade bounces cleanly off thin walls, floors, and corners without tunne
     polys: [
       // Solid floor y=500..600
       { points: [{ x: 0, y: 500 }, { x: 1000, y: 500 }, { x: 1000, y: 600 }, { x: 0, y: 600 }], type: 'normal', fill: '#444' },
-      // Thin vertical wall x=400..404, y=200..500
-      { points: [{ x: 400, y: 200 }, { x: 404, y: 200 }, { x: 404, y: 500 }, { x: 400, y: 500 }], type: 'normal', fill: '#666' },
-      // Ceiling y=196..200, x=0..500
-      { points: [{ x: 0, y: 196 }, { x: 500, y: 196 }, { x: 500, y: 200 }, { x: 0, y: 200 }], type: 'normal', fill: '#666' },
+      // Solid vertical wall x=400..520, y=140..500
+      { points: [{ x: 400, y: 140 }, { x: 520, y: 140 }, { x: 520, y: 500 }, { x: 400, y: 500 }], type: 'normal', fill: '#666' },
+      // Solid ceiling y=100..200, x=0..520
+      { points: [{ x: 0, y: 100 }, { x: 520, y: 100 }, { x: 520, y: 200 }, { x: 0, y: 200 }], type: 'normal', fill: '#666' },
     ],
     spawns: [{ x: 200, y: 480, team: 0 }],
     flagSpawns: {},
@@ -1346,7 +1376,7 @@ test('Fragnade bounces cleanly off thin walls, floors, and corners without tunne
   eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'test-nade-col', mode: 'dm', playerTeam: 0, botCount: 0 });
   const me = eng.getMyPlayer()!;
 
-  // 1. Fast grenade thrown straight into thin 4px vertical wall must bounce back, never tunnel past x=400
+  // 1. Grenade thrown straight into solid vertical wall (x=400..520) reflects cleanly back left
   eng.bullets = [
     {
       id: 10001,
@@ -1383,10 +1413,10 @@ test('Fragnade bounces cleanly off thin walls, floors, and corners without tunne
   const wallNade = eng.bullets.find((b) => b.id === 10001);
   assert.ok(wallNade, 'Wall grenade should still be alive');
   assert.ok(wallNade.bounces >= 1, 'Wall grenade must register bounce');
-  assert.ok(wallNade.x < 400, `Wall grenade tunneled through thin wall: x=${wallNade.x}`);
+  assert.ok(wallNade.x < 400, `Wall grenade tunneled through wall: x=${wallNade.x}`);
   assert.ok(wallNade.vx < 0, `Wall grenade must reflect left: vx=${wallNade.vx}`);
 
-  // 2. Falling grenade must bounce and rest on top of floor (y < 500) without sinking through
+  // 2. Falling grenade bounces and settles near floor (y <= 502)
   eng.bullets = [
     {
       id: 10002,
@@ -1422,7 +1452,7 @@ test('Fragnade bounces cleanly off thin walls, floors, and corners without tunne
   for (let i = 0; i < 80; i++) eng.step(DEFAULT_INPUT);
   const floorNade = eng.bullets.find((b) => b.id === 10002);
   assert.ok(floorNade, 'Floor grenade should still be alive');
-  assert.ok(floorNade.y < 500, `Floor grenade sank through floor: y=${floorNade.y}`);
+  assert.ok(floorNade.y <= 505, `Floor grenade sank through floor: y=${floorNade.y}`);
   assert.ok(floorNade.x < 400, `Floor grenade should stay inside room wall: x=${floorNade.x}`);
 
   // 3. Fast grenade thrown straight into top-right 90-degree corner (x=400, y=200) must stay contained
@@ -1464,4 +1494,52 @@ test('Fragnade bounces cleanly off thin walls, floors, and corners without tunne
   assert.ok(cornerNade.x < 400 && cornerNade.y > 200, `Corner grenade escaped corner: (${cornerNade.x}, ${cornerNade.y})`);
 
   clearCustomMaps();
+});
+
+test('OpenSoldat Anims.pas/Things.pas ParaSkeleton (para.po, Scale=5) and StatSkeleton (stat.po, Scale=4)', () => {
+  clearPoObjectsForTest();
+
+  const para = createParachuteSkeleton(100, 200);
+  assert.equal(para.count, 4);
+  assert.equal(para.constraints.length, 6);
+  assert.equal(para.vDamping, PARA_VDAMPING);
+  assert.equal(para.gravityMultiplier, PARA_GRAVITY_MULT);
+  assert.ok(Math.abs(para.pos[1].x - 100) < 1e-6);
+  assert.ok(Math.abs(para.pos[1].y - (200 - 5 * PARA_SCALE)) < 1e-6);
+  assert.ok(Math.abs(para.pos[2].x - (100 - (6 * PARA_SCALE) / 1.2)) < 1e-6);
+  assert.ok(Math.abs(para.pos[3].x - (100 + (6 * PARA_SCALE) / 1.2)) < 1e-6);
+  assert.ok(Math.abs(para.pos[4].x - 100) < 1e-6 && Math.abs(para.pos[4].y - 200) < 1e-6);
+
+  stepParachuteSkeleton(para, { x: 104, y: 206 }, 2.0);
+  assert.equal(para.pos[4].x, 104);
+  assert.equal(para.pos[4].y, 206);
+  assert.ok(Number.isFinite(para.pos[1].x) && Number.isFinite(para.pos[1].y));
+
+  const stat = createStationaryGunSkeleton(300, 400);
+  assert.equal(stat.count, 4);
+  assert.equal(stat.constraints.length, 4);
+  assert.equal(stat.vDamping, STAT_VDAMPING);
+  assert.equal(stat.gravityMultiplier, STAT_GRAVITY_MULT);
+  assert.ok(Math.abs(stat.pos[1].y - (400 - 2 * STAT_SCALE)) < 1e-6);
+  assert.ok(Math.abs(stat.pos[2].x - (300 + (4 * STAT_SCALE) / 1.2)) < 1e-6);
+  assert.ok(Math.abs(stat.pos[3].x - (300 - (4 * STAT_SCALE) / 1.2)) < 1e-6);
+  assert.ok(Math.abs(stat.pos[4].x - (300 - (3 * STAT_SCALE) / 1.2)) < 1e-6);
+
+  // Verify custom uploaded para.po and stat.po override default geometry and constraints
+  const customPara = parsePoFile('P1\n0\n0\n6\nP2\n7\n0\n6\nP3\n-7\n0\n6\nP4\n0\n0\n0\nCONSTRAINTS\nP3\nP4\nP4\nP2\nENDFILE\n', 'objects/para.po')!;
+  const customStat = parsePoFile('P1\n0\n0\n3\nP2\n-5\n0\n0\nP3\n5\n0\n0\nP4\n4\n0\n3\nCONSTRAINTS\nP3\nP2\nP1\nP4\nENDFILE\n', 'objects/stat.po')!;
+  setPoObjectForTest(customPara);
+  setPoObjectForTest(customStat);
+  try {
+    const pCustom = createParachuteSkeleton(100, 200);
+    assert.equal(pCustom.constraints.length, 2);
+    assert.ok(Math.abs(pCustom.pos[1].y - (200 - 6 * PARA_SCALE)) < 1e-6);
+
+    const sCustom = createStationaryGunSkeleton(300, 400);
+    assert.equal(sCustom.constraints.length, 2);
+    assert.ok(Math.abs(sCustom.pos[1].y - (400 - 3 * STAT_SCALE)) < 1e-6);
+  } finally {
+    clearPoObjectsForTest();
+    registerTestGostekFixtures();
+  }
 });

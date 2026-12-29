@@ -12,7 +12,7 @@ class SoundEngine {
   private masterGain: GainNode | null = null;
   private lastJetTick = 0;
   private grenadeEffectTimer = 0;
-  private distantBattle = true;
+  private distantBattle = false;
 
   private rawSoundBytes = new Map<string, ArrayBuffer>();
   private decodedSounds = new Map<string, AudioBuffer>();

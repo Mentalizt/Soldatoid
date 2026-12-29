@@ -288,11 +288,39 @@ export function renderGame(
         const spName = pt.sparkKind ?? (pt.kind === 'gib' ? 'stuff' : 'odprysk');
         const spImg = getSparkSprite(spName) ?? (pt.kind === 'debris' ? getSparkSprite('odprysk') : null);
         if (spImg) {
-          const needsTint = spName === 'skrawek' || spName === 'odprysk';
-          const toDraw = needsTint ? (tintSprite(spImg, `spark_${spName}_${pt.color}`, pt.color) ?? spImg) : spImg;
           const st = pt.sparkStyle ?? 0;
-          const debScale = st >= 44 && st <= 47 ? 0.7 : 1;
-          drawImgScaled(ctx, toDraw, `sparks-gfx/${spName}`, pt.x, pt.y, debScale, debScale, pt.rot ?? 0);
+          if (st === 38 || st === 39 || st === 53) {
+            ctx.globalAlpha = 105 / 255;
+            drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, 0);
+          } else if (st === 26 || st === 27) {
+            const col = st === 26 ? '#fffe35' : '#aaaaaa';
+            const tinted = tintSprite(spImg, `spark_${spName}_${col}`, col) ?? spImg;
+            ctx.globalAlpha = Math.max(0, Math.min(1, Math.min(l * 3 + 154, 255) / 255));
+            drawImgScaled(ctx, tinted, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+          } else if (st >= 40 && st <= 43) {
+            ctx.globalAlpha = Math.max(0, Math.min(1, Math.trunc(l + 10) / 255));
+            drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, (l * 8 * Math.PI) / 180);
+          } else if (st >= 44 && st <= 47) {
+            ctx.globalAlpha = Math.max(0, Math.min(1, (Math.trunc(l * 2) + 15) / 255));
+            drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y, 0.7, 0.7, pt.rot ?? 0);
+          } else if (st === 2) {
+            ctx.globalAlpha = Math.max(0, Math.min(1, l / 255));
+            drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+          } else if (st === 64) {
+            const sc64 = safeL / 35;
+            ctx.globalAlpha = Math.max(0, Math.min(1, Math.min(l * 2 + 185, 255) / 255));
+            drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y - 1 / sc64, sc64, sc64, pt.rot ?? 0);
+          } else if (st === 3) {
+            ctx.globalAlpha = Math.max(0, Math.min(1, (l * 3 + 10) / 255));
+            drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+          } else if (st === 1) {
+            ctx.globalAlpha = Math.max(0, Math.min(1, (l + 10) / 255));
+            drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+          } else {
+            const needsTint = spName === 'skrawek' || spName === 'odprysk';
+            const toDraw = needsTint ? (tintSprite(spImg, `spark_${spName}_${pt.color}`, pt.color) ?? spImg) : spImg;
+            drawImgScaled(ctx, toDraw, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+          }
         }
       }
     } else if (pt.kind === 'smoke' || pt.kind === 'fire' || pt.kind === 'jet') {
@@ -430,18 +458,6 @@ export function renderGame(
     drawMapEdges(ctx, map.polys, edgeTexImg, 1);
   }
 
-  // Weather drops (only drawn if matching sparks-gfx sprite is loaded from .smod)
-  if (theme.weather !== 'none' && engine.config.weatherEffects !== false) {
-    const weatherKey = theme.weather === 'rain' ? 'rain' : theme.weather === 'snow' ? 'snow' : 'sand';
-    const weatherSprite = getSparkSprite(weatherKey);
-    if (weatherSprite) {
-      ctx.save();
-      for (const d of engine.weatherDrops) {
-        drawImgScaled(ctx, weatherSprite, `sparks-gfx/${weatherKey}`, d.x, d.y, 1, 1, 0);
-      }
-      ctx.restore();
-    }
-  }
 
   // 10. Foreground .PMS scenery (level 2, exact GameRendering.pas:1057)
   if (map.scenery) {
@@ -475,7 +491,7 @@ export function renderGame(
   }
 
   // Minimap
-  if (engine.phase === 'playing' && engine.config.showMinimap) {
+  if (engine.phase === 'playing' && (engine.config.minimapAlpha ?? 90) > 0) {
     drawMinimap(ctx, engine, width, height);
   }
 
@@ -520,8 +536,16 @@ function getTintedSprite(
   if (!color || color === 'rgb(255, 255, 255)' || color === '#ffffff') return img;
   const cacheKey = `${key}|${color}|${w}x${h}`;
   const cached = SCENERY_TINT_CACHE.get(cacheKey);
-  if (cached) return cached;
-  if (SCENERY_TINT_CACHE.size > 240) SCENERY_TINT_CACHE.clear();
+  if (cached) {
+    // Refresh recency for LRU eviction
+    SCENERY_TINT_CACHE.delete(cacheKey);
+    SCENERY_TINT_CACHE.set(cacheKey, cached);
+    return cached;
+  }
+  if (SCENERY_TINT_CACHE.size >= 1200) {
+    const oldest = SCENERY_TINT_CACHE.keys().next().value;
+    if (oldest !== undefined) SCENERY_TINT_CACHE.delete(oldest);
+  }
   try {
     const off = document.createElement('canvas');
     off.width = Math.max(1, Math.round(w));
@@ -1534,8 +1558,13 @@ function drawStationaryGun(
   gun: StationaryGun,
   _ticks: number
 ): void {
+  const sk = gun.skeleton && gun.skeleton.pos.length > 4 ? gun.skeleton : null;
+  const p1 = sk?.pos[1];
+  const p2 = sk?.pos[2];
+  const p3 = sk?.pos[3];
+  const p4 = sk?.pos[4];
+
   ctx.save();
-  ctx.translate(gun.x, gun.y);
 
   const m2StatSprite = getWeaponSpriteByName(['m2-stat']);
   if (m2StatSprite) {
@@ -1545,14 +1574,28 @@ function drawStationaryGun(
       const sc = computeSpriteScale(sw, sh, 'weapons-gfx/m2-stat', false, false, m2StatSprite);
       const dw = sw * sc;
       const dh = sh * sc;
-      ctx.drawImage(m2StatSprite, -dw * 0.5, -dh, dw, dh);
+      if (p2 && p3) {
+        // Exact Things.pas:1218-1223: _p = (Pos3.X, Pos3.Y - 20), Roto = Angle2Points(Pos3, Pos2)
+        const baseAngle = Math.atan2(p2.y - p3.y, p2.x - p3.x);
+        ctx.save();
+        ctx.translate(p3.x, p3.y - 20);
+        ctx.rotate(baseAngle);
+        ctx.drawImage(m2StatSprite, 0, 0, dw, dh);
+        ctx.restore();
+      } else {
+        ctx.drawImage(m2StatSprite, gun.x - dw * 0.5, gun.y - dh, dw, dh);
+      }
     }
   }
 
   ctx.save();
-  ctx.translate(0, -13);
-  ctx.rotate(gun.angle);
-  const m2Facing: 1 | -1 = Math.cos(gun.angle) >= 0 ? 1 : -1;
+  // Exact Things.pas:1224-1235: pivot at (Pos1.X, Pos1.Y - 13) with anchor (5, 4), Angle2Points(Pos4, Pos1)
+  const pivotX = p1 ? p1.x : gun.x;
+  const pivotY = p1 ? p1.y - 13 : gun.y - 13;
+  const angle = p1 && p4 ? Math.atan2(p1.y - p4.y, p1.x - p4.x) : gun.angle;
+  const m2Facing: 1 | -1 = p1 && p4 ? (p4.x >= p1.x ? -1 : 1) : Math.cos(angle) >= 0 ? 1 : -1;
+  ctx.translate(pivotX, pivotY);
+  ctx.rotate(angle);
   const m2Sprite = getWeaponSpriteForFacing('m2', m2Facing);
   if (m2Sprite) {
     const sw = m2Sprite instanceof HTMLImageElement ? m2Sprite.naturalWidth : m2Sprite.width;
@@ -1567,7 +1610,7 @@ function drawStationaryGun(
       const m2Color = `rgb(255,${cg},${cb})`;
       const drawnM2 =
         gun.heat > 0
-          ? (tintSprite(m2Sprite, `m2_${m2Facing}_${gun.heat}`, m2Color) ?? m2Sprite)
+          ? (tintSprite(m2Sprite, `m2_${m2Facing}_${m2Color}`, m2Color) ?? m2Sprite)
           : m2Sprite;
       ctx.save();
       if (m2Facing === -1 && m2Sprite === getWeaponSprite('m2')) {
@@ -1656,11 +1699,16 @@ function drawSoldier(
     });
   }
 
-  // Parachute (Things.pas:1164-1215): draw gostek-gfx/para-rope and para/para2 when active
+  // Parachute (Things.pas:1164-1215): draw gostek-gfx/para-rope and para/para2 from ParaSkeleton (para.po)
   if (p.hasParachute) {
-    const ax = sk?.pos[10]?.x ?? px;
-    const ay = (sk?.pos[10]?.y ?? py - 22);
-    const canopyY = ay - 46;
+    const psk = p.paraSkeleton && p.paraSkeleton.pos.length > 4 ? p.paraSkeleton : null;
+    const pp1 = psk?.pos[1];
+    const pp2 = psk?.pos[2];
+    const pp3 = psk?.pos[3];
+    const pp4 = psk?.pos[4];
+    const ax = pp4?.x ?? sk?.pos[12]?.x ?? px;
+    const ay = pp4?.y ?? sk?.pos[12]?.y ?? py - 19.5;
+    const canopyY = ay - 25;
     const ropeImg = getGostekSprite(['para-rope']);
     const paraImg = getGostekSprite(['para']);
     const para2Img = getGostekSprite(['para2']);
@@ -1671,12 +1719,28 @@ function drawSoldier(
       const rh = ropeImg instanceof HTMLImageElement ? ropeImg.naturalHeight : ropeImg.height;
       if (rw > 0 && rh > 0) {
         const sc = computeSpriteScale(rw, rh, 'gostek-gfx/para-rope', false, false, ropeImg);
-        for (const tx of [-22, 0, 22]) {
-          const ang = Math.atan2(canopyY - ay, tx);
+        const targets =
+          pp1 && pp2 && pp3 && pp4
+            ? [
+                { x: pp2.x, y: pp2.y, rotOff: 0 },
+                { x: pp3.x, y: pp3.y, rotOff: -5 * (Math.PI / 180) },
+                { x: pp1.x, y: pp1.y, rotOff: 0 },
+              ]
+            : [
+                { x: ax - 25, y: canopyY, rotOff: 0 },
+                { x: ax + 25, y: canopyY, rotOff: -5 * (Math.PI / 180) },
+                { x: ax, y: canopyY, rotOff: 0 },
+              ];
+        for (const t of targets) {
+          const dx = t.x - ax;
+          const dy = t.y - ay;
+          const len = Math.hypot(dx, dy);
+          if (len <= 0.1) continue;
+          const ang = Math.atan2(dy, dx) + t.rotOff;
           ctx.save();
-          ctx.translate(ax, ay);
+          ctx.translate(ax, ay - 0.55);
           ctx.rotate(ang);
-          ctx.drawImage(ropeImg, 0, -rh * sc * 0.5, Math.hypot(tx, canopyY - ay), rh * sc);
+          ctx.drawImage(ropeImg, 0, -rh * sc * 0.55, len, rh * sc);
           ctx.restore();
         }
       }
@@ -1686,14 +1750,37 @@ function drawSoldier(
       const ph = paraImg instanceof HTMLImageElement ? paraImg.naturalHeight : paraImg.height;
       const p2w = para2Img instanceof HTMLImageElement ? para2Img.naturalWidth : para2Img.width;
       const p2h = para2Img instanceof HTMLImageElement ? para2Img.naturalHeight : para2Img.height;
-      const sc1 = computeSpriteScale(pw, ph, 'gostek-gfx/para', false, false, paraImg);
-      const sc2 = computeSpriteScale(p2w, p2h, 'gostek-gfx/para2', false, false, para2Img);
-      const dw1 = pw * sc1;
-      const dh1 = ph * sc1;
-      const dw2 = p2w * sc2;
-      const dh2 = p2h * sc2;
-      ctx.drawImage(para2Img, ax, canopyY - dh2 * 0.5, dw2, dh2);
-      ctx.drawImage(paraImg, ax - dw1, canopyY - dh1 * 0.5, dw1, dh1);
+      if (pp1 && pp2 && pp3) {
+        // Exact Things.pas:1185-1208: canopy scale = Length(Pos2 - Pos3) / 45.83 (skip if > 2)
+        const chuteScale = Math.hypot(pp2.x - pp3.x, pp2.y - pp3.y) / 45.83;
+        if (chuteScale <= 2) {
+          const sc1 = computeSpriteScale(pw, ph, 'gostek-gfx/para', false, false, paraImg) * chuteScale;
+          const sc2 = computeSpriteScale(p2w, p2h, 'gostek-gfx/para2', false, false, para2Img) * chuteScale;
+          const leftAng = Math.atan2(pp1.y - pp2.y, pp1.x - pp2.x);
+          const rightAng = Math.atan2(pp3.y - pp1.y, pp3.x - pp1.x);
+          // Chute 1 (left half: Pos2 -> Pos1)
+          ctx.save();
+          ctx.translate(pp2.x, pp2.y);
+          ctx.rotate(leftAng);
+          ctx.drawImage(paraImg, 0, -ph * sc1 * 0.5, pw * sc1, ph * sc1);
+          ctx.restore();
+          // Chute 2 (right half: Pos1 -> Pos3)
+          ctx.save();
+          ctx.translate(pp1.x, pp1.y);
+          ctx.rotate(rightAng);
+          ctx.drawImage(para2Img, 0, -p2h * sc2 * 0.5, p2w * sc2, p2h * sc2);
+          ctx.restore();
+        }
+      } else {
+        const sc1 = computeSpriteScale(pw, ph, 'gostek-gfx/para', false, false, paraImg);
+        const sc2 = computeSpriteScale(p2w, p2h, 'gostek-gfx/para2', false, false, para2Img);
+        const dw1 = pw * sc1;
+        const dh1 = ph * sc1;
+        const dw2 = p2w * sc2;
+        const dh2 = p2h * sc2;
+        ctx.drawImage(para2Img, ax, canopyY - dh2 * 0.5, dw2, dh2);
+        ctx.drawImage(paraImg, ax - dw1, canopyY - dh1 * 0.5, dw1, dh1);
+      }
     } else if (paraImg) {
       drawImgScaled(ctx, paraImg, 'gostek-gfx/para', ax, canopyY);
     }
@@ -1715,7 +1802,7 @@ function drawSoldier(
   }
 
   // Teammate name above head in team modes (OpenSoldat never draws floating names on enemies)
-  if (!isMe && me && me.team !== 0 && p.team === me.team && engine.config.showNames && p.bonus !== 'predator') {
+  if (!isMe && me && me.team !== 0 && p.team === me.team && p.bonus !== 'predator') {
     const tc = TEAM_COLORS[p.team];
     const labelX = sk?.pos[12] ? sk.pos[12].x : px;
     const labelY = sk?.pos[12] ? sk.pos[12].y - 16 : py - 42;
@@ -2293,11 +2380,14 @@ function drawMinimap(
   if (isSmall && engine.touchMode) {
     return; // Keep mobile screen uncluttered around twin-stick touch controls
   }
+  if (engine.map.width <= 0 || engine.map.height <= 0) return;
   const minimapAlpha = Math.min(1, Math.max(0, (engine.config.minimapAlpha ?? 90) / 100));
   const mw = isSmall ? 108 : 176;
   const mh = isSmall ? 48 : 80;
   const mx = width - mw - (isSmall ? 6 : 14);
   const my = isSmall ? 28 : height - mh - 14;
+  const ox = engine.map.minX ?? 0;
+  const oy = engine.map.minY ?? 0;
   const sx = mw / engine.map.width;
   const sy = mh / engine.map.height;
 
@@ -2316,8 +2406,8 @@ function drawMinimap(
     if (isBackgroundPolyType(poly.type)) continue;
     ctx.beginPath();
     poly.points.forEach((pt, idx) => {
-      if (idx === 0) ctx.moveTo(pt.x * sx, pt.y * sy);
-      else ctx.lineTo(pt.x * sx, pt.y * sy);
+      if (idx === 0) ctx.moveTo((pt.x - ox) * sx, (pt.y - oy) * sy);
+      else ctx.lineTo((pt.x - ox) * sx, (pt.y - oy) * sy);
     });
     ctx.closePath();
     ctx.fillStyle =
@@ -2333,7 +2423,7 @@ function drawMinimap(
     if (f.carrierId !== null) continue;
     if ((mMode === 'ctf' || mMode === 'inf') && !f.atHome) continue;
     ctx.fillStyle = f.team === 1 ? '#ff0000' : f.team === 2 ? '#1313ff' : '#ffff00';
-    ctx.fillRect(f.x * sx - 2.5, f.y * sy - 2.5, 5, 5);
+    ctx.fillRect((f.x - ox) * sx - 2.5, (f.y - oy) * sy - 2.5, 5, 5);
   }
 
   // Rambo bow on minimap (InterfaceGraphics.pas:2527-2532)
@@ -2341,7 +2431,7 @@ function drawMinimap(
     for (const pk of engine.pickups) {
       if (pk.active && pk.kind === 'bow') {
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(pk.x * sx - 2, pk.y * sy - 2, 4, 4);
+        ctx.fillRect((pk.x - ox) * sx - 2, (pk.y - oy) * sy - 2, 4, 4);
       }
     }
   }
@@ -2366,7 +2456,7 @@ function drawMinimap(
                 ? '#ffff00'
                 : '#00ff00';
     ctx.beginPath();
-    ctx.arc(p.x * sx, p.y * sy, isSelf ? 3.2 : 2.1, 0, Math.PI * 2);
+    ctx.arc((p.x - ox) * sx, (p.y - oy) * sy, isSelf ? 3.2 : 2.1, 0, Math.PI * 2);
     ctx.fill();
   }
 

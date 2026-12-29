@@ -25,9 +25,15 @@ import {
   KIT_SCALE,
   MAX_VELOCITY,
   MINMOVEDELTA,
+  PARA_GRAVITY_MULT,
+  PARA_SCALE,
   PARA_SPEED,
+  PARA_VDAMPING,
   PRONESPEED,
   ROLLSPEED,
+  STAT_GRAVITY_MULT,
+  STAT_SCALE,
+  STAT_VDAMPING,
   RUNSPEED,
   RUNSPEEDUP,
   SLIDELIMIT,
@@ -52,8 +58,12 @@ import {
   pointLineDistance,
   polyBlocksBullet,
   polyBlocksPlayer,
+  queryPolyIndicesAABB,
   teamCollides,
 } from './geometry';
+
+const POLY_CAND_SCRATCH: number[] = [];
+const BG_CAND_SCRATCH: number[] = [];
 import type {
   MapPoly,
   ParticleSystemState,
@@ -368,94 +378,31 @@ export function moveSkeleton(ps: ParticleSystemState, x: number, y: number, from
 // OpenSoldat Object Skeletons (Anims.pas:387-423, Sprites.pas:359-363, Things.pas)
 // =============================================================================
 
-// Exact opensoldat/base shared/objects/gostek.po (LoadPOObject Scale=3: P.X=-X*3/1.2, P.Y=-Z*3)
-const DEFAULT_GOSTEK_REST: Vec2[] = [
-  { x: 0, y: 0 }, // 0 unused
-  { x: -2.5, y: 0 }, // 1
-  { x: 2.5, y: 0 }, // 2
-  { x: 2.5, y: -4.5 }, // 3
-  { x: -2.5, y: -4.5 }, // 4
-  { x: -1.75, y: -9.6 }, // 5
-  { x: 1.75, y: -9.6 }, // 6
-  { x: 1.5, y: -12 }, // 7
-  { x: -1.5, y: -12 }, // 8
-  { x: 0, y: -16.5 }, // 9
-  { x: -2.5, y: -15 }, // 10
-  { x: 2.5, y: -15 }, // 11
-  { x: 0, y: -19.5 }, // 12
-  { x: -4.25, y: -13.8 }, // 13
-  { x: 4.25, y: -13.8 }, // 14
-  { x: 3.75, y: -10.5 }, // 15
-  { x: -3.75, y: -10.5 }, // 16
-  { x: -5, y: 0 }, // 17
-  { x: 5, y: 0 }, // 18
-  { x: 3.75, y: -9 }, // 19
-  { x: -3.75, y: -9 }, // 20
-  { x: -1.25, y: -3 }, // 21
-  { x: -1.25, y: 0 }, // 22
-  { x: 1.25, y: 0 }, // 23
-  { x: 1.25, y: -1.5 }, // 24
-];
-
 export function createGostekSkeleton(x: number, y: number, facing: 1 | -1 = 1): ParticleSystemState {
   const customPo = getPoObject('gostek');
   const scaledPo = customPo && customPo.pointCount >= 24 ? scalePoPoints(customPo, 3) : null;
-  const restPts = scaledPo ?? DEFAULT_GOSTEK_REST;
   const ps = createParticleSystem(24, GOSTEK_GRAVITY_MULT, 0.99, GOSTEK_VDAMPING, 1);
   // Inactive constraint padded at index 0 so Pascal constraint indices 1..30 match 1:1
   ps.constraints.push({ active: false, partA: 1, partB: 1, restLength: 1 });
   for (let i = 1; i <= 24; i++) {
-    const pt = restPts[i] ?? DEFAULT_GOSTEK_REST[i];
-    ps.pos[i] = { x: x + facing * pt.x, y: y + pt.y };
+    const pt = scaledPo?.[i];
+    ps.pos[i] = pt ? { x: x + facing * pt.x, y: y + pt.y } : { x, y };
     ps.oldPos[i] = { x: ps.pos[i].x, y: ps.pos[i].y };
   }
   // Sprites.pas:551,554 writes Pos[25] inside the fixed particle array
   ps.pos[25] = { ...ps.pos[5] };
   ps.oldPos[25] = { ...ps.oldPos[5] };
-  const addC = (a: number, b: number) => {
-    const da = restPts[a] ?? DEFAULT_GOSTEK_REST[a];
-    const db = restPts[b] ?? DEFAULT_GOSTEK_REST[b];
-    makeConstraint(ps, a, b, Math.hypot(db.x - da.x, db.y - da.y));
-  };
   if (customPo && scaledPo && customPo.constraints.length > 0) {
     for (const c of customPo.constraints) {
       if (c.a >= 1 && c.a <= 24 && c.b >= 1 && c.b <= 24) {
-        addC(c.a, c.b);
+        const da = scaledPo[c.a];
+        const db = scaledPo[c.b];
+        if (da && db) {
+          makeConstraint(ps, c.a, c.b, Math.hypot(db.x - da.x, db.y - da.y));
+        }
       }
     }
-    return ps;
   }
-  // Exact 30 constraints from opensoldat/base shared/objects/gostek.po (severable: 2, 4, 20, 21, 23)
-  addC(2, 3); // 1
-  addC(3, 6); // 2 (severable)
-  addC(6, 5); // 3
-  addC(5, 4); // 4 (severable)
-  addC(4, 1); // 5
-  addC(6, 7); // 6
-  addC(7, 8); // 7
-  addC(8, 5); // 8
-  addC(5, 7); // 9
-  addC(6, 8); // 10
-  addC(7, 9); // 11
-  addC(9, 8); // 12
-  addC(8, 10); // 13
-  addC(10, 9); // 14
-  addC(9, 11); // 15
-  addC(11, 7); // 16
-  addC(7, 10); // 17
-  addC(10, 11); // 18
-  addC(11, 8); // 19
-  addC(12, 9); // 20 (severable HEADCHOP)
-  addC(10, 13); // 21 (severable BRUTAL)
-  addC(13, 16); // 22
-  addC(11, 14); // 23 (severable BRUTAL)
-  addC(14, 15); // 24
-  addC(20, 16); // 25
-  addC(18, 2); // 26
-  addC(1, 17); // 27
-  addC(19, 15); // 28
-  addC(22, 21); // 29
-  addC(24, 23); // 30
   return ps;
 }
 
@@ -518,6 +465,87 @@ export function createBoxSkeleton(
     makeConstraint(ps, 1, 4);
     makeConstraint(ps, 4, 2);
     makeConstraint(ps, 3, 1);
+  }
+  moveSkeleton(ps, x, y, false);
+  return ps;
+}
+
+/**
+ * Exact Anims.pas:407 & Things.pas:476-485 ParaSkeleton loaded from objects/para.po (Scale=5.0).
+ * para.po: P1(0,0,5), P2(6,0,5), P3(-6,0,5), P4(0,0,0)
+ * constraints: (3,4),(4,2),(2,1),(3,1),(3,2),(1,4)
+ */
+export function createParachuteSkeleton(x: number, y: number): ParticleSystemState {
+  const customPo = getPoObject('para');
+  const scaledPo = customPo && customPo.pointCount >= 4 ? scalePoPoints(customPo, PARA_SCALE) : null;
+  const ps = createParticleSystem(4, PARA_GRAVITY_MULT, 0.99, PARA_VDAMPING, 1);
+  ps.pos[1] = scaledPo?.[1] ? { ...scaledPo[1] } : { x: 0, y: -5 * PARA_SCALE };
+  ps.pos[2] = scaledPo?.[2] ? { ...scaledPo[2] } : { x: (-6 * PARA_SCALE) / 1.2, y: -5 * PARA_SCALE };
+  ps.pos[3] = scaledPo?.[3] ? { ...scaledPo[3] } : { x: (6 * PARA_SCALE) / 1.2, y: -5 * PARA_SCALE };
+  ps.pos[4] = scaledPo?.[4] ? { ...scaledPo[4] } : { x: 0, y: 0 };
+  for (let i = 1; i <= 4; i++) ps.oldPos[i] = { ...ps.pos[i] };
+  if (customPo && scaledPo && customPo.constraints.length > 0) {
+    for (const c of customPo.constraints) {
+      if (c.a >= 1 && c.a <= 4 && c.b >= 1 && c.b <= 4) makeConstraint(ps, c.a, c.b);
+    }
+  } else {
+    makeConstraint(ps, 3, 4);
+    makeConstraint(ps, 4, 2);
+    makeConstraint(ps, 2, 1);
+    makeConstraint(ps, 3, 1);
+    makeConstraint(ps, 3, 2);
+    makeConstraint(ps, 1, 4);
+  }
+  moveSkeleton(ps, x, y, false);
+  return ps;
+}
+
+/**
+ * Exact Things.pas:1020-1035 parachute Verlet update attached to player head (Skeleton.Pos[12]).
+ */
+export function stepParachuteSkeleton(
+  skeleton: ParticleSystemState,
+  headPos: Vec2,
+  ownerVy: number
+): void {
+  skeleton.pos[4].x = headPos.x;
+  skeleton.pos[4].y = headPos.y;
+  skeleton.forces[1].y += -ownerVy;
+  doVerletStep(skeleton);
+  skeleton.pos[4].x = headPos.x;
+  skeleton.pos[4].y = headPos.y;
+  if (skeleton.pos[3].x < skeleton.pos[4].x) {
+    const tmp = { ...skeleton.pos[4] };
+    skeleton.pos[4] = { ...skeleton.pos[3] };
+    skeleton.oldPos[4] = { ...skeleton.pos[3] };
+    skeleton.pos[3] = { ...tmp };
+    skeleton.oldPos[3] = { ...tmp };
+  }
+}
+
+/**
+ * Exact Anims.pas:409 & Things.pas:539-550 StatSkeleton loaded from objects/stat.po (Scale=4.0).
+ * stat.po: P1(0,0,2), P2(-4,0,0), P3(4,0,0), P4(3,0,2)
+ * constraints: (3,2),(2,1),(1,3),(1,4)
+ */
+export function createStationaryGunSkeleton(x: number, y: number): ParticleSystemState {
+  const customPo = getPoObject('stat');
+  const scaledPo = customPo && customPo.pointCount >= 4 ? scalePoPoints(customPo, STAT_SCALE) : null;
+  const ps = createParticleSystem(4, STAT_GRAVITY_MULT, 0.99, STAT_VDAMPING, 1);
+  ps.pos[1] = scaledPo?.[1] ? { ...scaledPo[1] } : { x: 0, y: -2 * STAT_SCALE };
+  ps.pos[2] = scaledPo?.[2] ? { ...scaledPo[2] } : { x: (4 * STAT_SCALE) / 1.2, y: 0 };
+  ps.pos[3] = scaledPo?.[3] ? { ...scaledPo[3] } : { x: (-4 * STAT_SCALE) / 1.2, y: 0 };
+  ps.pos[4] = scaledPo?.[4] ? { ...scaledPo[4] } : { x: (-3 * STAT_SCALE) / 1.2, y: -2 * STAT_SCALE };
+  for (let i = 1; i <= 4; i++) ps.oldPos[i] = { ...ps.pos[i] };
+  if (customPo && scaledPo && customPo.constraints.length > 0) {
+    for (const c of customPo.constraints) {
+      if (c.a >= 1 && c.a <= 4 && c.b >= 1 && c.b <= 4) makeConstraint(ps, c.a, c.b);
+    }
+  } else {
+    makeConstraint(ps, 3, 2);
+    makeConstraint(ps, 2, 1);
+    makeConstraint(ps, 1, 3);
+    makeConstraint(ps, 1, 4);
   }
   moveSkeleton(ps, x, y, false);
   return ps;
@@ -630,7 +658,9 @@ export function bgTestBigPolyCenter(bg: BackgroundState, pos: Vec2, polys: MapPo
   if (bg.status !== BACKGROUND_TRANSITION) return;
   if (bg.polyIdx === BACKGROUND_POLY_UNKNOWN) {
     let found = BACKGROUND_POLY_NONE;
-    for (let i = 0; i < polys.length; i++) {
+    const count = queryPolyIndicesAABB(polys, pos.x, pos.y, pos.x, pos.y, BG_CAND_SCRATCH);
+    for (let k = 0; k < count; k++) {
+      const i = BG_CAND_SCRATCH[k];
       if ((polys[i].type === 'backgroundWall' || polys[i].type === 'backgroundTransition') && pointInPoly(pos.x, pos.y, polys[i].points)) {
         found = i;
         break;
@@ -708,13 +738,6 @@ export function updateGostekJoints(
     skeleton.oldPos[i].y = skeleton.pos[i].y;
   }
 
-  // Fallback pose offsets (when .poa is absent)
-  const legT = (legsAnim.currFrame - 1) / Math.max(1, getAnimNumFrames(legsAnim.id) - 1);
-  const phase = legT * Math.PI * 2;
-  const isCrouch = positionMode === 1;
-  const isProne = positionMode === 2;
-  const isRoll = legsAnim.id === ANIM_ID.ROLL || legsAnim.id === ANIM_ID.ROLL_BACK;
-
   const legJoints = new Set([1, 2, 3, 4, 5, 6, 17, 18]);
   for (let i = 1; i <= 20; i++) {
     if (legJoints.has(i)) {
@@ -722,27 +745,6 @@ export function updateGostekJoints(
       if (p) {
         skeleton.pos[i].x = posX + facing * p.x;
         skeleton.pos[i].y = posY + p.y;
-      } else if (isProne) {
-        const scoot = legsAnim.id === ANIM_ID.PRONE_MOVE ? Math.sin(phase) * 2.5 : 0;
-        const dx = DEFAULT_GOSTEK_REST[i].y * 0.85 - scoot;
-        skeleton.pos[i].x = posX + facing * (dx + 6);
-        skeleton.pos[i].y = posY - 2 + (i % 2 === 0 ? 1 : -1);
-      } else if (isRoll) {
-        const a = (legsAnim.id === ANIM_ID.ROLL ? 1 : -1) * legT * Math.PI * 2 * facing;
-        const rx = DEFAULT_GOSTEK_REST[i].x;
-        const ry = DEFAULT_GOSTEK_REST[i].y + 8;
-        skeleton.pos[i].x = posX + rx * Math.cos(a) - ry * Math.sin(a);
-        skeleton.pos[i].y = posY - 8 + rx * Math.sin(a) + ry * Math.cos(a);
-      } else {
-        const stride =
-          legsAnim.id === ANIM_ID.RUN || legsAnim.id === ANIM_ID.RUN_BACK || legsAnim.id === ANIM_ID.CROUCH_RUN || legsAnim.id === ANIM_ID.CROUCH_RUN_BACK
-            ? Math.sin(phase) * (i === 1 || i === 3 || i === 17 ? 5.2 : -5.2)
-            : legsAnim.id === ANIM_ID.JUMP_SIDE
-              ? (i === 1 || i === 3 ? -3.5 : 3.5)
-              : 0;
-        const crouchSquish = isCrouch ? 0.58 : 1.0;
-        skeleton.pos[i].x = posX + facing * (DEFAULT_GOSTEK_REST[i].x + stride);
-        skeleton.pos[i].y = posY + DEFAULT_GOSTEK_REST[i].y * crouchSquish;
       }
     }
   }
@@ -753,20 +755,6 @@ export function updateGostekJoints(
       if (p) {
         skeleton.pos[i].x = posX + facing * p.x;
         skeleton.pos[i].y = (skeleton.pos[6].y - (posY - bodyY)) + posY + p.y;
-      } else if (isProne) {
-        const tilt = DEFAULT_GOSTEK_REST[i].y + 13;
-        skeleton.pos[i].x = posX + facing * (-tilt * 0.85);
-        skeleton.pos[i].y = posY - 4;
-      } else if (isRoll) {
-        const a = (bodyAnim.id === ANIM_ID.ROLL ? 1 : -1) * legT * Math.PI * 2 * facing;
-        const rx = DEFAULT_GOSTEK_REST[i].x;
-        const ry = DEFAULT_GOSTEK_REST[i].y + 10;
-        skeleton.pos[i].x = posX + rx * Math.cos(a) - ry * Math.sin(a);
-        skeleton.pos[i].y = posY - 10 + rx * Math.sin(a) + ry * Math.cos(a);
-      } else {
-        const crouchDy = isCrouch ? 7 : 0;
-        skeleton.pos[i].x = posX + facing * DEFAULT_GOSTEK_REST[i].x;
-        skeleton.pos[i].y = posY + DEFAULT_GOSTEK_REST[i].y + crouchDy;
       }
     }
   }
@@ -1379,7 +1367,9 @@ export function checkSpriteMapCollision(
   const pos: Vec2 = { x: probeX + s.vx, y: probeY + s.vy };
   bgTestBigPolyCenter(s.bgState, pos, polys);
 
-  for (let w = 0; w < polys.length; w++) {
+  const candCount = queryPolyIndicesAABB(polys, pos.x, pos.y, pos.x, pos.y, POLY_CAND_SCRATCH);
+  for (let c = 0; c < candCount; c++) {
+    const w = POLY_CAND_SCRATCH[c];
     const poly = polys[w];
     if (!spritePolyAllowed(poly, s.team, s.holdedThing)) continue;
 
@@ -1503,17 +1493,32 @@ export function checkSpriteRadiusMapCollision(
   ticks: number,
   cb?: SpecialPolyCallbacks
 ): boolean {
+  const startY = y - 3;
   let sx = x;
-  let sy = y - 3;
+  let sy = startY;
   const speed = Math.hypot(s.vx, s.vy);
   const detAcc = Math.min(60, Math.max(1, Math.trunc(speed)));
   const stepX = s.vx / detAcc;
   const stepY = s.vy / detAcc;
 
+  const endX = x + s.vx;
+  const endY = startY + s.vy;
+  const pad = SPRITE_COL_RADIUS + 1;
+  const candCount = queryPolyIndicesAABB(
+    polys,
+    (x < endX ? x : endX) - pad,
+    (startY < endY ? startY : endY) - pad,
+    (x > endX ? x : endX) + pad,
+    (startY > endY ? startY : endY) + pad,
+    POLY_CAND_SCRATCH
+  );
+  if (candCount === 0) return false;
+
   for (let z = 0; z < detAcc; z++) {
     sx += stepX;
     sy += stepY;
-    for (let w = 0; w < polys.length; w++) {
+    for (let c = 0; c < candCount; c++) {
+      const w = POLY_CAND_SCRATCH[c];
       const poly = polys[w];
       if (!spritePolyAllowed(poly, s.team, s.holdedThing)) continue;
       const normals = getPolyInNormals(poly);
@@ -1554,18 +1559,21 @@ export function checkSpriteMapVerticesCollision(
   ticks: number,
   cb?: SpecialPolyCallbacks
 ): boolean {
-  for (let w = 0; w < polys.length; w++) {
+  const rSq = r * r;
+  const candCount = queryPolyIndicesAABB(polys, x - r, y - r, x + r, y + r, POLY_CAND_SCRATCH);
+  for (let c = 0; c < candCount; c++) {
+    const w = POLY_CAND_SCRATCH[c];
     const poly = polys[w];
     if (!spritePolyAllowed(poly, s.team, s.holdedThing)) continue;
     for (let i = 0; i < poly.points.length; i++) {
       const vert = poly.points[i];
-      if (dist(vert.x, vert.y, x, y) < r) {
+      const dx = x - vert.x;
+      const dy = y - vert.y;
+      if (dx * dx + dy * dy < rSq) {
         if (bgTest(s.bgState, poly, w)) continue;
         if (!hasCollided) {
           handleSpecialPolyTypes(poly.type, { x, y }, s.holdedThing, ticks, cb);
         }
-        const dx = x - vert.x;
-        const dy = y - vert.y;
         const dl = Math.hypot(dx, dy) || 1;
         s.x += dx / dl;
         s.y += dy / dl;
@@ -1674,8 +1682,9 @@ export function stepPlayerPhysics(
 
 // Sprites.pas:887,894 calls Map.RayCast(LegVector, LegVector, LegDistance, 10) with default Player=False, Bullet=True, Team=0
 export function pointSolidProbe(x: number, y: number, polys: MapPoly[]): boolean {
-  for (let w = 0; w < polys.length; w++) {
-    const poly = polys[w];
+  const candCount = queryPolyIndicesAABB(polys, x, y, x, y, POLY_CAND_SCRATCH);
+  for (let c = 0; c < candCount; c++) {
+    const poly = polys[POLY_CAND_SCRATCH[c]];
     if (!polyBlocksBullet(poly, 0)) continue;
     if (pointInPoly(x, y, poly.points)) return true;
   }
@@ -1702,7 +1711,9 @@ export function checkSkeletonMapCollision(
   const pos: Vec2 = { x: x - 1, y: y + 4 };
   bgTestBigPolyCenter(bgState, pos, polys);
 
-  for (let w = 0; w < polys.length; w++) {
+  const candCount = queryPolyIndicesAABB(polys, pos.x, pos.y, pos.x, pos.y, POLY_CAND_SCRATCH);
+  for (let c = 0; c < candCount; c++) {
+    const w = POLY_CAND_SCRATCH[c];
     const poly = polys[w];
     if (!spritePolyAllowed(poly, team, 0)) continue;
     if (pointInPolyEdges(pos.x, pos.y, poly)) {
@@ -1719,7 +1730,9 @@ export function checkSkeletonMapCollision(
   if (hit) {
     const pos2: Vec2 = { x, y: y + 1 };
     bgTestBigPolyCenter(bgState, pos2, polys);
-    for (let w = 0; w < polys.length; w++) {
+    const candCount2 = queryPolyIndicesAABB(polys, pos2.x, pos2.y, pos2.x, pos2.y, POLY_CAND_SCRATCH);
+    for (let c = 0; c < candCount2; c++) {
+      const w = POLY_CAND_SCRATCH[c];
       const poly = polys[w];
       if (poly.type === 'background' || poly.type === 'onlyBullets') continue;
       if (pointInPolyEdges(pos2.x, pos2.y, poly)) {
@@ -1775,7 +1788,9 @@ export function checkThingMapCollision(
   const pos: Vec2 = { x, y };
   bgTestBigPolyCenter(bgState, pos, polys);
 
-  for (let w = 0; w < polys.length; w++) {
+  const candCount = queryPolyIndicesAABB(polys, pos.x, pos.y, pos.x, pos.y, POLY_CAND_SCRATCH);
+  for (let c = 0; c < candCount; c++) {
+    const w = POLY_CAND_SCRATCH[c];
     const poly = polys[w];
     // Exact Things.pas:1374-1392
     if (!isFlag && ownerTeam !== 0 && !teamCollides(poly, ownerTeam, false)) {
