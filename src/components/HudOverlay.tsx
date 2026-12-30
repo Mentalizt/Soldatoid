@@ -34,11 +34,17 @@ function formatTime(sec: number): string {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
+const SPRITE_DATA_URL_CACHE = new WeakMap<HTMLCanvasElement, string>();
+
 function spriteToDataUrl(sprite: HTMLImageElement | HTMLCanvasElement | null): string | null {
   if (!sprite) return null;
   if (sprite instanceof HTMLImageElement) return sprite.src || null;
+  const cached = SPRITE_DATA_URL_CACHE.get(sprite);
+  if (cached !== undefined) return cached || null;
   try {
-    return sprite.toDataURL();
+    const url = sprite.toDataURL();
+    SPRITE_DATA_URL_CACHE.set(sprite, url);
+    return url;
   } catch {
     return null;
   }
@@ -870,7 +876,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               >
                 Weapons
               </button>
-              {onOpenCommands && !hud.isReplay ? (
+              {onOpenCommands ? (
                 <button
                   type="button"
                   onClick={onOpenCommands}

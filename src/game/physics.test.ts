@@ -388,7 +388,11 @@ test('Verlet Flag, DroppedWeapon, and Ragdoll severing + CheckThingCollision bul
     alphaFlag.skeleton.pos[2].x > beforeFlagTopX + 1.0 && alphaFlag.skeleton.pos[2].x < beforeFlagTopX + 3.0,
     `Bullet CheckThingCollision must push flag by velDiff * push * THING_PUSH_MULTIPLIER, got delta=${alphaFlag.skeleton.pos[2].x - beforeFlagTopX}`
   );
-  assert.ok((alphaFlag.collideCount ?? 0) > 0, 'Flag collision cooldown must activate after bullet push');
+  const pushedBullet = eng.bullets.find((bul) => bul.id === 9001);
+  assert.ok(
+    pushedBullet?.thingCollisions?.some((tc) => tc.thingId === -(alphaFlag.team + 1) && tc.cooldownEnd > eng.ticks),
+    'Per-bullet thingCollisions cooldown must activate after bullet push (Bullets.pas:2021-2040)'
+  );
 
   // Dropped weapon Verlet spin & rest
   me.activeSlot = 'primary';

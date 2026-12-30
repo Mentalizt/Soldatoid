@@ -1,5 +1,8 @@
 {
   "name": "OpenSoldat Web",
   "description": "Fast-paced 2D side-view tactical arena shooter ported from OpenSoldat 1.8.0 with jet boots, classic arsenal, polygon maps, bot AI, Deathmatch, Team Match, CTF, and Rambo Match.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

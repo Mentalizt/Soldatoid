@@ -12,7 +12,6 @@ import {
   type ImportProgress,
 } from './game/assetPack';
 import { DEFAULT_CONFIG, TICK_DT } from './game/constants';
-import { DEMO_RECORD_INTERVAL_TICKS, loadDemoRecord } from './game/demoRecorder';
 import { InputState, SoldatEngine } from './game/engine';
 import { MAPS, pickPreferredMapForMode } from './game/maps';
 import { renderGame } from './game/renderer';
@@ -489,21 +488,6 @@ export const App: React.FC = () => {
     inputRef.current.instantThrowWeapon = true;
   };
 
-  const handleWatchDemo = async (demoId: string) => {
-    const rec = await loadDemoRecord(demoId);
-    if (!rec || !engineRef.current) return;
-    setCommandMenuOpen(false);
-    setChatOpen(false);
-    engineRef.current.loadDemoReplay(rec);
-  };
-
-  const formatReplayTime = (frameIdx: number) => {
-    const sec = Math.floor((frameIdx * DEMO_RECORD_INTERVAL_TICKS) / 60);
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m}:${String(s).padStart(2, '0')}`;
-  };
-
   return (
     <div
       className={`fixed inset-0 w-full h-full overflow-hidden bg-black ${
@@ -528,7 +512,6 @@ export const App: React.FC = () => {
           onChange={updateConfig}
           onStart={handleStart}
           onOpenWeapons={() => engineRef.current?.toggleWeaponMenu(true)}
-          onWatchDemo={(demoId) => void handleWatchDemo(demoId)}
         />
       )}
 
@@ -592,7 +575,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {hud?.phase === 'playing' && !hud.isReplay && !hud.weaponMenuOpen && !chatOpen && !commandMenuOpen && touchEnabled && (
+      {hud?.phase === 'playing' && !hud.weaponMenuOpen && !chatOpen && !commandMenuOpen && touchEnabled && (
         <TouchControls
           inputRef={inputRef}
           onSmartUse={handleSmartUse}
@@ -600,61 +583,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {hud?.isReplay && hud.replay && (
-        <div className="fixed bottom-2 left-1/2 -translate-x-1/2 z-30 w-[94vw] max-w-[600px] bg-black/85 border border-[#f4c76c]/50 px-3 py-2 flex flex-col gap-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
-          <div className="flex items-center justify-between gap-2 text-[11px] font-mono-hud text-[#f2eee0]">
-            <span className="truncate">
-              REPLAY · {hud.replay.mapName}{' '}
-              <span className="text-[#f4c76c] uppercase">({hud.replay.mode})</span>
-            </span>
-            <span className="shrink-0 tabular-nums text-[#cfd9cc]">
-              {formatReplayTime(hud.replay.frameIndex)} / {formatReplayTime(Math.max(0, hud.replay.totalFrames - 1))}
-            </span>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0, hud.replay.totalFrames - 1)}
-            value={hud.replay.frameIndex}
-            onChange={(e) => engineRef.current?.seekReplay(Number(e.target.value))}
-            className="w-full accent-[#e07d2a] cursor-pointer"
-          />
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setReplayPaused(!hud.replay!.paused)}
-                className="soldat-btn-primary min-h-[30px] px-3 text-[11px] font-bold text-white cursor-pointer"
-              >
-                {hud.replay.paused ? 'Play' : 'Pause'}
-              </button>
-              {[0, 0.5, 1, 2, 4, 10].map((spd) => (
-                <button
-                  key={spd}
-                  type="button"
-                  onClick={() => engineRef.current?.setReplaySpeed(spd)}
-                  className={`min-h-[30px] px-1.5 text-[10px] font-mono-hud border cursor-pointer ${
-                    hud.replay!.speed === spd
-                      ? 'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
-                      : 'bg-black/50 border-white/20 text-[#dce5d8]'
-                  }`}
-                >
-                  {spd}x
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => engineRef.current?.stopReplay()}
-              className="soldat-btn min-h-[30px] px-3 text-[11px] font-bold text-[#ffb5b5] cursor-pointer"
-            >
-              Exit
-            </button>
-          </div>
-        </div>
-      )}
-
-      {hud && hud.phase !== 'menu' && !hud.isReplay && commandMenuOpen && (
+      {hud && hud.phase !== 'menu' && commandMenuOpen && (
         <CommandVoteModal
           hud={hud}
           onSendCommand={(cmd) => engineRef.current?.sendChatOrCommand(cmd)}

@@ -850,10 +850,11 @@ export function getPlayerMoveAcc(
     legsAnimId?: number;
     legsAnimFrame?: number;
   },
-  moveAccVal: number
+  moveAccVal: number,
+  botDifficulty: number = BOTS_DIFFICULTY
 ): number {
   if (moveAccVal <= 0) return 0;
-  if (p.isBot && BOTS_DIFFICULTY < 50) return 0;
+  if (p.isBot && botDifficulty < 50) return 0;
   const legsId = p.legsAnimId ?? (p.prone ? ANIM_ID.PRONE : p.crouching ? ANIM_ID.CROUCH : ANIM_ID.STAND);
   const legsFrame =
     p.legsAnimFrame ?? (p.prone ? getAnimNumFrames(ANIM_ID.PRONE) : p.crouching ? getAnimNumFrames(ANIM_ID.CROUCH) : 1);

@@ -63,6 +63,7 @@ export const FLAG_HOLDING_FORCEUP = -14;
 export const FLAG_STAND_FORCEUP = -16;
 export const FLAG_PART_RADIUS = 10;
 export const SPRITE_RADIUS = 16;
+export const BULLETTIME_MINDISTANCE = 320;
 export const MINMOVEDELTA = 0.63;
 export const PARA_SPEED = -0.5 * GRAVITY;
 export const PARA_DISTANCE = 500;
@@ -116,6 +117,7 @@ export const WAVERESPAWN_TIME_MULTIPLIER = 1; // Constants.pas:221 WAVERESPAWN_T
 export const SPARK_GRAVITY_MULT = 1 / 1.4; // Anims.pas:402 SparkParts.GravityMultiplier
 export const SPARK_EDAMPING = 0.998; // Anims.pas:403 SparkParts.EDamping
 export const SPARK_SURFACECOEF = 0.700; // Sprites.pas:43 SPARK_SURFACECOEF
+export const MAX_SPARKS = 558; // Sprites.pas:33 MAX_SPARKS
 export const DEFAULT_VOTE_PERCENT = 60; // Cvar.pas:960 sv_votepercent default
 export const SURVIVAL_RESPAWNTIME = 300; // SECOND * 5
 export const DEFAULT_MAX_GRENADES = 2; // sv_maxgrenades default
@@ -151,6 +153,14 @@ export const M2GUN_OVERAIM = 4;
 export const M2GUN_OVERHEAT = 18;
 export const GUNRESISTTIME = 60 * 20; // Constants.pas:126 SECOND * 20
 export const ONFIRE_TIME = 60 * 4; // Constants.pas:266 SECOND * 4
+export const LESSBLEED_TIME = 60 * 2; // Constants.pas:264 SECOND * 2
+export const NOBLEED_TIME = 60 * 5; // Constants.pas:265 SECOND * 5
+export const BLOOD_RANDOM_NORMAL = 10; // Constants.pas:170
+export const BLOOD_RANDOM_LOW = 22; // Constants.pas:171
+export const BLOOD_RANDOM_HIGH = 6; // Constants.pas:172
+export const FIRE_RANDOM_HIGH = 30; // Constants.pas:177
+export const FIRE_RANDOM_NORMAL = 50; // Constants.pas:178
+export const FIRE_RANDOM_LOW = 70; // Constants.pas:179
 export const DEFAULT_INTEREST_TIME = 60 * 5 + 50; // Constants.pas:150 SECOND * 5 + 50
 export const FLAG_INTEREST_TIME = 60 * 25; // Constants.pas:151 SECOND * 25
 export const BOW_INTEREST_TIME = 60 * 41 + 40; // Constants.pas:152 SECOND * 41 + 40
@@ -309,5 +319,4 @@ export const DEFAULT_CONFIG = {
   showChat: true,
   chatLength: 6,
   killFeedLength: 15,
-  demoAutoRecord: false, // Cvar.pas:804 demo_autorecord default
 };

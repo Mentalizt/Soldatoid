@@ -3903,7 +3903,7 @@ test('OpenSoldat GitHub sync: extended .bot keys, Dummy bots, Berserker self-dmg
   assert.equal(dummyCtrl.right, false);
   assert.equal(dummyCtrl.up, false);
 
-  // 3. Berserker does not multiply self-damage (Sprites.pas:3348 Who <> Num)
+  // 3. Authoritative server Sprites.pas:3346-3350: Berserker multiplies self-damage by 4
   me.alive = true;
   me.health = 100;
   me.vest = 0;
@@ -3911,7 +3911,7 @@ test('OpenSoldat GitHub sync: extended .bot keys, Dummy bots, Berserker self-dmg
   (tmEng as unknown as {
     applyDamage: (v: typeof me, amt: number, att: number, w: 'fragnade', z: 'chest', x: number, y: number, br: boolean) => void;
   }).applyDamage(me, 20, me.id, 'fragnade', 'chest', me.x, me.y, false);
-  assert.equal(me.health, 80, 'Berserker must NOT 4x self-damage');
+  assert.equal(me.health, 20, 'Authoritative server Berserker must 4x self-damage (Sprites.pas:3346-3350)');
 
   // 4. Charlie/Delta scoring & authentic endMatch messages
   (tmEng as unknown as { handleKill: (v: typeof deltaBot, aid: number, w: 'ak74', hs: boolean, br: boolean) => void }).handleKill(
@@ -5377,10 +5377,10 @@ test('OpenSoldat parity: fireWeapon muzzle formula, wall collision shift, and M2
   const smoke = eng.particles.find((pt) => pt.kind === 'smoke' && pt.sparkKind === 'lilsmoke');
   assert.ok(smoke, 'M2 shot must emit lilsmoke spark');
   const bvx0 = m2Left!.vx / 0.99;
-  assert.ok(Math.abs(smoke!.vx - bvx0 * 0.1 * 0.94) < 0.01, 'M2 smoke vx must start at Norm * 0.1 per Things.pas:2273');
+  assert.ok(Math.abs(smoke!.vx - bvx0 * 0.1 * 0.998) < 0.01, 'M2 smoke vx must start at Norm * 0.1 with SparkParts EDamping 0.998 per Things.pas:2273 & Anims.pas:403');
   assert.ok(
-    Math.abs(smoke!.x - (m2Left!.startX + bvx0 + smoke!.vx)) < 0.01,
-    'M2 smoke x must spawn at Pos + Norm per Things.pas:2272'
+    Math.abs(smoke!.x - (m2Left!.startX + bvx0 + bvx0 * 0.1)) < 0.01,
+    'M2 smoke x must spawn at Pos + Norm and step with Parts.pas Euler order (Pos += Vel before EDamping)'
   );
 
   clearCustomMaps();
@@ -7102,69 +7102,36 @@ test('Sparks.pas collision uses SPARK_SURFACECOEF=0.700, spawns secondary sparks
   clearCustomMaps();
 });
 
-test('Match demo replay supports load, pause, speed, seek, and exit; startVote handles restart/map/kick', () => {
+test('Paused weapon selection updates loadout immediately and startVote handles restart/map', () => {
   clearCustomMaps();
-  const mapA = makeFlatTestMap('demo_map_a');
-  const mapB = makeFlatTestMap('demo_map_b');
+  const mapA = makeFlatTestMap('vote_map_a');
+  const mapB = makeFlatTestMap('vote_map_b');
   registerCustomMap(mapA);
   registerCustomMap(mapB);
 
   const eng = new SoldatEngine(
-    { ...DEFAULT_CONFIG, mapId: 'demo_map_a', mode: 'dm', botCount: 0, demoAutoRecord: false },
+    { ...DEFAULT_CONFIG, mapId: 'vote_map_a', mode: 'dm', botCount: 0 },
     () => {}
   );
-  eng.startMatch();
+  eng.startMatch({ primaryWeapon: 'eagle', secondaryWeapon: 'knife' });
+  eng.setPaused(true);
+  assert.equal(eng.phase, 'paused');
 
-  const idleInput: InputState = {
-    left: false, right: false, up: false, down: false, prone: false, jet: false,
-    fire: false, fireJustPressed: false, grenade: false, grenadeJustReleased: false,
-    reload: false, switchWeapon: false, dropWeapon: false,
-    mouseX: 400, mouseY: 300, jumpJustPressed: false,
-  };
+  eng.toggleWeaponMenu(true);
+  assert.equal(eng.weaponMenuOpen, true, 'Weapons button inside pause menu must open WeaponMenu');
 
-  const f0 = eng.captureDemoFrame();
-  f0.alphaScore = 1;
-  const f1 = eng.captureDemoFrame();
-  f1.alphaScore = 5;
-  const f2 = eng.captureDemoFrame();
-  f2.alphaScore = 9;
-
-  eng.loadDemoReplay({
-    id: 'demo_test_1',
-    mapId: 'demo_map_a',
-    mapName: mapA.name,
-    mode: 'dm',
-    realistic: false,
-    createdAt: Date.now(),
-    durationSec: 2,
-    frameCount: 3,
-    sizeBytes: 100,
-    myPlayerId: eng.myPlayerId,
-    frames: [f0, f1, f2],
-  });
-
-  assert.equal(eng.isReplay, true);
-  assert.equal(eng.alphaScore, 1);
-
-  eng.setReplaySpeed(2);
-  eng.step(idleInput);
-  assert.equal(eng.alphaScore, 5, 'speed 2x at 30fps replay cadence advances 1 frame per 60Hz tick');
-
-  eng.setReplayPaused(true);
-  eng.step(idleInput);
-  assert.equal(eng.alphaScore, 5, 'paused replay must not advance');
-
-  eng.seekReplay(2);
-  assert.equal(eng.alphaScore, 9, 'seekReplay must jump to requested frame');
-
-  eng.stopReplay();
-  assert.equal(eng.isReplay, false);
-  assert.equal(eng.phase, 'menu');
+  eng.selectLoadout('ak74', 'colt', true);
+  assert.equal(eng.weaponMenuOpen, false, 'confirming loadout closes WeaponMenu');
+  const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+  assert.equal(me.selectedPrimaryId, 'ak74', 'paused loadout selection updates primary');
+  assert.equal(me.selectedSecondaryId, 'colt', 'paused loadout selection updates secondary');
+  assert.equal(me.primary.id, 'ak74', 'paused loadout applies primary weapon immediately');
+  assert.equal(me.secondary.id, 'colt', 'paused loadout applies secondary weapon immediately');
 
   // Vote system checks
-  eng.startMatch({ mapId: 'demo_map_a' });
-  eng.startVote('map', 'demo_map_b');
-  assert.equal(eng.map.id, 'demo_map_b', 'map vote must switch map offline');
+  eng.setPaused(false);
+  eng.startVote('map', 'vote_map_b');
+  assert.equal(eng.map.id, 'vote_map_b', 'map vote must switch map offline');
 
   eng.startVote('restart');
   assert.equal(eng.phase, 'playing', 'restart vote must restart match');

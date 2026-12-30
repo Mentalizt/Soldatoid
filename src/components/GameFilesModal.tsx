@@ -7,7 +7,6 @@ import {
   type AssetPackSummary,
   type ImportProgress,
 } from '../game/assetPack';
-import { deleteDemoRecord, listDemoRecords, type DemoMeta } from '../game/demoRecorder';
 import { MAPS, pickPreferredMapForMode } from '../game/maps';
 import type { GameMode } from '../game/types';
 
@@ -18,7 +17,6 @@ interface GameFilesPanelProps {
   selectedMapId: string;
   onSelectMap: (mapId: string) => void;
   onAfterSelectMap?: () => void;
-  onWatchDemo?: (demoId: string) => void;
 }
 
 interface GameFilesModalProps {
@@ -26,7 +24,6 @@ interface GameFilesModalProps {
   selectedMapId: string;
   onSelectMap: (mapId: string) => void;
   onClose?: () => void;
-  onWatchDemo?: (demoId: string) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -40,7 +37,6 @@ export const GameFilesPanel: React.FC<GameFilesPanelProps> = ({
   selectedMapId,
   onSelectMap,
   onAfterSelectMap,
-  onWatchDemo,
 }) => {
   const folderRef = useRef<HTMLInputElement | null>(null);
   const filesRef = useRef<HTMLInputElement | null>(null);
@@ -49,44 +45,11 @@ export const GameFilesPanel: React.FC<GameFilesPanelProps> = ({
   const [status, setStatus] = useState<{ text: string; isError: boolean } | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [demos, setDemos] = useState<DemoMeta[]>([]);
-  const [demosLoading, setDemosLoading] = useState(false);
-  const [confirmDeleteDemoId, setConfirmDeleteDemoId] = useState<string | null>(null);
-
-  const refreshDemos = async () => {
-    setDemosLoading(true);
-    try {
-      const list = await listDemoRecords();
-      setDemos(list);
-    } catch {
-      setDemos([]);
-    } finally {
-      setDemosLoading(false);
-    }
-  };
 
   useEffect(() => {
     setSummary(getAssetSummary());
-    void refreshDemos();
     return onAssetPackChange(() => setSummary(getAssetSummary()));
   }, []);
-
-  const handleDeleteDemo = async (id: string) => {
-    setConfirmDeleteDemoId(null);
-    try {
-      await deleteDemoRecord(id);
-      setDemos((prev) => prev.filter((d) => d.id !== id));
-    } catch {
-      setStatus({ text: 'Failed to delete recording.', isError: true });
-    }
-  };
-
-  const formatDuration = (sec: number): string => {
-    const s = Math.max(0, Math.round(sec));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${m}:${String(r).padStart(2, '0')}`;
-  };
 
   const handleImport = async (files: FileList | File[]) => {
     if (!files || files.length === 0) return;
@@ -293,89 +256,6 @@ export const GameFilesPanel: React.FC<GameFilesPanelProps> = ({
         </section>
       )}
 
-      {/* Saved Match Recordings (Demos) */}
-      <section className="space-y-1.5 pt-2 border-t border-white/10">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-bold text-[#f2eee0]">Match Recordings</h3>
-          <button
-            type="button"
-            onClick={() => void refreshDemos()}
-            className="soldat-btn min-h-[28px] px-2.5 text-[11px] font-bold text-[#dce5d8] cursor-pointer"
-          >
-            Refresh
-          </button>
-        </div>
-        {demosLoading ? (
-          <p className="text-[11px] text-[#9aa898]">Loading recordings...</p>
-        ) : demos.length === 0 ? (
-          <p className="text-[11px] text-[#9aa898] bg-[#080808] border border-white/10 px-2.5 py-2">
-            No recordings yet. Enable <span className="text-[#f4c76c]">Record Match (Demo)</span> in Options.
-          </p>
-        ) : (
-          <div className="space-y-1 max-h-[190px] overflow-y-auto pr-0.5">
-            {demos.map((d) => (
-              <div
-                key={d.id}
-                className="flex flex-wrap items-center justify-between gap-2 bg-[#080808] border border-white/15 px-2.5 py-1.5"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-[#f2eee0] truncate">
-                    {d.mapName}{' '}
-                    <span className="text-[10px] font-mono-hud text-[#f4c76c] uppercase">
-                      {d.mode}{d.realistic ? '·R' : ''}
-                    </span>
-                  </div>
-                  <div className="text-[10px] text-[#9aa898] font-mono-hud tabular-nums">
-                    {formatDuration(d.durationSec)} · {formatBytes(d.sizeBytes)} ·{' '}
-                    {new Date(d.createdAt).toLocaleDateString()}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {onWatchDemo && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onWatchDemo(d.id);
-                        onAfterSelectMap?.();
-                      }}
-                      className="soldat-btn-primary min-h-[30px] px-2.5 text-[11px] font-bold text-white cursor-pointer"
-                    >
-                      Watch
-                    </button>
-                  )}
-                  {confirmDeleteDemoId === d.id ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteDemo(d.id)}
-                        className="min-h-[30px] px-2 text-[11px] font-bold text-white bg-[#992626] border border-[#ef4444]/70 cursor-pointer"
-                      >
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteDemoId(null)}
-                        className="min-h-[30px] px-2 text-[11px] font-bold text-[#d4ded2] bg-black/45 border border-white/20 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteDemoId(d.id)}
-                      className="min-h-[30px] px-2 text-[11px] font-bold text-[#ffb5b5] bg-[#4d1818]/55 border border-[#ef4444]/40 hover:border-[#ef4444] cursor-pointer"
-                    >
-                      Delete
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
       {/* Footer: Releases link + safe clear */}
       <section className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/10">
         <a
@@ -426,7 +306,6 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
   selectedMapId,
   onSelectMap,
   onClose,
-  onWatchDemo,
 }) => {
   return (
     <div
@@ -455,7 +334,6 @@ export const GameFilesModal: React.FC<GameFilesModalProps> = ({
             selectedMapId={selectedMapId}
             onSelectMap={onSelectMap}
             onAfterSelectMap={onClose}
-            onWatchDemo={onWatchDemo}
           />
         </div>
       </div>

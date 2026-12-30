@@ -265,6 +265,7 @@ export interface Player {
   hasCigar?: 0 | 5 | 10;
   idleTime?: number;
   idleRandom?: number;
+  canMercy?: boolean;
   binkAccum: number;
   invulnTimer: number;
   visible?: number;
@@ -415,6 +416,7 @@ export interface Bullet {
   bounces: number;
   whizzed?: boolean;
   stuck?: boolean;
+  thingCollisions?: { thingId: number; cooldownEnd: number }[];
   hitBodyId?: number;
   noCollision?: number;
   trail: Vec2[];
@@ -455,6 +457,7 @@ export interface Particle {
     | 'minismoke'
     | 'puff'
     | 'lilfire'
+    | 'jetfire'
     | 'smoke'
     | 'helmet'
     | 'hat'
@@ -469,14 +472,6 @@ export interface Particle {
   vrot?: number;
   text?: string;
   weaponId?: WeaponId;
-}
-
-export interface BloodDecal {
-  x: number;
-  y: number;
-  r: number;
-  alpha: number;
-  color: string;
 }
 
 export interface ParticleConstraintState {
@@ -691,7 +686,6 @@ export interface GameConfig {
   showChat?: boolean;
   chatLength?: number;
   killFeedLength?: number;
-  demoAutoRecord?: boolean;
 }
 
 export type AppPhase = 'menu' | 'playing' | 'paused' | 'ended';
@@ -777,15 +771,5 @@ export interface HudSnapshot {
     bravoHome: boolean;
     bravoCarried: boolean;
     htfCarrierTeam?: TeamId;
-  };
-  isReplay?: boolean;
-  replay?: {
-    id: string;
-    mapName: string;
-    mode: GameMode;
-    frameIndex: number;
-    totalFrames: number;
-    paused: boolean;
-    speed: number;
   };
 }

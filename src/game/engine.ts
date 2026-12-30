@@ -11,6 +11,9 @@ import {
   BASE_RADIUS,
   BERSERKERBONUSTIME,
   BERSERKERBONUS_RANDOM,
+  BLOOD_RANDOM_HIGH,
+  BLOOD_RANDOM_LOW,
+  BLOOD_RANDOM_NORMAL,
   BONUS_MESSAGE_COLOR,
   BOTS_DIFFICULTY,
   BOW_INTEREST_TIME,
@@ -20,6 +23,7 @@ import {
   BULLET_DAMPING,
   BULLET_GRAVITY_MULTIPLIER,
   BULLET_TIMEOUT,
+  BULLETTIME_MINDISTANCE,
   BULLETTRAIL,
   CAMSPEED,
   CAPTURE_MESSAGE_COLOR,
@@ -55,6 +59,9 @@ import {
   DIST_VERY_FAR,
   EXPLOSION_DEADIMPACT_MULTIPLY,
   EXPLOSION_IMPACT_MULTIPLY,
+  FIRE_RANDOM_HIGH,
+  FIRE_RANDOM_LOW,
+  FIRE_RANDOM_NORMAL,
   FLAG_INTEREST_TIME,
   FLAG_PART_RADIUS,
   FLAG_RADIUS,
@@ -78,6 +85,7 @@ import {
   KILL_MESSAGE_COLOR,
   KILLMESSAGEWAIT,
   KIT_RADIUS,
+  LESSBLEED_TIME,
   LONGER_IDLETIME,
   M2BULLET_TIMEOUT,
   M2GUN_OVERAIM,
@@ -86,11 +94,13 @@ import {
   M79TRAIL,
   MAX_FOV,
   MAX_INACCURACY,
+  MAX_SPARKS,
   MELEE_DIST,
   MELEE_TIMEOUT,
   MIN_FOV,
   MULTIKILL_INTERVAL,
   MULTIKILL_MESSAGES,
+  NOBLEED_TIME,
   ONFIRE_TIME,
   PARA_DISTANCE,
   PART_RADIUS,
@@ -163,21 +173,10 @@ import {
   stepThingVerlet,
   updateGostekJoints,
 } from './physics';
-import {
-  cloneDemoData,
-  DEMO_MAX_FRAMES,
-  DEMO_MIN_FRAMES_TO_SAVE,
-  DEMO_RECORD_INTERVAL_TICKS,
-  saveDemoRecord,
-  type DemoFrame,
-  type DemoMeta,
-  type DemoRecord,
-} from './demoRecorder';
 import { getMapById, MAPS } from './maps';
 import type {
   AppPhase,
   BigMessage,
-  BloodDecal,
   Bullet,
   ChatMessage,
   DroppedWeapon,
@@ -206,6 +205,13 @@ import {
   PRIMARY_WEAPON_IDS,
   SECONDARY_WEAPON_IDS,
 } from './weapons';
+
+// Exact Sparks.pas:136-141 hoisted out of updateParticles to avoid per-tick Set allocations
+const SPARK_NONEULER_STYLE = new Set([12, 13, 14, 15, 17, 24, 25, 28, 29, 31, 36, 37, 50, 54, 56, 60]);
+const SPARK_COLLIDABLE_STYLE = new Set([
+  2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 16, 18, 19, 20, 21, 22, 23, 30, 32, 33, 34,
+  40, 41, 42, 43, 48, 49, 51, 52, 57, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+]);
 
 export interface InputState {
   left: boolean;
@@ -241,7 +247,6 @@ export class SoldatEngine {
   public players: Player[] = [];
   public bullets: Bullet[] = [];
   public particles: Particle[] = [];
-  public decals: BloodDecal[] = [];
   public ragdolls: Ragdoll[] = [];
   public droppedWeapons: DroppedWeapon[] = [];
   public pickups: PickupItem[] = [];
@@ -287,19 +292,6 @@ export class SoldatEngine {
   private waveRespawnCounter = 1;
   public bulletTimeTimer = 0;
   private bulletTimeSubTick = 0;
-  private recordingFrames: DemoFrame[] = [];
-  private recordingTickCounter = 0;
-  private recordingActive = false;
-  private recordingSaved = false;
-  public isReplay = false;
-  private replayId = '';
-  private replayMapName = '';
-  private replayMode: GameMode = 'dm';
-  private replayFrames: DemoFrame[] = [];
-  private replayFrameIndex = 0;
-  private replayPaused = false;
-  private replaySpeed = 1;
-  private replayAccumulator = 0;
 
   constructor(config: GameConfig, onHudUpdate: (snap: HudSnapshot) => void) {
     this.config = { ...config };
@@ -370,12 +362,6 @@ export class SoldatEngine {
   }
 
   public setupDemoMatch(): void {
-    void this.finalizeAndSaveDemo();
-    this.isReplay = false;
-    this.replayFrames = [];
-    this.replayFrameIndex = 0;
-    this.replayPaused = false;
-    this.replayAccumulator = 0;
     this.phase = 'menu';
     this.weaponMenuOpen = false;
     this.scoreboardOpen = false;
@@ -428,15 +414,6 @@ export class SoldatEngine {
     sound.setVolume(startVol / 100);
     sound.setDistantBattle(Boolean(this.config.distantBattle));
 
-    this.isReplay = false;
-    this.replayFrames = [];
-    this.replayFrameIndex = 0;
-    this.replayPaused = false;
-    this.replayAccumulator = 0;
-    this.recordingFrames = [];
-    this.recordingTickCounter = 0;
-    this.recordingSaved = false;
-    this.recordingActive = Boolean(this.config.demoAutoRecord);
     this.map = getMapById(this.config.mapId);
     this.config.mapId = this.map.id;
     this.phase = 'playing';
@@ -582,7 +559,7 @@ export class SoldatEngine {
   }
 
   public toggleWeaponMenu(force?: boolean): void {
-    if (this.phase !== 'playing' && this.phase !== 'menu') return;
+    if (this.phase !== 'playing' && this.phase !== 'paused' && this.phase !== 'menu') return;
     this.weaponMenuOpen = force !== undefined ? force : !this.weaponMenuOpen;
     this.emitHud();
   }
@@ -592,7 +569,7 @@ export class SoldatEngine {
     const allowedSecondary = this.resolveAllowedWeapon(secondary, 'secondary');
     this.config.primaryWeapon = allowedPrimary;
     this.config.secondaryWeapon = allowedSecondary;
-    if (this.phase === 'playing') {
+    if (this.phase === 'playing' || this.phase === 'paused') {
       const me = this.getMyPlayer();
       if (me) {
         me.selectedPrimaryId = allowedPrimary;
@@ -619,7 +596,6 @@ export class SoldatEngine {
     this.players = [];
     this.bullets = [];
     this.particles = [];
-    this.decals = [];
     this.ragdolls = [];
     this.droppedWeapons = [];
     this.killFeed = [];
@@ -966,6 +942,7 @@ export class SoldatEngine {
       hasCigar: 0,
       idleTime: DEFAULT_IDLETIME,
       idleRandom: -1,
+      canMercy: true,
       binkAccum: 0,
       invulnTimer: ceaseFire,
       visible: this.config.realistic ? 0 : 45,
@@ -1187,6 +1164,7 @@ export class SoldatEngine {
     p.hasCigar = 0;
     p.idleTime = DEFAULT_IDLETIME;
     p.idleRandom = -1;
+    p.canMercy = true;
     // Exact Sprites.pas:3738-3750 OnStartUse smoke/cigar idle pose override for bots
     if (p.isBot && p.bot.onStartUse !== undefined && p.bot.onStartUse !== 255) {
       if (p.bot.onStartUse === 1) {
@@ -1296,31 +1274,28 @@ export class SoldatEngine {
       ? createParachuteSkeleton(p.skeleton?.pos[12]?.x ?? p.x, p.skeleton?.pos[12]?.y ?? p.y - 19.5)
       : undefined;
 
-    // Spawn puff (Sparks.pas:317, 429)
-    for (let i = 0; i < 10; i++) {
-      const a = Math.random() * Math.PI * 2;
-      this.particles.push({
-        x: p.x,
-        y: p.y - 16,
-        vx: Math.cos(a) * (1 + Math.random() * 2),
-        vy: Math.sin(a) * (1 + Math.random() * 2) - 0.5,
-        size: 4 + Math.random() * 4,
-        color: p.shirtColor,
-        alpha: 0.65,
-        life: 0,
-        maxLife: 18 + Math.random() * 14,
-        gravity: -0.02,
-        drag: 0.92,
-        kind: 'smoke',
-        sparkKind: 'spawnspark',
-        sparkStyle: 61,
-        scale: 0.5,
-        rot: Math.random() * Math.PI * 2,
-      });
+    // Exact Sprites.pas:3782-3787: SFX_SPAWN for other sprites + single spark 25 (life=33)
+    if (this.phase === 'playing' && p.id !== this.myPlayerId) {
+      sound.playSpawn(this.getAttenuation(p.x, p.y));
     }
-    if (this.phase === 'playing') {
-      sound.playSpawn(p.id === this.myPlayerId ? 1 : this.getAttenuation(p.x, p.y));
-    }
+    this.particles.push({
+      x: p.x,
+      y: p.y,
+      vx: p.vx,
+      vy: p.vy,
+      size: 6,
+      color: p.shirtColor,
+      alpha: 1,
+      life: 0,
+      maxLife: 33,
+      gravity: GRAVITY * SPARK_GRAVITY_MULT,
+      drag: SPARK_EDAMPING,
+      kind: 'smoke',
+      sparkKind: 'spawnspark',
+      sparkStyle: 25,
+      scale: 1,
+      rot: 0,
+    });
   }
 
   public getMyPlayer(): Player | undefined {
@@ -1332,32 +1307,6 @@ export class SoldatEngine {
   }
 
   public step(input: InputState): void {
-    if (this.isReplay) {
-      this.updateWeather();
-      if (!this.replayPaused && this.replayFrames.length > 0) {
-        const baseRate = 1 / DEMO_RECORD_INTERVAL_TICKS;
-        this.replayAccumulator += baseRate * this.replaySpeed;
-        let stepped = false;
-        while (this.replayAccumulator >= 1) {
-          this.replayAccumulator -= 1;
-          if (this.replayFrameIndex < this.replayFrames.length - 1) {
-            this.replayFrameIndex++;
-            stepped = true;
-          } else {
-            this.replayPaused = true;
-            this.replayAccumulator = 0;
-            stepped = true;
-            break;
-          }
-        }
-        if (stepped) {
-          this.applyDemoFrame(this.replayFrames[this.replayFrameIndex]);
-          this.emitHud();
-        }
-      }
-      return;
-    }
-
     if (this.phase === 'paused' || this.phase === 'ended') {
       this.updateWeather();
       return;
@@ -1463,24 +1412,59 @@ export class SoldatEngine {
         }
       }
 
-      // Exact Sprites.pas:796-824, 2210-2231: OnFire is visual fire/smoke only (no DOT damage in OpenSoldat)
+      // Exact Sprites.pas:796-825: OnFire visual fire/smoke sparks (Style 36 plomyk, Style 37 blacksmoke)
       if (p.onFireTimer > 0) {
         p.onFireTimer--;
-        if (Math.random() < 0.55) {
-          this.particles.push({
-            x: p.x + (Math.random() - 0.5) * 14,
-            y: p.y - 8 - Math.random() * 20,
-            vx: (Math.random() - 0.5) * 0.8,
-            vy: -1.4 - Math.random() * 1.4,
-            size: 4 + Math.random() * 5,
-            color: Math.random() > 0.4 ? '#ff8b1f' : '#ffdf4d',
-            alpha: 0.9,
-            life: 0,
-            maxLife: 16 + Math.random() * 12,
-            gravity: -0.05,
-            drag: 0.96,
-            kind: 'fire',
-          });
+        const fireFactor = Math.max(1, Math.round(ONFIRE_TIME / 80)); // 3
+        let rndFire = FIRE_RANDOM_NORMAL;
+        if (this.particles.length > 170) rndFire = FIRE_RANDOM_LOW;
+        if (this.particles.length < 17) rndFire = FIRE_RANDOM_HIGH;
+        if ((this.config.maxParticles ?? 557) < MAX_SPARKS - 10) rndFire *= 2;
+        if (p.skeleton) {
+          for (let j = 1; j <= 20; j++) {
+            if (j % fireFactor === 0 && p.skeleton.active[j]) {
+              const jp = p.skeleton.pos[j];
+              const jvx = (jp.x - p.skeleton.oldPos[j].x) * 0.3;
+              const jvy = (jp.y - p.skeleton.oldPos[j].y) * 0.3;
+              if (Math.floor(Math.random() * rndFire) === 0) {
+                this.particles.push({
+                  x: jp.x,
+                  y: jp.y + 3,
+                  vx: jvx,
+                  vy: jvy,
+                  size: 3.5,
+                  color: '#ff8b1f',
+                  alpha: 1,
+                  life: 0,
+                  maxLife: 35,
+                  gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                  drag: SPARK_EDAMPING,
+                  kind: 'fire',
+                  sparkStyle: 36,
+                  sparkKind: 'plomyk',
+                });
+                if (Math.floor(Math.random() * 8) === 0) sound.playOnFire(this.getAttenuation(p.x, p.y));
+                if (Math.floor(Math.random() * 2) === 0) sound.playFireCrack(this.getAttenuation(p.x, p.y));
+              } else if (Math.floor(Math.random() * Math.max(1, Math.trunc(rndFire / 3))) === 0) {
+                this.particles.push({
+                  x: jp.x,
+                  y: jp.y + 3,
+                  vx: jvx,
+                  vy: jvy,
+                  size: 3.5,
+                  color: '#3a3530',
+                  alpha: 1,
+                  life: 0,
+                  maxLife: 75,
+                  gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                  drag: SPARK_EDAMPING,
+                  kind: 'smoke',
+                  sparkStyle: 37,
+                  sparkKind: 'blacksmoke',
+                });
+              }
+            }
+          }
         }
       }
 
@@ -1489,22 +1473,105 @@ export class SoldatEngine {
         p.health = Math.min(p.maxHealth, p.health + 1);
       }
 
-      // Exact Sprites.pas:1235: low-health bleeding drips below HURT_HEALTH (25)
-      if (p.health < HURT_HEALTH && Math.random() < 0.14) {
-        this.particles.push({
-          x: p.x + (Math.random() - 0.5) * 8,
-          y: p.y - 12 - Math.random() * 12,
-          vx: p.vx * 0.3 + (Math.random() - 0.5) * 0.6,
-          vy: -0.2,
-          size: 2 + Math.random() * 1.5,
-          color: '#b81414',
-          alpha: 0.9,
-          life: 0,
-          maxLife: 32,
-          gravity: GRAVITY * 1.1,
-          drag: 0.99,
-          kind: 'blood',
-        });
+      // Exact Sprites.pas:1202-1247: BONUS_BERSERKER, BONUS_FLAMEGOD, and low-health hurt bleeding
+      const lowSparksBudget = (this.config.maxParticles ?? 557) < MAX_SPARKS - 10;
+      if (p.bonus === 'berserker' && p.skeleton?.active[19]) {
+        const p19 = p.skeleton.pos[19];
+        const op19 = p.skeleton.oldPos[19];
+        const rndB = lowSparksBudget ? 2 * BLOOD_RANDOM_HIGH : BLOOD_RANDOM_HIGH;
+        if (Math.floor(Math.random() * rndB) === 0) {
+          this.particles.push({
+            x: p19.x - 5 + Math.floor(Math.random() * 11),
+            y: p19.y - 5 + Math.floor(Math.random() * 11),
+            vx: p19.x - op19.x,
+            vy: p19.y - op19.y - 1.38,
+            size: 3,
+            color: '#cf1616',
+            alpha: 1,
+            life: 0,
+            maxLife: 55 - Math.floor(Math.random() * 20),
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'blood',
+            sparkStyle: 5,
+          });
+        }
+      }
+      if (p.bonus === 'flamegod' && p.skeleton?.active[19]) {
+        const p19 = p.skeleton.pos[19];
+        const op19 = p.skeleton.oldPos[19];
+        const rndF = lowSparksBudget ? 2 * BLOOD_RANDOM_HIGH : BLOOD_RANDOM_HIGH;
+        if (Math.floor(Math.random() * rndF) === 0) {
+          this.particles.push({
+            x: p19.x - 5 + Math.floor(Math.random() * 11),
+            y: p19.y - 5 + Math.floor(Math.random() * 11),
+            vx: p19.x - op19.x,
+            vy: p19.y - op19.y - 1.38,
+            size: 3.5,
+            color: '#ff8b1f',
+            alpha: 1,
+            life: 0,
+            maxLife: 40 - Math.floor(Math.random() * 10),
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'fire',
+            sparkStyle: 36,
+            sparkKind: 'plomyk',
+          });
+        }
+      }
+      if (p.health < HURT_HEALTH && p.skeleton?.active[5]) {
+        const p5 = p.skeleton.pos[5];
+        const op5 = p.skeleton.oldPos[5];
+        const rndHurt = lowSparksBudget ? 2 * BLOOD_RANDOM_NORMAL : BLOOD_RANDOM_NORMAL;
+        if (Math.floor(Math.random() * rndHurt) === 0) {
+          this.particles.push({
+            x: p5.x + 2,
+            y: p5.y,
+            vx: p5.x - op5.x,
+            vy: p5.y - op5.y,
+            size: 2,
+            color: '#b81414',
+            alpha: 1,
+            life: 0,
+            maxLife: 65 - Math.floor(Math.random() * 10),
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'blood',
+            sparkStyle: 4,
+          });
+        }
+      }
+
+      // Exact Sprites.pas:1284-1311: HasCigar = 10 periodic smoke puffs every 160 ticks
+      if (p.hasCigar === 10 && this.ticks % 160 === 0 && p.skeleton?.active[9]) {
+        const p9 = p.skeleton.pos[9];
+        const emitCigarPuff = (dx: number, vy: number) => {
+          this.particles.push({
+            x: p9.x + p.facing * dx,
+            y: p9.y - 2,
+            vx: 0,
+            vy,
+            size: 3.5,
+            color: '#d8dcd8',
+            alpha: 1,
+            life: 0,
+            maxLife: 55,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'smoke',
+            sparkStyle: 31,
+            sparkKind: 'lilsmoke',
+          });
+        };
+        emitCigarPuff(4, -0.75);
+        if (Math.floor(Math.random() * 2) === 0) {
+          emitCigarPuff(4.1, -0.69);
+          sound.playSmoke(this.getAttenuation(p.x, p.y));
+          if (Math.floor(Math.random() * 2) === 0) {
+            emitCigarPuff(3.9, -0.81);
+          }
+        }
       }
 
       // Determine controls (player or bot)
@@ -1553,18 +1620,6 @@ export class SoldatEngine {
     const chatCap = Math.max(0, Math.min(50, this.config.chatLength ?? 6));
     this.killFeed = kfCap === 0 ? [] : this.killFeed.filter((k) => now - k.timestamp < 9000).slice(-kfCap);
     this.chatMessages = chatCap === 0 ? [] : this.chatMessages.filter((c) => now - c.timestamp < 14000).slice(-chatCap);
-
-    // Record compact match demo frame if enabled (demo_autorecord)
-    if (this.phase === 'playing' && this.recordingActive && !this.isReplay) {
-      this.recordingTickCounter++;
-      if (
-        this.recordingTickCounter >= DEMO_RECORD_INTERVAL_TICKS &&
-        this.recordingFrames.length < DEMO_MAX_FRAMES
-      ) {
-        this.recordingTickCounter = 0;
-        this.recordingFrames.push(this.captureDemoFrame());
-      }
-    }
 
     // Check HUD emit
     this.hudThrottle++;
@@ -1670,22 +1725,64 @@ export class SoldatEngine {
       const nextFuel = Math.max(0, prevJetFuel - 1);
       p.jetFuel = nextFuel === 1 ? 0 : nextFuel;
       if (!p.isBot) sound.playJet();
-      for (let i = 0; i < 2; i++) {
-        const bootOffset = i === 0 ? -4 : 4;
-        this.particles.push({
-          x: p.x + bootOffset + (Math.random() - 0.5) * 2.5,
-          y: p.y - 2,
-          vx: -p.vx * 0.15 + (Math.random() - 0.5) * 1.1,
-          vy: 2.9 + Math.random() * 2.3,
-          size: 3.2 + Math.random() * 3.0,
-          color: Math.random() > 0.35 ? p.jetColor : '#ff5e1a',
-          alpha: 0.95,
-          life: 0,
-          maxLife: 10 + Math.random() * 9,
-          gravity: 0.04,
-          drag: 0.92,
-          kind: 'jet',
-        });
+      // Exact Control.pas:378-404: Pos[1] & Pos[2] jet sparks (Style 1 smoke life 75, Style 62 jetfire life 40)
+      const jetBoots: readonly [number, number, number][] = [
+        [1, 5, 4],
+        [2, 6, 3],
+      ];
+      for (const [footIdx, toIdx, fromIdx] of jetBoots) {
+        const footPos = p.skeleton?.pos[footIdx] ?? { x: p.x + (footIdx === 1 ? -4 : 4), y: p.y - 2 };
+        const ax = footPos.x - 1;
+        const ay = footPos.y + 3;
+        const pTo = p.skeleton?.pos[toIdx];
+        const pFrom = p.skeleton?.pos[fromIdx];
+        let bx = 0;
+        let by = 0.5;
+        if (pTo && pFrom) {
+          const dx = pTo.x - pFrom.x;
+          const dy = pTo.y - pFrom.y;
+          const len = Math.hypot(dx, dy);
+          if (len > 1e-6) {
+            bx = (dx / len) * -0.5;
+            by = (dy / len) * -0.5;
+          }
+        }
+        if (Math.floor(Math.random() * 8) === 0) {
+          this.particles.push({
+            x: ax,
+            y: ay,
+            vx: p.vx,
+            vy: p.vy,
+            size: 4,
+            color: '#ffffff',
+            alpha: 1,
+            life: 0,
+            maxLife: 75,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'smoke',
+            sparkStyle: 1,
+            sparkKind: 'smoke',
+          });
+        }
+        if (Math.floor(Math.random() * 7) === 0) {
+          this.particles.push({
+            x: ax,
+            y: ay,
+            vx: bx,
+            vy: by,
+            size: 4,
+            color: p.jetColor,
+            alpha: 1,
+            life: 0,
+            maxLife: 40,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'jet',
+            sparkStyle: 62,
+            sparkKind: 'jetfire',
+          });
+        }
       }
     } else {
       p.jetting = false;
@@ -2009,7 +2106,7 @@ export class SoldatEngine {
       p.aimDist = Math.hypot(dx, dy);
     }
 
-    // Exact Sprites.pas:1312-1320: winter breath vapor in snow weather
+    // Exact Sprites.pas:1312-1325: winter breath vapor in snow weather (Style 31 lilsmoke, life 55)
     if (this.map.theme.weather === 'snow' && this.ticks % 160 === 0 && p.skeleton && p.skeleton.pos[9]) {
       this.particles.push({
         x: p.skeleton.pos[9].x + p.facing * 4,
@@ -2018,12 +2115,14 @@ export class SoldatEngine {
         vy: -0.75,
         size: 3.5,
         color: '#e6eef4',
-        alpha: 0.45,
+        alpha: 1,
         life: 0,
         maxLife: 55,
-        gravity: 0,
-        drag: 0.99,
+        gravity: GRAVITY * SPARK_GRAVITY_MULT,
+        drag: SPARK_EDAMPING,
         kind: 'smoke',
+        sparkStyle: 31,
+        sparkKind: 'lilsmoke',
       });
     }
 
@@ -2230,10 +2329,11 @@ export class SoldatEngine {
         color: '#c8cdd2',
         alpha: 1,
         life: 0,
-        maxLife: 60,
-        gravity: GRAVITY * 1.1,
-        drag: 0.99,
+        maxLife: 165,
+        gravity: GRAVITY * SPARK_GRAVITY_MULT,
+        drag: SPARK_EDAMPING,
         kind: 'debris',
+        sparkStyle: 57,
         sparkKind: 'pin',
         rot: Math.random() * Math.PI * 2,
         vrot: (Math.random() - 0.5) * 0.35,
@@ -2664,10 +2764,11 @@ export class SoldatEngine {
         color: '#b82525',
         alpha: 1,
         life: 0,
-        maxLife: 70,
-        gravity: GRAVITY * 1.15,
-        drag: 0.99,
+        maxLife: 255,
+        gravity: GRAVITY * SPARK_GRAVITY_MULT,
+        drag: SPARK_EDAMPING,
         kind: 'shell',
+        sparkStyle: 51,
         weaponId: curEff,
         bounces: 0,
         rot: Math.random() * Math.PI,
@@ -2692,10 +2793,11 @@ export class SoldatEngine {
           color: '#e0b84c',
           alpha: 1,
           life: 0,
-          maxLife: 70,
-          gravity: GRAVITY * 1.15,
-          drag: 0.99,
+          maxLife: 255,
+          gravity: GRAVITY * SPARK_GRAVITY_MULT,
+          drag: SPARK_EDAMPING,
           kind: 'shell',
+          sparkStyle: 52,
           weaponId: curEff,
           bounces: 0,
           rot: Math.random() * Math.PI,
@@ -2723,10 +2825,17 @@ export class SoldatEngine {
             color: '#2e3338',
             alpha: 1,
             life: 0,
-            maxLife: 90,
-            gravity: GRAVITY * 1.15,
-            drag: 0.99,
+            maxLife: 255,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
             kind: 'clip',
+            sparkStyle:
+              curEff === 'eagle' ? 18 :
+              curEff === 'mp5' ? 11 :
+              curEff === 'ak74' ? 9 :
+              curEff === 'steyr' ? 19 :
+              curEff === 'barrett' ? 20 :
+              curEff === 'm249' ? 10 : 23,
             weaponId: curEff,
             bounces: 0,
             rot: Math.random() * Math.PI,
@@ -2747,19 +2856,84 @@ export class SoldatEngine {
       this.applyBodyAnim(p, ANIM_ID.SLIDE_BACK, 1);
     }
 
-    // Control.pas:970-1185 HasCigar & Smoke idle state machine
-    if (p.bodyAnimId === ANIM_ID.CIGAR) {
-      const cf = p.bodyAnimFrame ?? 1;
-      const cig = p.hasCigar ?? 0;
-      if (cf === 37 && cig === 5) {
-        this.applyBodyAnim(p, ANIM_ID.STAND, 1);
-        this.applyBodyAnim(p, ANIM_ID.CIGAR, 1);
-      } else if (cf === 9 && cig === 5) {
-        sound.playMatch(this.getAttenuation(p.x, p.y));
-        p.bodyAnimFrame = cf + 1;
-      } else if (cf === 26) {
-        if (cig === 5) {
-          p.hasCigar = 10;
+    // Exact Control.pas:976-1395 Idle timer & IdleRandom 0..8 state machine
+    if (p.mountedGunId === null) {
+      const bIdIdle = p.bodyAnimId ?? ANIM_ID.STAND;
+      const lIdIdle = p.legsAnimId ?? ANIM_ID.STAND;
+      let curIdleTime = p.idleTime ?? DEFAULT_IDLETIME;
+      if (
+        (bIdIdle === ANIM_ID.STAND && lIdIdle === ANIM_ID.STAND && p.alive && curIdleTime > 0) ||
+        curIdleTime > DEFAULT_IDLETIME
+      ) {
+        curIdleTime--;
+      } else {
+        curIdleTime = DEFAULT_IDLETIME;
+      }
+      if (curIdleTime === 1 && (p.idleRandom ?? -1) < 0) {
+        curIdleTime = 0;
+        p.idleRandom = Math.floor(Math.random() * 4);
+      }
+      p.idleTime = curIdleTime;
+
+      const idleR = p.idleRandom ?? -1;
+
+      // Control.pas:970-1185 HasCigar & Smoke idle state machine
+      if (p.bodyAnimId === ANIM_ID.CIGAR) {
+        const cf = p.bodyAnimFrame ?? 1;
+        const cig = p.hasCigar ?? 0;
+        if (cf === 37 && cig === 5) {
+          this.applyBodyAnim(p, ANIM_ID.STAND, 1);
+          this.applyBodyAnim(p, ANIM_ID.CIGAR, 1);
+        } else if (cf === 9 && cig === 5) {
+          sound.playMatch(this.getAttenuation(p.x, p.y));
+          p.bodyAnimFrame = cf + 1;
+        } else if (cf === 26) {
+          if (cig === 5) {
+            p.hasCigar = 10;
+            const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
+            this.particles.push({
+              x: headPos.x + p.facing * 4,
+              y: headPos.y,
+              vx: 0,
+              vy: -0.7,
+              size: 3.5,
+              color: '#d8dcd8',
+              alpha: 1,
+              life: 0,
+              maxLife: 65,
+              gravity: GRAVITY * SPARK_GRAVITY_MULT,
+              drag: SPARK_EDAMPING,
+              kind: 'smoke',
+              sparkStyle: 31,
+              sparkKind: 'lilsmoke',
+            });
+            sound.playSmoke(this.getAttenuation(p.x, p.y));
+            const handPos = p.skeleton?.pos[15] ?? { x: p.x + p.facing * 6, y: p.y - 18 };
+            this.particles.push({
+              x: handPos.x,
+              y: handPos.y,
+              vx: p.facing / 2,
+              vy: 0.15,
+              size: 2.4,
+              color: '#bbaaa9',
+              alpha: 1,
+              life: 0,
+              maxLife: 245,
+              gravity: GRAVITY * SPARK_GRAVITY_MULT,
+              drag: SPARK_EDAMPING,
+              kind: 'shell',
+              sparkStyle: 33,
+            });
+            p.bodyAnimFrame = cf + 1;
+            p.idleTime = LONGER_IDLETIME;
+          } else if (cig === 0) {
+            p.hasCigar = 5;
+            p.bodyAnimFrame = cf + 1;
+          }
+        }
+      } else if (p.bodyAnimId === ANIM_ID.SMOKE && idleR !== 0) {
+        const sf = p.bodyAnimFrame ?? 1;
+        if (sf === 17 || sf === 37) {
           const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
           this.particles.push({
             x: headPos.x + p.facing * 4,
@@ -2768,68 +2942,216 @@ export class SoldatEngine {
             vy: -0.7,
             size: 3.5,
             color: '#d8dcd8',
-            alpha: 0.65,
+            alpha: 1,
             life: 0,
-            maxLife: 45,
-            gravity: -0.01,
-            drag: 0.98,
+            maxLife: 65,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
             kind: 'smoke',
+            sparkStyle: 31,
+            sparkKind: 'lilsmoke',
           });
           sound.playSmoke(this.getAttenuation(p.x, p.y));
-          p.bodyAnimFrame = cf + 1;
-          p.idleTime = LONGER_IDLETIME;
-        } else if (cig === 0) {
-          p.hasCigar = 5;
-          p.bodyAnimFrame = cf + 1;
+          p.bodyAnimFrame = sf + 1;
+        } else if (sf === 38) {
+          p.hasCigar = 0;
+          p.bodyAnimFrame = sf + 1;
+          p.idleTime = DEFAULT_IDLETIME;
+          p.idleRandom = -1;
+          const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
+          this.particles.push({
+            x: headPos.x + p.facing * 4,
+            y: headPos.y,
+            vx: p.facing * 0.8,
+            vy: -0.9,
+            size: 2.4,
+            color: '#7e5a3c',
+            alpha: 1,
+            life: 0,
+            maxLife: 245,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'debris',
+            sparkStyle: 34,
+            sparkKind: 'cygaro',
+            rot: 0,
+            vrot: (Math.random() - 0.5) * 0.25,
+          });
+        }
+      } else if (p.hasCigar === 5) {
+        // Interrupted between Cigar step 2 and step 5 -> reset unlit cigar state
+        p.hasCigar = 0;
+      }
+
+      if (idleR === 0) {
+        if (p.idleTime === 0) {
+          this.applyBodyAnim(p, ANIM_ID.SMOKE, 1);
+          p.idleTime = DEFAULT_IDLETIME;
+        }
+        if (p.bodyAnimId === ANIM_ID.SMOKE && (p.bodyAnimFrame ?? 1) === 17) {
+          sound.playStuff(this.getAttenuation(p.x, p.y));
+          p.bodyAnimFrame = 18;
+        }
+        if (p.alive && p.idleTime === 1 && p.bodyAnimId !== ANIM_ID.SMOKE && lIdIdle === ANIM_ID.STAND) {
+          const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
+          const hdx = Math.cos(p.aimAngle);
+          const hdy = Math.sin(p.aimAngle);
+          this.particles.push({
+            x: headPos.x,
+            y: headPos.y,
+            vx: hdx * 2,
+            vy: hdy * 2,
+            size: 2.5,
+            color: '#c8dcd8',
+            alpha: 1,
+            life: 0,
+            maxLife: 245,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'debris',
+            sparkStyle: 32,
+            sparkKind: 'stuff',
+          });
+          sound.playSpit(this.getAttenuation(p.x, p.y));
+          p.idleTime = DEFAULT_IDLETIME;
+          p.idleRandom = -1;
+        }
+      } else if (idleR === 1) {
+        if (!p.holdingBow) {
+          if (p.idleTime === 0) {
+            if ((p.hasCigar ?? 0) === 0) {
+              this.applyBodyAnim(p, ANIM_ID.CIGAR, 1);
+              p.idleTime = DEFAULT_IDLETIME;
+            } else if (p.hasCigar === 5) {
+              if (p.bodyAnimId !== ANIM_ID.SMOKE && p.bodyAnimId !== ANIM_ID.CIGAR) {
+                p.hasCigar = 0;
+                this.applyBodyAnim(p, ANIM_ID.CIGAR, 1);
+                p.idleTime = DEFAULT_IDLETIME;
+              }
+            } else if (p.hasCigar === 10 && p.bodyAnimId !== ANIM_ID.SMOKE) {
+              this.applyBodyAnim(p, ANIM_ID.SMOKE, 1);
+              p.idleTime = DEFAULT_IDLETIME;
+            }
+          }
+        }
+      } else if (idleR === 2) {
+        if (p.idleTime === 0) {
+          this.applyBodyAnim(p, ANIM_ID.WIPE, 1);
+          p.idleTime = DEFAULT_IDLETIME;
+          p.idleRandom = -1;
+        }
+      } else if (idleR === 3) {
+        if (p.idleTime === 0) {
+          this.applyBodyAnim(p, ANIM_ID.GROIN, 1);
+          p.idleTime = DEFAULT_IDLETIME;
+          p.idleRandom = -1;
+        }
+      } else if (idleR === 4) {
+        if (!p.holdingBow && p.idleTime === 0) {
+          this.applyBodyAnim(p, ANIM_ID.TAKE_OFF, 1);
+          p.idleTime = DEFAULT_IDLETIME;
+          p.idleRandom = -1;
+        }
+      } else if (idleR === 5) {
+        if (p.idleTime === 0) {
+          this.applyBodyAnim(p, ANIM_ID.VICTORY, 1);
+          p.idleTime = DEFAULT_IDLETIME;
+          p.idleRandom = -1;
+          sound.playRoar(this.getAttenuation(p.x, p.y));
+        }
+      } else if (idleR === 6) {
+        if (p.idleTime === 0) {
+          this.applyBodyAnim(p, ANIM_ID.PISS, 1);
+          p.idleTime = DEFAULT_IDLETIME;
+          sound.playPiss(this.getAttenuation(p.x, p.y));
+        }
+        if (p.bodyAnimId === ANIM_ID.PISS) {
+          const pf = p.bodyAnimFrame ?? 1;
+          const emitPiss = (spd: number, life: number) => {
+            const p20 = p.skeleton?.pos[20] ?? { x: p.x, y: p.y - 12 };
+            const lx = p.x + Math.cos(p.aimAngle) * 100;
+            const ly = p.y + Math.sin(p.aimAngle) * 100;
+            const dx = p20.x - lx;
+            const dy = p20.y - ly;
+            const len = Math.hypot(dx, dy) || 1;
+            this.particles.push({
+              x: p20.x,
+              y: p20.y,
+              vx: (dx / len) * -spd,
+              vy: (dy / len) * -spd,
+              size: 1.8,
+              color: '#ffff00',
+              alpha: 1,
+              life: 0,
+              maxLife: life,
+              gravity: GRAVITY * SPARK_GRAVITY_MULT,
+              drag: SPARK_EDAMPING,
+              kind: 'spark',
+              sparkStyle: 57,
+              sparkKind: 'odprysk',
+            });
+          };
+          if (pf > 8 && pf < 22 && Math.floor(Math.random() * 2) === 0) emitPiss(1.3, 165);
+          else if (pf > 21 && pf < 34 && Math.floor(Math.random() * 3) === 0) emitPiss(1.9, 120);
+          else if (pf > 33 && pf < 35 && Math.floor(Math.random() * 4) === 0) emitPiss(1.3, 120);
+          else if (pf === 37) p.idleRandom = -1;
+        }
+      } else if (idleR === 7) {
+        if (p.idleTime === 0) {
+          if (p.canMercy !== false) {
+            const isTwoHand =
+              curEff === 'm79' ||
+              curEff === 'm249' ||
+              curEff === 'spas12' ||
+              curEff === 'law' ||
+              curEff === 'chainsaw' ||
+              curEff === 'barrett' ||
+              curEff === 'minigun';
+            const mAnim = isTwoHand ? ANIM_ID.MERCY2 : ANIM_ID.MERCY;
+            this.applyBodyAnim(p, mAnim, 1);
+            p.legsAnimId = mAnim;
+            p.legsAnimFrame = 1;
+            p.legsAnimCount = 0;
+            sound.playMercy(this.getAttenuation(p.x, p.y));
+            if (curEff === 'minigun') {
+              sound.playWindUp('minigun', this.getAttenuation(p.x, p.y));
+            }
+            p.idleTime = DEFAULT_IDLETIME;
+            p.canMercy = false;
+          } else {
+            p.idleRandom = -1;
+            p.canMercy = true;
+          }
+        }
+        if (
+          (p.bodyAnimId === ANIM_ID.MERCY || p.bodyAnimId === ANIM_ID.MERCY2) &&
+          (p.bodyAnimFrame ?? 1) === 20
+        ) {
+          if (curEff === 'knife') {
+            sound.playShoot('knife', this.getAttenuation(p.x, p.y));
+          } else if (curEff === 'chainsaw') {
+            sound.playChainsawIdle(false, this.getAttenuation(p.x, p.y));
+          } else if (curEff === 'noweapon') {
+            sound.playHit(false, this.getAttenuation(p.x, p.y), true);
+          }
+          if (curEff !== 'law') {
+            this.fireWeapon(p, curSlot, curEff, false, rawInput);
+          }
+          p.vest = 0;
+          this.applyDamage(p, 150, p.id, curEff, 'chest', p.x, p.y - 16, curEff === 'noweapon');
+          p.bodyAnimFrame = 21;
+          p.idleRandom = -1;
+        }
+      } else if (idleR === 8) {
+        if (p.idleTime === 0) {
+          this.applyBodyAnim(p, ANIM_ID.OWN, 1);
+          p.legsAnimId = ANIM_ID.OWN;
+          p.legsAnimFrame = 1;
+          p.legsAnimCount = 0;
+          p.idleTime = DEFAULT_IDLETIME;
+          p.idleRandom = -1;
         }
       }
-    } else if (p.bodyAnimId === ANIM_ID.SMOKE) {
-      const sf = p.bodyAnimFrame ?? 1;
-      if (sf === 17 || sf === 37) {
-        const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
-        this.particles.push({
-          x: headPos.x + p.facing * 4,
-          y: headPos.y,
-          vx: 0,
-          vy: -0.7,
-          size: 3.5,
-          color: '#d8dcd8',
-          alpha: 0.65,
-          life: 0,
-          maxLife: 45,
-          gravity: -0.01,
-          drag: 0.98,
-          kind: 'smoke',
-        });
-        sound.playSmoke(this.getAttenuation(p.x, p.y));
-        p.bodyAnimFrame = sf + 1;
-      } else if (sf === 38) {
-        p.hasCigar = 0;
-        p.bodyAnimFrame = sf + 1;
-        p.idleTime = DEFAULT_IDLETIME;
-        p.idleRandom = -1;
-        const headPos = p.skeleton?.pos[12] ?? { x: p.x, y: p.y - 26 };
-        this.particles.push({
-          x: headPos.x + p.facing * 4,
-          y: headPos.y,
-          vx: p.facing * 0.8,
-          vy: -0.9,
-          size: 2.4,
-          color: '#7e5a3c',
-          alpha: 1,
-          life: 0,
-          maxLife: 75,
-          gravity: GRAVITY * 1.05,
-          drag: 0.99,
-          kind: 'debris',
-          sparkKind: 'cygaro',
-          rot: 0,
-          vrot: (Math.random() - 0.5) * 0.25,
-        });
-      }
-    } else if (p.hasCigar === 5) {
-      // Interrupted between Cigar step 2 and step 5 -> reset unlit cigar state
-      p.hasCigar = 0;
     }
 
     // Control.pas:2117-2178 Idle stand / crouch aim / prone body animation sync
@@ -2858,10 +3180,12 @@ export class SoldatEngine {
       bId === ANIM_ID.CIGAR ||
       bId === ANIM_ID.SMOKE ||
       bId === ANIM_ID.WIPE ||
+      bId === ANIM_ID.GROIN ||
       bId === ANIM_ID.TAKE_OFF ||
       bId === ANIM_ID.VICTORY ||
       bId === ANIM_ID.PISS ||
       bId === ANIM_ID.MERCY ||
+      bId === ANIM_ID.MERCY2 ||
       bId === ANIM_ID.OWN;
     const shouldResetBody =
       curSlot.ammo > 0 &&
@@ -2937,7 +3261,7 @@ export class SoldatEngine {
 
   // Exact OpenSoldat TSprite.GetMoveacc (shared/mechanics/Sprites.pas:4870-4907)
   private getMoveAcc(p: Player, moveAccVal: number): number {
-    return getPlayerMoveAcc(p, moveAccVal);
+    return getPlayerMoveAcc(p, moveAccVal, this.config.botDifficulty ?? BOTS_DIFFICULTY);
   }
 
   private fireWeapon(
@@ -3088,6 +3412,19 @@ export class SoldatEngine {
       });
     }
 
+    // Exact Sprites.pas:4260-4279: Mercy fires 3x Hit(2) + Hit(9) on self bullet
+    if ((bAnimId === ANIM_ID.MERCY || bAnimId === ANIM_ID.MERCY2) && this.bullets.length > 0) {
+      const mercyBullet = this.bullets[this.bullets.length - 1];
+      const bLen = Math.hypot(mercyBullet.vx, mercyBullet.vy) || 1;
+      const mvx = (mercyBullet.vx / bLen) * 70;
+      const mvy = (mercyBullet.vy / bLen) * 70;
+      for (let k = 0; k < 3; k++) {
+        this.spawnHitBloodSparks(mercyBullet.x, mercyBullet.y, mvx, mvy);
+        this.spawnBodyHitSparks(mercyBullet.x, mercyBullet.y, mvx, mvy);
+      }
+      mercyBullet.hitBodyId = p.id;
+    }
+
     const isMeleeShot = def.bulletStyle === 'knife' || def.bulletStyle === 'punch';
     p.muzzleFlash = isMeleeShot ? 0 : 4;
     p.fired = isMeleeShot ? 0 : 1;
@@ -3190,9 +3527,9 @@ export class SoldatEngine {
         color: '#e0b84c',
         alpha: 1,
         life: 0,
-        maxLife: 45 + Math.random() * 25,
-        gravity: GRAVITY * 1.15,
-        drag: 0.99,
+        maxLife: 255,
+        gravity: GRAVITY * SPARK_GRAVITY_MULT,
+        drag: SPARK_EDAMPING,
         kind: 'shell',
         weaponId: def.id,
         bounces: 0,
@@ -3216,32 +3553,12 @@ export class SoldatEngine {
         alpha: (10 * 13) / 255,
         life: 0,
         maxLife: 10,
-        gravity: 0,
-        drag: 0.99,
+        gravity: GRAVITY * SPARK_GRAVITY_MULT,
+        drag: SPARK_EDAMPING,
         kind: 'smoke',
+        sparkStyle: 35,
         sparkKind: 'lilsmoke',
       });
-    }
-
-    if (def.id === 'law') {
-      for (let i = 0; i < 12; i++) {
-        this.particles.push({
-          x: p.x - Math.cos(p.aimAngle) * 14,
-          y: shoulderY - Math.sin(p.aimAngle) * 14,
-          vx: -Math.cos(p.aimAngle) * (2 + Math.random() * 3) + (Math.random() - 0.5) * 1.5,
-          vy: -Math.sin(p.aimAngle) * (2 + Math.random() * 3) + (Math.random() - 0.5) * 1.5,
-          size: 7 + Math.random() * 6,
-          color: '#c8cac8',
-          life: 0,
-          maxLife: 28 + Math.random() * 20,
-          gravity: -0.02,
-          drag: 0.92,
-          kind: 'smoke',
-          sparkKind: 'minismoke',
-          scale: 0.45 + Math.random() * 0.25,
-          alpha: 0.55,
-        });
-      }
     }
 
     // Exact Sprites.pas:4603-4623 & Cvar.pas:862 (cl_screenshake defaults to False): local player only, no chainsaw
@@ -3488,40 +3805,80 @@ export class SoldatEngine {
         }
       }
 
-      if (b.style === 'law' || b.style === 'm79') {
+      // Exact Bullets.pas:754-771: FLAMEARROW & LAW missile smoke/flame sparks
+      if (b.style === 'law') {
         this.particles.push({
           x: b.x,
           y: b.y,
-          vx: (Math.random() - 0.5) * 0.5,
-          vy: (Math.random() - 0.5) * 0.5,
-          size: b.style === 'law' ? 6 : 4,
-          color: b.style === 'law' ? '#e0ddd5' : '#bcbcb8',
-          alpha: b.style === 'law' ? 0.5 : 0.38,
+          vx: 0,
+          vy: -1.5,
+          size: 6,
+          color: '#e0ddd5',
+          alpha: 1,
           life: 0,
-          maxLife: b.style === 'law' ? 22 : 16,
-          gravity: -0.02,
-          drag: 0.94,
+          maxLife: 50,
+          gravity: GRAVITY * SPARK_GRAVITY_MULT,
+          drag: SPARK_EDAMPING,
           kind: 'smoke',
-          sparkKind: 'minismoke',
-          scale: b.style === 'law' ? 0.5 : 0.35,
+          sparkStyle: 59,
+          sparkKind: 'smoke',
         });
+        if (Math.floor(Math.random() * 2) === 0) {
+          this.particles.push({
+            x: b.x,
+            y: b.y,
+            vx: b.vx,
+            vy: b.vy,
+            size: 3,
+            color: '#ff9624',
+            alpha: 1,
+            life: 0,
+            maxLife: 5,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'fire',
+            sparkStyle: 2,
+            sparkKind: 'lilfire',
+          });
+        }
       }
-      if (b.style === 'flamearrow' && Math.random() < 0.8) {
-        this.particles.push({
-          x: b.x,
-          y: b.y,
-          vx: (Math.random() - 0.5) * 0.6,
-          vy: -0.6,
-          size: 4,
-          color: '#ff9624',
-          alpha: 0.9,
-          life: 0,
-          maxLife: 12,
-          gravity: -0.04,
-          drag: 0.92,
-          kind: 'fire',
-          scale: 0.45,
-        });
+      if (b.style === 'flamearrow') {
+        if (Math.floor(Math.random() * 2) === 0) {
+          this.particles.push({
+            x: b.x,
+            y: b.y,
+            vx: 0,
+            vy: -0.5,
+            size: 4,
+            color: '#3a3530',
+            alpha: 1,
+            life: 0,
+            maxLife: 40,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'smoke',
+            sparkStyle: 37,
+            sparkKind: 'blacksmoke',
+          });
+        }
+        if (Math.floor(Math.random() * 2) === 0) {
+          this.particles.push({
+            x: b.x,
+            y: b.y,
+            vx: 0,
+            vy: -0.5,
+            size: 4,
+            color: '#ff9624',
+            alpha: 1,
+            life: 0,
+            maxLife: 40,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'fire',
+            sparkStyle: 36,
+            sparkKind: 'plomyk',
+          });
+        }
       }
 
       // Compute .PMS collider and map polygon hits first (Bullets.pas:594-649) so sprites/things behind walls cannot be hit
@@ -3564,6 +3921,7 @@ export class SoldatEngine {
 
         for (const p of this.players) {
           if (!p.alive) continue;
+          if (p.invulnTimer > 0) continue; // Exact Bullets.pas:1586: CeaseFireCounter < 0 gates sprite collision
           if (b.hitBodyId === p.id) continue;
           if ((b.style === 'punch' || b.style === 'knife') && p.id === b.ownerId) continue;
           if (p.id === b.ownerId && b.timeout >= ownerVulnTime) continue;
@@ -3621,9 +3979,7 @@ export class SoldatEngine {
               const spd = Math.hypot(b.vx, b.vy);
               detonatedIds.add(b.id);
               this.explode(hx, hy, M79GRENADE_EXPLOSION_RADIUS, m79Def.hitMultiply, b.ownerId, b.weaponId, false, detonatedIds, p.id, bestPartId);
-              if (p.invulnTimer <= 0) {
-                this.applyDamage(p, spd * b.hitMultiply, b.ownerId, b.weaponId, zone, hx, hy, false);
-              }
+              this.applyDamage(p, spd * b.hitMultiply, b.ownerId, b.weaponId, zone, hx, hy, false);
               consumed = true;
               break;
             } else if (b.style === 'cluster') {
@@ -3640,13 +3996,11 @@ export class SoldatEngine {
             } else if (b.style === 'thrownknife') {
               // Exact Bullets.pas:1928-1938: Speed * HitMultiply * 0.01 (no hitbox multiplier), spawns OBJECT_COMBAT_KNIFE on live hit or Realistic
               const wasDead = !p.alive;
-              if (p.invulnTimer <= 0) {
-                const spd = Math.hypot(b.vx, b.vy);
-                const damage = spd * b.hitMultiply * 0.01;
-                p.vx += b.vx * b.push;
-                p.vy += b.vy * b.push;
-                this.applyDamage(p, damage, b.ownerId, b.weaponId, zone, hx, hy, false);
-              }
+              const spd = Math.hypot(b.vx, b.vy);
+              const damage = spd * b.hitMultiply * 0.01;
+              p.vx += b.vx * b.push;
+              p.vy += b.vy * b.push;
+              this.applyDamage(p, damage, b.ownerId, b.weaponId, zone, hx, hy, false);
               if (!wasDead || this.config.realistic) {
                 const ownerPl = this.players.find((pl) => pl.id === b.ownerId);
                 const knifeSk = createRifleSkeleton(
@@ -3688,48 +4042,46 @@ export class SoldatEngine {
                 b.y = hy;
                 b.vx = p.vx;
                 b.vy = p.vy;
-                if (p.invulnTimer <= 0) {
-                  // Exact Bullets.pas:1816-1849: flame does NOT set OnFire on living players (only corpses in Die)
-                  if (b.timeout < 3 && b.bounces < 2) {
-                    const fDef = getWeaponDef('flamer', this.config.realistic);
-                    if (b.hitMultiply >= fDef.hitMultiply / 3) {
-                      b.timeout = FLAMER_TIMEOUT - 1;
-                      b.bounces++;
-                      spawnedBullets.push({
-                        id: this.nextId++,
-                        ownerId: b.ownerId,
-                        ownerTeam: b.ownerTeam,
-                        weaponId: 'flamer',
-                        style: 'flame',
-                        x: hx,
-                        y: hy,
-                        px: hx,
-                        py: hy,
-                        startX: hx,
-                        startY: hy,
-                        hitSpotX: hx,
-                        hitSpotY: hy,
-                        degradeCount: 0,
-                        vx: -p.vx,
-                        vy: -p.vy,
-                        hitMultiply: (2 * b.hitMultiply) / 3,
-                        modHead: b.modHead,
-                        modChest: b.modChest,
-                        modLegs: b.modLegs,
-                        push: fDef.push,
-                        bink: fDef.bink,
-                        baseSpeed: fDef.speed,
-                        drag: BULLET_DAMPING,
-                        timeout: FLAMER_TIMEOUT,
-                        maxTimeout: FLAMER_TIMEOUT,
-                        bounces: 0,
-                        noCollision: fDef.noCollision ?? 0,
-                        trail: [],
-                      });
-                    }
-                    if (p.health > -1) {
-                      this.applyDamage(p, b.hitMultiply, b.ownerId, b.weaponId, zone, hx, hy, false);
-                    }
+                // Exact Bullets.pas:1816-1849: flame does NOT set OnFire on living players (only corpses in Die)
+                if (b.timeout < 3 && b.bounces < 2) {
+                  const fDef = getWeaponDef('flamer', this.config.realistic);
+                  if (b.hitMultiply >= fDef.hitMultiply / 3) {
+                    b.timeout = FLAMER_TIMEOUT - 1;
+                    b.bounces++;
+                    spawnedBullets.push({
+                      id: this.nextId++,
+                      ownerId: b.ownerId,
+                      ownerTeam: b.ownerTeam,
+                      weaponId: 'flamer',
+                      style: 'flame',
+                      x: hx,
+                      y: hy,
+                      px: hx,
+                      py: hy,
+                      startX: hx,
+                      startY: hy,
+                      hitSpotX: hx,
+                      hitSpotY: hy,
+                      degradeCount: 0,
+                      vx: -p.vx,
+                      vy: -p.vy,
+                      hitMultiply: (2 * b.hitMultiply) / 3,
+                      modHead: b.modHead,
+                      modChest: b.modChest,
+                      modLegs: b.modLegs,
+                      push: fDef.push,
+                      bink: fDef.bink,
+                      baseSpeed: fDef.speed,
+                      drag: BULLET_DAMPING,
+                      timeout: FLAMER_TIMEOUT,
+                      maxTimeout: FLAMER_TIMEOUT,
+                      bounces: 0,
+                      noCollision: fDef.noCollision ?? 0,
+                      trail: [],
+                    });
+                  }
+                  if (p.health > -1) {
+                    this.applyDamage(p, b.hitMultiply, b.ownerId, b.weaponId, zone, hx, hy, false);
                   }
                 }
                 b.timeout--;
@@ -3740,40 +4092,52 @@ export class SoldatEngine {
               continue;
             }
 
-            if (p.invulnTimer <= 0) {
-              const spd = Math.hypot(b.vx, b.vy);
-              const mod = zone === 'head' ? b.modHead : zone === 'chest' ? b.modChest : b.modLegs;
-              const damage = spd * b.hitMultiply * mod;
+            const spd = Math.hypot(b.vx, b.vy);
+            const mod = zone === 'head' ? b.modHead : zone === 'chest' ? b.modChest : b.modLegs;
+            const damage = spd * b.hitMultiply * mod;
 
-              // Exact Bullets.pas:462-484 HitSpray uses victim's held weapon Bink > 0
-              if (p.id === b.ownerId || this.config.friendlyFire || b.ownerTeam === 0 || !sameTeam) {
-                const vSlot = this.getActiveSlot(p);
-                const vDef = getWeaponDef(vSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : vSlot.id, this.config.realistic);
-                if (vDef.bink > 0) {
-                  p.binkAccum = calculateBink(p.binkAccum, vDef.bink);
-                }
+            // Exact Bullets.pas:1617-1661, 1754-1760: blood spark, puff 50, clothes shred 48/49
+            const hurtBloodAllowed =
+              this.config.friendlyFire || b.ownerTeam === 0 || !sameTeam || p.id === b.ownerId;
+            if (b.style === 'arrow') {
+              if (hurtBloodAllowed && p.bonus !== 'flamegod') {
+                this.spawnHitBloodSparks(hx, hy, b.vx, b.vy);
               }
+            } else {
+              if (hurtBloodAllowed) {
+                this.spawnHitBloodSparks(hx, hy, b.vx, b.vy);
+              }
+              this.spawnBulletPuffAndClothesShred(hx, hy, b.vx, b.vy, bestPartId, p);
+            }
 
-              // Knockback push (Bullets.pas:1593-1595: fragnade, flame, and arrow do not push targets)
-              if (b.style !== 'arrow') {
-                p.vx += b.vx * b.push;
-                p.vy += b.vy * b.push;
+            // Exact Bullets.pas:462-484 HitSpray uses victim's held weapon Bink > 0
+            if (p.id === b.ownerId || this.config.friendlyFire || b.ownerTeam === 0 || !sameTeam) {
+              const vSlot = this.getActiveSlot(p);
+              const vDef = getWeaponDef(vSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : vSlot.id, this.config.realistic);
+              if (vDef.bink > 0) {
+                p.binkAccum = calculateBink(p.binkAccum, vDef.bink);
               }
+            }
 
-              // Exact Bullets.pas:1702-1707: punch triggers BodyApplyAnimation(ThrowWeapon, 11) on non-bow enemy/solo
-              if (b.style === 'punch' && (b.ownerTeam === 0 || !sameTeam) && !p.holdingBow) {
-                p.bodyAnimId = ANIM_ID.THROW_WEAPON;
-                p.bodyAnimFrame = 11;
-                p.bodyAnimCount = 0;
-                p.bodyAnimSpeed = undefined;
-              }
+            // Knockback push (Bullets.pas:1593-1595: fragnade, flame, and arrow do not push targets)
+            if (b.style !== 'arrow') {
+              p.vx += b.vx * b.push;
+              p.vy += b.vy * b.push;
+            }
 
-              this.applyDamage(p, damage, b.ownerId, b.weaponId, zone, hx, hy, false, b.vx, b.vy);
-              // Exact Bullets.pas:1626-1630: chainsaw shakes local camera on hit
-              if (b.weaponId === 'chainsaw' && b.ownerId === this.myPlayerId) {
-                this.camera.x += -3 + Math.floor(Math.random() * 7);
-                this.camera.y += -3 + Math.floor(Math.random() * 7);
-              }
+            // Exact Bullets.pas:1702-1707: punch triggers BodyApplyAnimation(ThrowWeapon, 11) on non-bow enemy/solo
+            if (b.style === 'punch' && (b.ownerTeam === 0 || !sameTeam) && !p.holdingBow) {
+              p.bodyAnimId = ANIM_ID.THROW_WEAPON;
+              p.bodyAnimFrame = 11;
+              p.bodyAnimCount = 0;
+              p.bodyAnimSpeed = undefined;
+            }
+
+            this.applyDamage(p, damage, b.ownerId, b.weaponId, zone, hx, hy, false, b.vx, b.vy);
+            // Exact Bullets.pas:1626-1630: chainsaw shakes local camera on hit
+            if (b.weaponId === 'chainsaw' && b.ownerId === this.myPlayerId) {
+              this.camera.x += -3 + Math.floor(Math.random() * 7);
+              this.camera.y += -3 + Math.floor(Math.random() * 7);
             }
 
             // Bullets.pas:1709-1738: pierce check on plain/shotgun/punch/knife/m2
@@ -3785,15 +4149,17 @@ export class SoldatEngine {
               b.style === 'knife' ||
               b.style === 'm2'
             ) {
-              const spd = Math.hypot(b.vx, b.vy);
-              if (!p.alive || spd > 23) {
+              const spdNow = Math.hypot(b.vx, b.vy);
+              if (!p.alive || spdNow > 23) {
                 b.vx *= 0.75;
                 b.vy *= 0.75;
+                this.spawnBodyHitSparks(hx, hy, b.vx, b.vy);
                 continue;
               }
-              if (spd > 5 && spd / (b.baseSpeed || 1) >= 0.9) {
+              if (spdNow > 5 && spdNow / (b.baseSpeed || 1) >= 0.9) {
                 b.vx *= 0.66;
                 b.vy *= 0.66;
+                this.spawnBodyHitSparks(hx, hy, b.vx, b.vy);
                 continue;
               }
             }
@@ -3973,13 +4339,16 @@ export class SoldatEngine {
       }
       if (consumed) continue;
 
-      // Exact OpenSoldat Bullets.pas:1981-2062 CheckThingCollision (TimeOut < BULLET_TIMEOUT - 1, excludes INF Alpha flag)
+      // Exact OpenSoldat Bullets.pas:1981-2062 CheckThingCollision (TimeOut < BULLET_TIMEOUT - 1, excludes INF Alpha flag & own carrier, per-bullet cooldown)
       if (b.style !== 'fragnade' && b.timeout < BULLET_TIMEOUT - 1) {
         const pushScale = b.push * THING_PUSH_MULTIPLIER;
         for (const flag of this.flags) {
-          if (flag.carrierId !== null || !flag.skeleton) continue;
+          if (flag.carrierId === b.ownerId || !flag.skeleton) continue;
           if (this.config.mode === 'inf' && flag.team === 1) continue;
-          if ((flag.collideCount ?? 0) > 0) continue;
+          const thingKey = -(flag.team + 1);
+          if (b.thingCollisions?.some((tc) => tc.thingId === thingKey && this.ticks < tc.cooldownEnd)) {
+            continue;
+          }
           for (let part = 1; part <= 2; part++) {
             const fp = flag.skeleton.pos[part];
             const tHit = segmentCircleHit(b.px, b.py, b.x, b.y, fp.x, fp.y, FLAG_PART_RADIUS);
@@ -3989,7 +4358,8 @@ export class SoldatEngine {
               flag.skeleton.pos[part].x += (b.vx - tvx) * pushScale;
               flag.skeleton.pos[part].y += (b.vy - tvy) * pushScale;
               flag.staticType = false;
-              flag.collideCount = THING_COLLISION_COOLDOWN;
+              if (!b.thingCollisions) b.thingCollisions = [];
+              b.thingCollisions.push({ thingId: thingKey, cooldownEnd: this.ticks + THING_COLLISION_COOLDOWN });
               sound.playBodyFall(false, this.getAttenuation(tHit.x, tHit.y));
               break;
             }
@@ -3998,7 +4368,9 @@ export class SoldatEngine {
         if (this.config.gunsCollide) {
           for (const dw of this.droppedWeapons) {
             if (!dw.collideWithBullets || !dw.skeleton) continue;
-            if ((dw.collideCount ?? 0) > 0) continue;
+            if (b.thingCollisions?.some((tc) => tc.thingId === dw.id && this.ticks < tc.cooldownEnd)) {
+              continue;
+            }
             for (let part = 1; part <= 2; part++) {
               const dp = dw.skeleton.pos[part];
               const tHit = segmentCircleHit(b.px, b.py, b.x, b.y, dp.x, dp.y, FLAG_PART_RADIUS);
@@ -4008,7 +4380,8 @@ export class SoldatEngine {
                 dw.skeleton.pos[part].x += (b.vx - tvx) * pushScale;
                 dw.skeleton.pos[part].y += (b.vy - tvy) * pushScale;
                 dw.staticType = false;
-                dw.collideCount = THING_COLLISION_COOLDOWN;
+                if (!b.thingCollisions) b.thingCollisions = [];
+                b.thingCollisions.push({ thingId: dw.id, cooldownEnd: this.ticks + THING_COLLISION_COOLDOWN });
                 sound.playBodyFall(false, this.getAttenuation(tHit.x, tHit.y));
                 break;
               }
@@ -4268,7 +4641,48 @@ export class SoldatEngine {
             facing: ownerPl?.facing ?? 1,
             skeleton: knifeSk,
           });
-          sound.playGrenadeBounce(this.getAttenuation(mapHit.x, mapHit.y) * 0.5);
+          if (b.timeout < BULLET_TIMEOUT - 5) {
+            sound.playRicochet(this.getAttenuation(mapHit.x, mapHit.y));
+          }
+          // Exact Bullets.pas:1405 -> Hit(HIT_TYPE_WALL) sparks
+          let sbx = b.vx * -0.06;
+          let sby = b.vy * -0.06 - 1.0;
+          sbx *= 0.6 + Math.floor(Math.random() * 8) / 10;
+          sby *= 0.8 + Math.floor(Math.random() * 4) / 10;
+          this.particles.push({
+            x: mapHit.x, y: mapHit.y, vx: sbx, vy: sby, size: 2, color: '#ffffff', alpha: 1,
+            life: 0, maxLife: 60, gravity: GRAVITY * SPARK_GRAVITY_MULT, drag: SPARK_EDAMPING,
+            kind: 'spark', sparkStyle: 3, sparkKind: 'odprysk',
+          });
+          sbx *= 0.8 + Math.floor(Math.random() * 4) / 10;
+          sby *= 0.6 + Math.floor(Math.random() * 8) / 10;
+          this.particles.push({
+            x: mapHit.x, y: mapHit.y, vx: sbx, vy: sby, size: 2, color: '#ffffff', alpha: 1,
+            life: 0, maxLife: 65, gravity: GRAVITY * SPARK_GRAVITY_MULT, drag: SPARK_EDAMPING,
+            kind: 'spark', sparkStyle: 3, sparkKind: 'odprysk',
+          });
+          const sc1 = 0.4 + Math.floor(Math.random() * 4) / 10;
+          sbx *= sc1;
+          sby *= sc1;
+          this.particles.push({
+            x: mapHit.x, y: mapHit.y, vx: sbx, vy: sby, size: 2, color: '#ffffff', alpha: 1,
+            life: 0, maxLife: 60, gravity: GRAVITY * SPARK_GRAVITY_MULT, drag: SPARK_EDAMPING,
+            kind: 'spark', sparkStyle: 1, sparkKind: 'smoke',
+          });
+          sbx *= 0.5 + Math.floor(Math.random() * 4) / 10;
+          sby *= 0.7 + Math.floor(Math.random() * 8) / 10;
+          this.particles.push({
+            x: mapHit.x, y: mapHit.y, vx: sbx, vy: sby, size: 2, color: '#ffffff', alpha: 1,
+            life: 0, maxLife: 50, gravity: GRAVITY * SPARK_GRAVITY_MULT, drag: SPARK_EDAMPING,
+            kind: 'spark', sparkStyle: 3, sparkKind: 'odprysk',
+          });
+          if ((this.config.maxParticles ?? 557) > MAX_SPARKS - 5) {
+            this.particles.push({
+              x: mapHit.x, y: mapHit.y, vx: 0, vy: 0, size: 2, color: '#ffffff', alpha: 1,
+              life: 0, maxLife: 22, gravity: 0, drag: 1,
+              kind: 'smoke', sparkStyle: 56, sparkKind: 'minismoke',
+            });
+          }
           continue;
         }
 
@@ -4407,7 +4821,7 @@ export class SoldatEngine {
             life: 0, maxLife: 50, gravity: GRAVITY * SPARK_GRAVITY_MULT, drag: SPARK_EDAMPING,
             kind: 'spark', sparkStyle: 3, sparkKind: 'odprysk',
           });
-          if ((this.config.maxParticles ?? 557) > 557 - 5) {
+          if ((this.config.maxParticles ?? 557) > MAX_SPARKS - 5) {
             this.particles.push({
               x: mapHit.x, y: mapHit.y, vx: 0, vy: 0, size: 2, color: '#ffffff', alpha: 1,
               life: 0, maxLife: 22, gravity: 0, drag: 1,
@@ -4517,7 +4931,7 @@ export class SoldatEngine {
       this.phase === 'playing' &&
       meForHum &&
       meForHum.health > -50 &&
-      dist(x, y, meForHum.x, meForHum.y - 16) < GRENADEEFFECT_DIST
+      dist(x, y, meForHum.x, meForHum.y) < GRENADEEFFECT_DIST
     ) {
       this.grenadeEffectTimer = 320;
       sound.setGrenadeEffectTimer(320);
@@ -4533,7 +4947,7 @@ export class SoldatEngine {
 
     // Exact Bullets.pas:2280-2363 & 2659-2745 explosion flashes, smoke, and debris sparks
     const maxParticles = this.config.maxParticles ?? 557;
-    const highSparks = maxParticles > 557 - 10;
+    const highSparks = maxParticles > MAX_SPARKS - 10;
     if ((explKind === 'm79' || explKind === 'fragnade') && highSparks) {
       this.particles.push({
         x, y, vx: 0, vy: 0, size: 30, color: '#ffffff', alpha: 1,
@@ -4642,9 +5056,6 @@ export class SoldatEngine {
         });
       }
     }
-
-    this.decals.push({ x, y, r: radius * 0.28, alpha: 0.42, color: '#141210' });
-    if (this.decals.length > 220) this.decals.shift();
 
     // Exact OpenSoldat ExplosionHit formula (Bullets.pas:2472-2556)
     const owner = this.players.find((pl) => pl.id === ownerId);
@@ -4862,7 +5273,8 @@ export class SoldatEngine {
       dmg = Math.round(0.25 * rawAmount);
     }
 
-    if (attacker?.bonus === 'berserker' && attacker.id !== victim.id) {
+    // Exact Sprites.pas:3346-3350 (authoritative SERVER rules): Berserker 4x applies to all hits including self-damage
+    if (attacker?.bonus === 'berserker') {
       dmg = 4 * rawAmount;
     }
 
@@ -4873,8 +5285,10 @@ export class SoldatEngine {
       victim.helmetOn = false;
       sound.playHeadchop(this.getAttenuation(victim.x, victim.y));
       this.particles.push({
-        x: victim.x, y: victim.y - 32,
-        vx: (Math.random() - 0.5) * 4, vy: -4.2,
+        x: victim.skeleton?.pos[12]?.x ?? victim.x,
+        y: victim.skeleton?.pos[12]?.y ?? (victim.y - 32),
+        vx: victim.vx,
+        vy: victim.vy,
         size: 7,
         color:
           victim.team === 1
@@ -4886,7 +5300,8 @@ export class SoldatEngine {
                 : victim.team === 4
                   ? TEAM_SHIRT_DELTA
                   : victim.shirtColor,
-        alpha: 1, life: 0, maxLife: 90, gravity: GRAVITY * 1.1, drag: 0.99, kind: 'debris',
+        alpha: 1, life: 0, maxLife: 198, gravity: GRAVITY * SPARK_GRAVITY_MULT, drag: SPARK_EDAMPING, kind: 'debris',
+        sparkStyle: 6,
         sparkKind: victim.headStyle === 'hat' ? 'hat' : 'helmet',
         rot: 0, vrot: (Math.random() - 0.5) * 0.3,
       });
@@ -4896,25 +5311,6 @@ export class SoldatEngine {
       sound.playHit(hitVest, 1);
     } else if (isMeVictim) {
       sound.playHit(hitVest, 0.9);
-    }
-
-    const bloodCount = Math.min(16, Math.max(4, Math.floor(dmg / 8)));
-    for (let i = 0; i < bloodCount; i++) {
-      const ang = Math.atan2(hy - (victim.y - 18), hx - victim.x) + (Math.random() - 0.5) * 1.9;
-      const spd = 1.6 + Math.random() * 4.2;
-      this.particles.push({
-        x: hx, y: hy,
-        vx: Math.cos(ang) * spd + victim.vx * 0.3,
-        vy: Math.sin(ang) * spd - 1.0,
-        size: 2 + Math.random() * 2.8,
-        color: i % 3 === 0 ? '#850a0a' : '#c91818',
-        alpha: 0.95,
-        life: 0,
-        maxLife: 28 + Math.random() * 24,
-        gravity: GRAVITY * 1.1,
-        drag: 0.97,
-        kind: 'blood',
-      });
     }
 
     // Exact Sprites.pas:3400-3412: clamp health and apply death thresholds (HEADCHOP <= -90, BRUTAL <= -400)
@@ -5157,52 +5553,58 @@ export class SoldatEngine {
       skeleton: ragSk,
     });
 
-    // Dramatic death blood splatter
-    for (let i = 0; i < (brutal ? 26 : 14); i++) {
-      const a = Math.random() * Math.PI * 2;
-      const spd = 2 + Math.random() * (brutal ? 7.5 : 4.5);
-      const isGib = brutal && i < 5;
-      const gibKind = isGib ? (i % 2 === 0 ? 'stuff' : 'skrawek') : undefined;
-      this.particles.push({
-        x: victim.x,
-        y: victim.y - 18,
-        vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd - 2.2,
-        size: 2.5 + Math.random() * (brutal ? 4.5 : 2.8),
-        color:
-          gibKind === 'skrawek'
-            ? (i === 1 ? victim.shirtColor : victim.pantsColor)
-            : i % 4 === 0
-              ? '#6e0808'
-              : '#cf1616',
-        alpha: 0.96,
-        life: 0,
-        maxLife: 45 + Math.random() * 25,
-        gravity: GRAVITY * 1.1,
-        drag: 0.97,
-        kind: isGib ? 'gib' : 'blood',
-        sparkKind: gibKind,
-        rot: Math.random() * Math.PI * 2,
-        vrot: isGib ? (Math.random() - 0.5) * 0.35 : undefined,
-      });
+    // Exact Sprites.pas:1989-2007: Barrett / Ruger headshot radial blood burst
+    if (
+      zone === 'head' &&
+      (weaponId === 'barrett' || weaponId === 'ruger') &&
+      Math.floor(Math.random() * 100) > 50 &&
+      ragSk.active[9]
+    ) {
+      const p9 = ragSk.pos[9];
+      for (let i = 0; i <= 50; i++) {
+        const ang = ((360 / 50) * i * Math.PI) / 180;
+        const spd = 1 + Math.floor(Math.random() * 2);
+        const st = i < 25 ? (Math.floor(Math.random() * 2) === 0 ? 4 : 5) : 5;
+        this.particles.push({
+          x: p9.x + Math.cos(ang) * 2,
+          y: p9.y + Math.sin(ang) * 2,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          size: st === 5 ? 3 : 2,
+          color: st === 5 ? '#cf1616' : '#850a0a',
+          alpha: 1,
+          life: 0,
+          maxLife: 100 - Math.floor(Math.random() * 20),
+          gravity: GRAVITY * SPARK_GRAVITY_MULT,
+          drag: SPARK_EDAMPING,
+          kind: 'blood',
+          sparkStyle: st,
+        });
+      }
     }
-    if (headshot && brutal) {
+
+    // Exact Sprites.pas:2065-2071: drop lit cigar on death
+    if (victim.hasCigar === 10) {
+      const p12 = ragSk.pos[12] ?? { x: victim.x, y: victim.y - 26 };
       this.particles.push({
-        x: victim.x,
-        y: victim.y - 30,
-        vx: victim.vx * 0.5 + (Math.random() - 0.5) * 5,
-        vy: -5.2 - Math.random() * 2.2,
-        size: 6,
-        color: '#e8c4a0',
+        x: p12.x,
+        y: p12.y,
+        vx: impactX,
+        vy: impactY,
+        size: 2.4,
+        color: '#7e5a3c',
         alpha: 1,
         life: 0,
-        maxLife: 110,
-        gravity: GRAVITY * 1.1,
-        drag: 0.99,
+        maxLife: 245,
+        gravity: GRAVITY * SPARK_GRAVITY_MULT,
+        drag: SPARK_EDAMPING,
         kind: 'debris',
+        sparkStyle: 34,
+        sparkKind: 'cygaro',
         rot: 0,
-        vrot: (Math.random() - 0.5) * 0.35,
+        vrot: 0.07,
       });
+      victim.hasCigar = 0;
     }
 
     const isSuicide = !attacker || attacker.id === victim.id;
@@ -5276,26 +5678,25 @@ export class SoldatEngine {
           } else if (attacker.multikillCount > 17) {
             this.showBigMessage(MULTIKILL_MESSAGES[9], undefined, KILL_MESSAGE_COLOR, KILLMESSAGEWAIT);
           }
-          // Exact Cvar.pas:1043: sv_bullettime triggers slow-mo when all alive players are on screen
-          if (this.config.bulletTime && this.phase === 'playing') {
-            const { gameWidthHalf, gameHeightHalf } = this.getViewportMetrics();
-            const alivePlayers = this.players.filter((pl) => pl.alive);
-            if (
-              alivePlayers.length > 0 &&
-              this.players.length >= 2 &&
-              alivePlayers.every(
-                (pl) =>
-                  Math.abs(pl.x - this.camera.x) <= gameWidthHalf &&
-                  Math.abs(pl.y - this.camera.y) <= gameHeightHalf
-              )
-            ) {
-              this.bulletTimeTimer = 90;
-              this.bulletTimeSubTick = 0;
-            }
-          }
         }
       } else if (this.config.mode === 'rambo' && this.players.some((pl) => pl.holdingBow)) {
         if (attacker.kills > 0) attacker.kills--;
+      }
+    }
+
+    // Exact Sprites.pas:64,1625-1641 & Game.pas:298-308: sv_bullettime triggers 30 game ticks (90 60Hz ticks) when all other active sprites are within BULLETTIME_MINDISTANCE of Who
+    if (this.config.bulletTime && this.phase === 'playing' && this.bulletTimeTimer === 0) {
+      const btCenter = attacker ?? victim;
+      let farPlayer = false;
+      for (const pl of this.players) {
+        if (pl.id !== btCenter.id && dist(pl.x, pl.y, btCenter.x, btCenter.y) > BULLETTIME_MINDISTANCE) {
+          farPlayer = true;
+          break;
+        }
+      }
+      if (!farPlayer) {
+        this.bulletTimeTimer = 90;
+        this.bulletTimeSubTick = 0;
       }
     }
 
@@ -5418,10 +5819,6 @@ export class SoldatEngine {
       const top = playerWinner ?? sorted[0];
       this.winnerTeam = 0;
       this.winnerText = top ? `${top.name} wins` : "It's a tie";
-    }
-    if (this.recordingActive && !this.recordingSaved) {
-      this.recordingFrames.push(this.captureDemoFrame());
-      void this.finalizeAndSaveDemo();
     }
     this.emitHud();
   }
@@ -5859,7 +6256,7 @@ export class SoldatEngine {
             bounces: 0,
             trail: [{ x: mx, y: my }],
           });
-          // Exact Things.pas:2272-2274: Pos := Pos + Norm; Norm := Norm * 0.1; CreateSpark(Pos, Norm, 35, i, 15)
+          // Exact Things.pas:2272-2274 & Anims.pas:401-403: Pos := Pos + Norm; Norm := Norm * 0.1; CreateSpark(Pos, Norm, 35, i, 15)
           this.particles.push({
             x: mx + bvx,
             y: my + bvy,
@@ -5870,26 +6267,31 @@ export class SoldatEngine {
             alpha: 0.65,
             life: 0,
             maxLife: 15,
-            gravity: -0.015,
-            drag: 0.94,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
             kind: 'smoke',
+            sparkStyle: 35,
             sparkKind: 'lilsmoke',
             rot: Math.random() * Math.PI * 2,
           });
-          // Things.pas:2280-2281: M2 shell casing at Skeleton.Pos[4] + (18, -20) relative to anchor
+          // Exact Things.pas:2274-2282 & Anims.pas:401-403: M2 shell casing spark (style 22, life 255)
+          const p3 = gun.skeleton?.pos[3];
+          const snx = bvx * 0.1;
+          const sny = bvy * 0.1;
           this.particles.push({
-            x: gun.x + 18,
-            y: gun.y - 20,
-            vx: -dirX * (1.2 + Math.random() * 1.5),
-            vy: -3.2 - Math.random() * 1.6,
+            x: (p3 ? p3.x : gun.x) + 18,
+            y: (p3 ? p3.y : gun.y) - 20,
+            vx: op.facing * sny * 0.2,
+            vy: -op.facing * snx * 0.2,
             size: 3.1,
             color: '#e8c456',
             alpha: 1,
             life: 0,
-            maxLife: 52,
-            gravity: GRAVITY * 1.15,
-            drag: 0.99,
+            maxLife: 255,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
             kind: 'shell',
+            sparkStyle: 22,
             weaponId: 'm2',
             rot: Math.random() * Math.PI,
             vrot: (Math.random() - 0.5) * 0.45,
@@ -6410,10 +6812,63 @@ export class SoldatEngine {
           if (vHead > 0.8 && cnt < 13) {
             sound.playBodyFall(vHead > 2.1 && cnt < 4, this.getAttenuation(r.x, r.y));
           }
-          if (vHead > 3 && cnt < 3) {
-            this.decals.push({ x: r.x, y: r.y + 4, r: 7 + Math.random() * 5, alpha: 0.65, color: '#8a0e0e' });
-          }
           r.deadCollideCount = cnt + 1;
+        }
+        // Exact Sprites.pas:762-794: bleed from severed skeleton constraints
+        const lowSparksBudget = (this.config.maxParticles ?? 557) < MAX_SPARKS - 10;
+        let rndBleed =
+          this.particles.length > 300
+            ? BLOOD_RANDOM_LOW
+            : this.particles.length > 50
+              ? BLOOD_RANDOM_NORMAL
+              : BLOOD_RANDOM_HIGH;
+        if (r.life > LESSBLEED_TIME) rndBleed *= 2;
+        if (r.life > NOBLEED_TIME) rndBleed *= 100;
+        if (lowSparksBudget) rndBleed *= 2;
+        for (let i = 1; i <= 20; i++) {
+          if (i === 17 || i === 18 || i === 19 || i === 20 || i === 8 || i === 7 || !r.skeleton.active[i]) continue;
+          const ip = r.skeleton.pos[i];
+          const iop = r.skeleton.oldPos[i];
+          for (let k = 1; k < r.skeleton.constraints.length; k++) {
+            const con = r.skeleton.constraints[k];
+            if (!con.active && (con.partA === i || con.partB === i) && k !== 10 && k !== 11) {
+              const mvx = (ip.x - iop.x) * 0.35;
+              const mvy = (ip.y - iop.y) * 0.35;
+              if (Math.floor(Math.random() * rndBleed) === 0) {
+                this.particles.push({
+                  x: ip.x,
+                  y: ip.y + 2,
+                  vx: mvx,
+                  vy: mvy,
+                  size: 3,
+                  color: '#cf1616',
+                  alpha: 1,
+                  life: 0,
+                  maxLife: 85 - Math.floor(Math.random() * 25),
+                  gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                  drag: SPARK_EDAMPING,
+                  kind: 'blood',
+                  sparkStyle: 5,
+                });
+              } else if (Math.floor(Math.random() * Math.max(1, Math.trunc(rndBleed / 3))) === 0) {
+                this.particles.push({
+                  x: ip.x,
+                  y: ip.y + 2,
+                  vx: mvx,
+                  vy: mvy,
+                  size: 2,
+                  color: '#b81414',
+                  alpha: 1,
+                  life: 0,
+                  maxLife: 85 - Math.floor(Math.random() * 25),
+                  gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                  drag: SPARK_EDAMPING,
+                  kind: 'blood',
+                  sparkStyle: 4,
+                });
+              }
+            }
+          }
         }
       } else if (!r.onGround) {
         r.vy += GRAVITY * 0.9;
@@ -6424,7 +6879,6 @@ export class SoldatEngine {
             r.vy = -r.vy * 0.3;
             r.vx *= 0.6;
             r.vrot *= 0.5;
-            this.decals.push({ x: hit.x, y: hit.y, r: 8 + Math.random() * 6, alpha: 0.65, color: '#8a0e0e' });
           } else {
             r.vy = 0;
             r.vx *= 0.7;
@@ -6437,34 +6891,59 @@ export class SoldatEngine {
           r.rot += r.vrot;
         }
       }
-      // Exact Sprites.pas:798-824 corpse OnFire smoke/flame particles & audio
+      // Exact Sprites.pas:798-824 corpse OnFire smoke/flame sparks & audio
       if (r.life < ONFIRE_TIME && (r.onFire ?? 0) > 0 && r.skeleton) {
+        let rndFire = FIRE_RANDOM_NORMAL;
+        if (this.particles.length > 170) rndFire = FIRE_RANDOM_LOW;
+        if (this.particles.length < 17) rndFire = FIRE_RANDOM_HIGH;
+        if ((this.config.maxParticles ?? 557) < MAX_SPARKS - 10) rndFire *= 2;
         for (let j = 1; j <= 20; j++) {
           if (j % r.onFire! === 0 && r.skeleton.active[j]) {
             const jp = r.skeleton.pos[j];
-            if (Math.random() < 0.35) {
+            const jvx = (jp.x - r.skeleton.oldPos[j].x) * 0.3;
+            const jvy = (jp.y - r.skeleton.oldPos[j].y) * 0.3;
+            if (Math.floor(Math.random() * rndFire) === 0) {
               this.particles.push({
                 x: jp.x,
-                y: jp.y,
-                vx: (Math.random() - 0.5) * 0.6,
-                vy: -0.9 - Math.random() * 0.8,
-                size: 3.5 + Math.random() * 3.5,
-                color: Math.random() > 0.35 ? '#ff8b1f' : '#3a3530',
-                alpha: 0.78,
+                y: jp.y + 3,
+                vx: jvx,
+                vy: jvy,
+                size: 3.5,
+                color: '#ff8b1f',
+                alpha: 1,
                 life: 0,
-                maxLife: 18 + Math.random() * 12,
-                gravity: -0.04,
-                drag: 0.96,
-                kind: Math.random() > 0.3 ? 'fire' : 'smoke',
+                maxLife: 35,
+                gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                drag: SPARK_EDAMPING,
+                kind: 'fire',
+                sparkStyle: 36,
+                sparkKind: 'plomyk',
+              });
+              if (Math.floor(Math.random() * 8) === 0) {
+                sound.playOnFire(this.getAttenuation(r.x, r.y));
+              }
+              if (Math.floor(Math.random() * 2) === 0) {
+                sound.playFireCrack(this.getAttenuation(r.x, r.y));
+              }
+            } else if (Math.floor(Math.random() * Math.max(1, Math.trunc(rndFire / 3))) === 0) {
+              this.particles.push({
+                x: jp.x,
+                y: jp.y + 3,
+                vx: jvx,
+                vy: jvy,
+                size: 3.5,
+                color: '#3a3530',
+                alpha: 1,
+                life: 0,
+                maxLife: 75,
+                gravity: GRAVITY * SPARK_GRAVITY_MULT,
+                drag: SPARK_EDAMPING,
+                kind: 'smoke',
+                sparkStyle: 37,
+                sparkKind: 'blacksmoke',
               });
             }
           }
-        }
-        if (Math.floor(Math.random() * 35) === 0) {
-          sound.playOnFire(this.getAttenuation(r.x, r.y));
-        }
-        if (Math.floor(Math.random() * 35) === 0) {
-          sound.playFireCrack(this.getAttenuation(r.x, r.y));
         }
       }
       kept.push(r);
@@ -6472,12 +6951,160 @@ export class SoldatEngine {
     this.ragdolls = kept.slice(-18);
   }
 
+  // Exact Bullets.pas:2230-2269 HIT_TYPE_BLOOD
+  private spawnHitBloodSparks(x: number, y: number, bvx: number, bvy: number): void {
+    let vx = bvx * 0.025;
+    let vy = bvy * 0.025;
+    const emit = (style: 4 | 5, maxLife: number) => {
+      this.particles.push({
+        x,
+        y,
+        vx,
+        vy,
+        size: style === 5 ? 3 : 2,
+        color: style === 5 ? '#cf1616' : '#850a0a',
+        alpha: 1,
+        life: 0,
+        maxLife,
+        gravity: GRAVITY * SPARK_GRAVITY_MULT,
+        drag: SPARK_EDAMPING,
+        kind: 'blood',
+        sparkStyle: style,
+      });
+    };
+    vx *= 1.2; vy *= 0.85; emit(4, 70);
+    vx *= 0.745; vy *= 1.1; emit(4, 75);
+    vx *= 0.9; vy *= 0.85;
+    if (Math.floor(Math.random() * 2) === 0) emit(4, 75);
+    vx *= 1.2; vy *= 0.85; emit(5, 80);
+    emit(5, 85);
+    vx *= 0.5; vy *= 1.05;
+    if (Math.floor(Math.random() * 2) === 0) emit(5, 75);
+    for (let i = 0; i < 7; i++) {
+      if (Math.floor(Math.random() * 6) === 0) {
+        this.particles.push({
+          x,
+          y,
+          vx: Math.sin(Math.floor(Math.random() * 100)) * 1.6,
+          vy: Math.cos(Math.floor(Math.random() * 100)) * 1.6,
+          size: 2,
+          color: '#850a0a',
+          alpha: 1,
+          life: 0,
+          maxLife: 55,
+          gravity: GRAVITY * SPARK_GRAVITY_MULT,
+          drag: SPARK_EDAMPING,
+          kind: 'blood',
+          sparkStyle: 4,
+        });
+      }
+    }
+  }
+
+  // Exact Bullets.pas:2367-2398 HIT_TYPE_BODYHIT
+  private spawnBodyHitSparks(x: number, y: number, bvx: number, bvy: number): void {
+    if ((this.config.maxParticles ?? 557) < MAX_SPARKS - 10) return;
+    let vx = bvx * 0.075;
+    let vy = bvy * 0.075;
+    const emit = (style: 4 | 5, maxLife: number) => {
+      this.particles.push({
+        x,
+        y,
+        vx,
+        vy,
+        size: style === 5 ? 3 : 2,
+        color: style === 5 ? '#cf1616' : '#850a0a',
+        alpha: 1,
+        life: 0,
+        maxLife,
+        gravity: GRAVITY * SPARK_GRAVITY_MULT,
+        drag: SPARK_EDAMPING,
+        kind: 'blood',
+        sparkStyle: style,
+      });
+    };
+    vx *= 1.2; vy *= 0.85; emit(4, 60);
+    vx *= 0.745; vy *= 1.1; emit(4, 65);
+    vx *= 1.5; vy *= 0.4; emit(5, 70);
+    emit(5, 75);
+    for (let i = 0; i < 4; i++) {
+      if (Math.floor(Math.random() * 6) === 0) {
+        this.particles.push({
+          x,
+          y,
+          vx: Math.sin(Math.floor(Math.random() * 100)) * 1.2,
+          vy: Math.cos(Math.floor(Math.random() * 100)) * 1.2,
+          size: 2,
+          color: '#850a0a',
+          alpha: 1,
+          life: 0,
+          maxLife: 50,
+          gravity: GRAVITY * SPARK_GRAVITY_MULT,
+          drag: SPARK_EDAMPING,
+          kind: 'blood',
+          sparkStyle: 4,
+        });
+      }
+    }
+  }
+
+  // Exact Bullets.pas:1633-1660 puff (50) & clothes shred (48 / 49)
+  private spawnBulletPuffAndClothesShred(
+    x: number,
+    y: number,
+    bvx: number,
+    bvy: number,
+    where: number,
+    victim: Player
+  ): void {
+    if ((this.config.maxParticles ?? 557) <= MAX_SPARKS - 10) return;
+    const len = Math.hypot(bvx, bvy) || 1;
+    const px = (bvx / len) * 3;
+    const py = (bvy / len) * 3;
+    this.particles.push({
+      x: x + px,
+      y: y + py,
+      vx: px,
+      vy: py,
+      size: 2.5,
+      color: '#ffffff',
+      alpha: 1,
+      life: 0,
+      maxLife: 31,
+      gravity: 0,
+      drag: 1,
+      kind: 'spark',
+      sparkStyle: 50,
+      sparkKind: 'puff',
+    });
+    const shredStyle = where <= 4 ? 49 : where <= 11 ? 48 : 0;
+    if (shredStyle > 0) {
+      const shredColor = shredStyle === 49 ? victim.pantsColor : victim.shirtColor;
+      for (let i = 0; i < 2; i++) {
+        if (Math.floor(Math.random() * 8) === 0) {
+          this.particles.push({
+            x,
+            y,
+            vx: Math.sin(Math.floor(Math.random() * 100)),
+            vy: Math.cos(Math.floor(Math.random() * 100)),
+            size: 2.5,
+            color: shredColor,
+            alpha: 1,
+            life: 0,
+            maxLife: 120,
+            gravity: GRAVITY * SPARK_GRAVITY_MULT,
+            drag: SPARK_EDAMPING,
+            kind: 'debris',
+            sparkStyle: shredStyle,
+            sparkKind: 'skrawek',
+            ownerTeam: victim.team,
+          });
+        }
+      }
+    }
+  }
+
   private updateParticles(): void {
-    const SPARK_NONEULER_STYLE = new Set([12, 13, 14, 15, 17, 24, 25, 28, 29, 31, 36, 37, 50, 54, 56, 60]);
-    const SPARK_COLLIDABLE_STYLE = new Set([
-      2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 16, 18, 19, 20, 21, 22, 23, 30, 32, 33, 34,
-      40, 41, 42, 43, 48, 49, 51, 52, 57, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
-    ]);
     const bound = this.map.bulletBound ?? (this.map.sectorBound ? this.map.sectorBound + 40 : 0);
     const maxP = Math.max(0, Math.min(557, this.config.maxParticles ?? 557));
     const kept: Particle[] = [];
@@ -6501,18 +7128,11 @@ export class SoldatEngine {
 
       // Exact Sparks.pas:148-149 & Parts.pas:123-131 Euler step (skip NONEULER_STYLE)
       if (!SPARK_NONEULER_STYLE.has(style)) {
-        if (pt.kind === 'spark') {
-          pt.vy += pt.gravity;
-          pt.x += pt.vx;
-          pt.y += pt.vy;
-          pt.vx *= pt.drag;
-          pt.vy *= pt.drag;
-        } else {
-          pt.vx *= pt.drag;
-          pt.vy = pt.vy * pt.drag + pt.gravity;
-          pt.x += pt.vx;
-          pt.y += pt.vy;
-        }
+        pt.vy += pt.gravity;
+        pt.x += pt.vx;
+        pt.y += pt.vy;
+        pt.vx *= pt.drag;
+        pt.vy *= pt.drag;
       }
       if (pt.rot !== undefined && pt.vrot !== undefined) pt.rot += pt.vrot;
 
@@ -6521,25 +7141,9 @@ export class SoldatEngine {
         continue;
       }
 
-      // Blood/gib decals stick to terrain polygons (visual decal pass)
-      if ((pt.kind === 'blood' || pt.kind === 'gib') && pt.life > 4) {
-        const hit = raycastPolys(pt.x - pt.vx, pt.y - pt.vy, pt.x, pt.y, this.map.polys, false);
-        if (hit) {
-          this.decals.push({
-            x: hit.x,
-            y: hit.y,
-            r: pt.kind === 'gib' ? 7 + Math.random() * 5 : 3 + Math.random() * 3.5,
-            alpha: 0.72,
-            color: '#9b0f0f',
-          });
-          if (this.decals.length > 260) this.decals.shift();
-          continue;
-        }
-      }
-
       // Exact Sparks.pas:453-591 CheckMapCollision
       let killed = false;
-      if (SPARK_COLLIDABLE_STYLE.has(style) && pt.kind !== 'blood' && pt.kind !== 'gib') {
+      if (SPARK_COLLIDABLE_STYLE.has(style)) {
         const colX = pt.x - 8;
         const colY = pt.y - 1;
         const candCount = queryPolyIndicesAABB(this.map.polys, colX, colY, colX, colY, GRENADE_CAND_SCRATCH);
@@ -6628,16 +7232,16 @@ export class SoldatEngine {
                   y: pt.y,
                   vx: pt.vx,
                   vy: pt.vy,
-                  size: 2.5,
-                  color: '#c8c8c8',
-                  alpha: 0.55,
+                  size: 3,
+                  color: '#cf1616',
+                  alpha: 1,
                   life: 0,
                   maxLife: 30,
                   gravity: GRAVITY * SPARK_GRAVITY_MULT,
                   drag: SPARK_EDAMPING,
-                  kind: 'smoke',
+                  kind: 'blood',
                   sparkStyle: 55,
-                  sparkKind: 'minismoke',
+                  sparkKind: 'splat',
                 });
               }
               if (collideCount > 1) killed = true;
@@ -6728,7 +7332,7 @@ export class SoldatEngine {
 
       // Exact Sparks.pas:170-189 secondary smoke/spark trails
       const remLife = pt.maxLife - pt.life;
-      if (maxP > 548) {
+      if (maxP > MAX_SPARKS - 10) {
         if (style > 64 && remLife > 235 && Math.floor(Math.random() * 32) === 0) {
           spawned.push({
             x: pt.x,
@@ -6801,7 +7405,7 @@ export class SoldatEngine {
     const wType = this.map.theme.weather;
     if (wType === 'none' || this.config.weatherEffects === false) return;
     // Exact client/WeatherEffects.pas MakeRain / MakeSandStorm / MakeSnow
-    const modder = (this.config.maxParticles ?? 557) < 557 - 10 ? 34 : 17;
+    const modder = (this.config.maxParticles ?? 557) < MAX_SPARKS - 10 ? 34 : 17;
     if (this.ticks % modder === 0) {
       const { gameWidthHalf, gameHeightHalf } = this.getViewportMetrics();
       const xOff = wType === 'rain' ? 128 : wType === 'sandstorm' ? 1.5 * 512 : 256;
@@ -7277,8 +7881,14 @@ export class SoldatEngine {
         out.right = false;
         out.up = false;
         out.jet = false;
+        out.grenade = false;
+        out.reload = false;
+        out.switchWeapon = false;
+        out.dropWeapon = false;
+        out.prone = false;
+        out.down = true;
         const bAnim = bot.bodyAnimId ?? ANIM_ID.STAND;
-        if (
+        out.fire =
           bAnim === ANIM_ID.STAND ||
           bAnim === ANIM_ID.RECOIL ||
           bAnim === ANIM_ID.PRONE ||
@@ -7288,11 +7898,7 @@ export class SoldatEngine {
           bAnim === ANIM_ID.AIM_RECOIL ||
           bAnim === ANIM_ID.HANDS_UP_RECOIL ||
           bAnim === ANIM_ID.AIM ||
-          bAnim === ANIM_ID.HANDS_UP_AIM
-        ) {
-          out.fire = true;
-        }
-        out.down = true;
+          bAnim === ANIM_ID.HANDS_UP_AIM;
       }
     }
 
@@ -7325,11 +7931,14 @@ export class SoldatEngine {
     const m = { x: bot.x, y: bot.y };
     let targetX = tx;
     let targetY = ty;
-    if (!holder && skeleton && skeleton.active[1] && skeleton.active[2]) {
+    if (skeleton && skeleton.active[1] && skeleton.active[2]) {
       const p1 = skeleton.pos[1];
       const p2 = skeleton.pos[2];
-      const pt =
-        tx < m.x ? (p1.x > p2.x ? p1 : p2) : p1.x < p2.x ? p1 : p2;
+      let pt = p2;
+      if (p2.x > p1.x && m.x < p2.x) pt = p2;
+      if (p2.x > p1.x && m.x > p1.x) pt = p1;
+      if (p2.x < p1.x && m.x < p1.x) pt = p1;
+      if (p2.x < p1.x && m.x > p2.x) pt = p2;
       targetX = pt.x;
       targetY = pt.y;
     }
@@ -7338,14 +7947,17 @@ export class SoldatEngine {
     if (targetX >= m.x) out.right = true;
     else out.left = true;
 
-    if (holder && bot.team !== 0 && bot.team === holder.team) {
-      const dx = this.checkDistance(m.x, targetX);
-      if (dx === DIST_TOO_CLOSE || dx === DIST_VERY_CLOSE) {
-        out.right = false;
-        out.left = false;
-        out.down = true;
+    if (holder && bot.team !== 0) {
+      const holdingFlag = this.flags.find((f) => f.carrierId === holder.id);
+      if (bot.team === holder.team && (!holdingFlag || !holdingFlag.atHome)) {
+        const dx = this.checkDistance(m.x, targetX);
+        if (dx === DIST_TOO_CLOSE || dx === DIST_VERY_CLOSE) {
+          out.right = false;
+          out.left = false;
+          out.down = true;
+        }
+        out.jet = holder.jetting;
       }
-      out.jet = holder.jetting;
     }
 
     const dy = this.checkDistance(m.y, targetY);
@@ -7996,183 +8608,7 @@ export class SoldatEngine {
           return this.players.find((pl) => pl.id === yf.carrierId)?.team ?? 0;
         })(),
       },
-      isReplay: this.isReplay,
-      replay: this.isReplay
-        ? {
-            id: this.replayId,
-            mapName: this.replayMapName,
-            mode: this.replayMode,
-            frameIndex: this.replayFrameIndex,
-            totalFrames: this.replayFrames.length,
-            paused: this.replayPaused,
-            speed: this.replaySpeed,
-          }
-        : undefined,
     };
-  }
-
-  public captureDemoFrame(): DemoFrame {
-    return cloneDemoData({
-      ticks: this.ticks,
-      timeLeftTicks: this.timeLeftTicks,
-      alphaScore: this.alphaScore,
-      bravoScore: this.bravoScore,
-      charlieScore: this.charlieScore,
-      deltaScore: this.deltaScore,
-      survivalRound: this.survivalRound,
-      htfTimer: this.htfTimer,
-      camera: { ...this.camera },
-      players: this.players,
-      bullets: this.bullets,
-      particles: this.particles,
-      decals: this.decals,
-      ragdolls: this.ragdolls,
-      droppedWeapons: this.droppedWeapons,
-      pickups: this.pickups,
-      flags: this.flags,
-      stationaryGuns: this.stationaryGuns,
-      winnerText: this.winnerText,
-      winnerTeam: this.winnerTeam,
-    });
-  }
-
-  private applyDemoFrame(frame: DemoFrame): void {
-    const f = cloneDemoData(frame);
-    this.ticks = f.ticks;
-    this.timeLeftTicks = f.timeLeftTicks;
-    this.alphaScore = f.alphaScore;
-    this.bravoScore = f.bravoScore;
-    this.charlieScore = f.charlieScore;
-    this.deltaScore = f.deltaScore;
-    this.survivalRound = f.survivalRound;
-    this.htfTimer = f.htfTimer;
-    this.prevCamera = { ...this.camera };
-    this.camera = { ...f.camera };
-    this.players = f.players;
-    this.bullets = f.bullets;
-    this.particles = f.particles;
-    this.decals = f.decals;
-    this.ragdolls = f.ragdolls;
-    this.droppedWeapons = f.droppedWeapons;
-    this.pickups = f.pickups;
-    this.flags = f.flags;
-    this.stationaryGuns = f.stationaryGuns;
-    this.winnerText = f.winnerText ?? '';
-    this.winnerTeam = f.winnerTeam ?? 0;
-  }
-
-  public async finalizeAndSaveDemo(): Promise<DemoMeta | null> {
-    if (!this.recordingActive || this.recordingSaved || this.isReplay) {
-      return null;
-    }
-    const frames = this.recordingFrames;
-    this.recordingActive = false;
-    this.recordingSaved = true;
-    this.recordingFrames = [];
-    this.recordingTickCounter = 0;
-
-    if (frames.length < DEMO_MIN_FRAMES_TO_SAVE) {
-      return null;
-    }
-
-    const durationSec = Math.max(
-      1,
-      Math.round((frames.length * DEMO_RECORD_INTERVAL_TICKS) / TICK_RATE)
-    );
-    let sizeBytes = 0;
-    try {
-      sizeBytes = JSON.stringify(frames).length;
-    } catch {
-      sizeBytes = frames.length * 1024;
-    }
-    const record: DemoRecord = {
-      id: `demo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      mapId: this.map.id,
-      mapName: this.map.name,
-      mode: this.config.mode,
-      realistic: this.config.realistic,
-      createdAt: Date.now(),
-      durationSec,
-      frameCount: frames.length,
-      sizeBytes,
-      myPlayerId: this.myPlayerId,
-      frames,
-    };
-
-    try {
-      await saveDemoRecord(record);
-      this.pushChat('SERVER', 0, `Match recording saved (${durationSec}s).`, true);
-      return {
-        id: record.id,
-        mapId: record.mapId,
-        mapName: record.mapName,
-        mode: record.mode,
-        realistic: record.realistic,
-        createdAt: record.createdAt,
-        durationSec: record.durationSec,
-        frameCount: record.frameCount,
-        sizeBytes: record.sizeBytes,
-        myPlayerId: record.myPlayerId,
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  public loadDemoReplay(record: DemoRecord): void {
-    this.recordingActive = false;
-    this.recordingFrames = [];
-    this.recordingSaved = true;
-    this.map = getMapById(record.mapId);
-    this.config = {
-      ...this.config,
-      mapId: this.map.id,
-      mode: record.mode,
-      realistic: record.realistic,
-    };
-    this.isReplay = true;
-    this.replayId = record.id;
-    this.replayMapName = record.mapName;
-    this.replayMode = record.mode;
-    this.replayFrames = record.frames;
-    this.replayFrameIndex = 0;
-    this.replayPaused = false;
-    this.replaySpeed = 1;
-    this.replayAccumulator = 0;
-    this.myPlayerId = record.myPlayerId;
-    this.weaponMenuOpen = false;
-    this.scoreboardOpen = false;
-    this.phase = 'playing';
-    if (record.frames.length > 0) {
-      this.applyDemoFrame(record.frames[0]);
-      this.prevCamera = { ...this.camera };
-    }
-    this.emitHud();
-  }
-
-  public setReplayPaused(paused: boolean): void {
-    if (!this.isReplay) return;
-    this.replayPaused = paused;
-    this.emitHud();
-  }
-
-  public setReplaySpeed(speed: number): void {
-    if (!this.isReplay) return;
-    this.replaySpeed = Number.isFinite(speed) ? Math.max(0, Math.min(10, speed)) : 1;
-    this.emitHud();
-  }
-
-  public seekReplay(index: number): void {
-    if (!this.isReplay || this.replayFrames.length === 0) return;
-    this.replayFrameIndex = Math.max(0, Math.min(this.replayFrames.length - 1, Math.round(index)));
-    this.replayAccumulator = 0;
-    this.applyDemoFrame(this.replayFrames[this.replayFrameIndex]);
-    this.prevCamera = { ...this.camera };
-    this.emitHud();
-  }
-
-  public stopReplay(): void {
-    this.setupDemoMatch();
   }
 
   public startVote(kind: 'map' | 'kick' | 'restart', target?: string): void {
@@ -8254,10 +8690,6 @@ export class SoldatEngine {
     } else if (alive.length <= 1) {
       this.survivalResetTimer = SURVIVAL_RESPAWNTIME;
       sound.playRoar(1);
-      if (alive.length === 1) {
-        alive[0].kills++;
-        this.applyBodyAnim(alive[0], ANIM_ID.VICTORY, 1);
-      }
     }
   }
 
@@ -8465,28 +8897,47 @@ export class SoldatEngine {
         }
         break;
       case 'tabac':
-        if (me && me.alive) this.applyBodyAnim(me, ANIM_ID.CIGAR, 1);
+        if (me && me.alive) {
+          me.idleRandom = 0;
+          me.idleTime = 1;
+        }
         break;
       case 'smoke':
-        if (me && me.alive) this.applyBodyAnim(me, ANIM_ID.SMOKE, 1);
+        if (me && me.alive) {
+          me.idleRandom = 1;
+          me.idleTime = 1;
+        }
         break;
       case 'takeoff':
-        if (me && me.alive) this.applyBodyAnim(me, ANIM_ID.TAKE_OFF, 1);
+        if (me && me.alive) {
+          me.idleRandom = 4;
+          me.idleTime = 1;
+        }
         break;
       case 'victory':
-        if (me && me.alive) this.applyBodyAnim(me, ANIM_ID.VICTORY, 1);
+        if (me && me.alive) {
+          me.idleRandom = 5;
+          me.idleTime = 1;
+        }
         break;
       case 'piss':
-        if (me && me.alive) this.applyBodyAnim(me, ANIM_ID.PISS, 1);
+        if (me && me.alive) {
+          me.idleRandom = 6;
+          me.idleTime = 1;
+        }
         break;
       case 'mercy':
         if (me && me.alive) {
-          this.applyBodyAnim(me, ANIM_ID.MERCY, 1);
+          me.idleRandom = 7;
+          me.idleTime = 1;
           if (me.kills > 0) me.kills--;
         }
         break;
       case 'pwn':
-        if (me && me.alive) this.applyBodyAnim(me, ANIM_ID.OWN, 1);
+        if (me && me.alive) {
+          me.idleRandom = 8;
+          me.idleTime = 1;
+        }
         break;
       case 'pkill': {
         for (const t of findTargets(arg)) {

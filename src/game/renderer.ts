@@ -144,17 +144,20 @@ export function renderGame(
     return;
   }
 
-  // 1. Authentic .PMS Sky gradient (or OpenSoldat forceBg override)
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
-  if (engine.config.forceBg) {
-    skyGrad.addColorStop(0, engine.config.forceBgColor1 || '#334455');
-    skyGrad.addColorStop(1, engine.config.forceBgColor2 || '#111820');
-  } else {
-    skyGrad.addColorStop(0, theme.skyTop);
-    skyGrad.addColorStop(1, theme.skyBottom);
-  }
-  ctx.fillStyle = skyGrad;
+  // 1. Authentic .PMS Sky gradient (or OpenSoldat forceBg override) — cached across frames
+  const skyTop = engine.config.forceBg ? engine.config.forceBgColor1 || '#334455' : theme.skyTop;
+  const skyBottom = engine.config.forceBg ? engine.config.forceBgColor2 || '#111820' : theme.skyBottom;
+  ctx.fillStyle = getSkyGradient(ctx, height, skyTop, skyBottom);
   ctx.fillRect(0, 0, width, height);
+
+  // Compute visible world bounds once per frame for frustum culling
+  const invZoom = camZoom > 1e-4 ? 1 / camZoom : 1;
+  const viewHalfW = width * 0.5 * invZoom;
+  const viewHalfH = height * 0.5 * invZoom;
+  const viewL = camX - viewHalfW - 16;
+  const viewR = camX + viewHalfW + 16;
+  const viewT = camY - viewHalfH - 16;
+  const viewB = camY + viewHalfH + 16;
 
   // 4. Enter world camera space
   ctx.save();
@@ -168,22 +171,30 @@ export function renderGame(
   const mapTexPattern = getTexturePattern(ctx, map.textureName);
   const edgeTexImg = engine.config.smoothEdges ? getEdgeTextureImage(map.textureName) : null;
   for (const poly of map.polys) {
-    if (isBackgroundPolyType(poly.type)) drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
+    if (isBackgroundPolyType(poly.type) && isPolyInView(poly, viewL, viewR, viewT, viewB)) {
+      drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
+    }
   }
   if (edgeTexImg) {
-    drawMapEdges(ctx, map.polys, edgeTexImg, 0);
+    drawMapEdges(ctx, map.polys, edgeTexImg, 0, viewL, viewR, viewT, viewB);
   }
 
   // 2. Background .PMS scenery (level 0)
   if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 0);
+    drawSceneryLayer(ctx, map.scenery, 0, viewL, viewR, viewT, viewB);
+  }
+
+  // Reusable player lookup map for realistic-mode visibility checks
+  const me = engine.getMyPlayer();
+  if (engine.config.realistic) {
+    RENDER_PLAYER_BY_ID.clear();
+    for (const pl of engine.players) RENDER_PLAYER_BY_ID.set(pl.id, pl);
   }
 
   // 3. Bullets & projectiles
-  const me = engine.getMyPlayer();
   for (const b of engine.bullets) {
     if (engine.config.realistic && me) {
-      const owner = engine.players.find((pl) => pl.id === b.ownerId);
+      const owner = RENDER_PLAYER_BY_ID.get(b.ownerId);
       if (owner && (owner.visible ?? 45) === 0 && !hasLineOfSight(b.x, b.y, me.x, me.y - 18, map.polys, width)) {
         continue;
       }
@@ -246,7 +257,7 @@ export function renderGame(
   }
   for (const flag of engine.flags) {
     if (engine.config.realistic && flag.carrierId !== null) {
-      const carrier = engine.players.find((pl) => pl.id === flag.carrierId);
+      const carrier = RENDER_PLAYER_BY_ID.get(flag.carrierId);
       if (carrier && (carrier.visible ?? 45) === 0) continue;
     }
     drawFlag(ctx, flag, engine.config.mode, engine.ticks);
@@ -255,8 +266,12 @@ export function renderGame(
     drawStationaryGun(ctx, gun, engine.ticks);
   }
 
-  // 7. Sparks / particles & explosions
+  // 7. Sparks / particles & explosions (cull off-screen particles before ctx.save)
+  const ptMargin = 160;
   for (const pt of engine.particles) {
+    if (pt.x < viewL - ptMargin || pt.x > viewR + ptMargin || pt.y < viewT - ptMargin || pt.y > viewB + ptMargin) {
+      continue;
+    }
     const progress = pt.life / Math.max(1, pt.maxLife);
     const alphaFade = pt.alpha * (1 - progress);
     const l = Math.max(0, pt.maxLife - pt.life);
@@ -517,21 +532,23 @@ export function renderGame(
 
   // 8. Middle .PMS scenery (level 1, exact GameRendering.pas:1040)
   if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 1);
+    drawSceneryLayer(ctx, map.scenery, 1, viewL, viewR, viewT, viewB);
   }
 
   // 9. Foreground polygons (all non-BACKPOLY including POLY_TYPE_DOESNT = 3, exact GameRendering.pas:1053)
   for (const poly of map.polys) {
-    if (!isBackgroundPolyType(poly.type)) drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
+    if (!isBackgroundPolyType(poly.type) && isPolyInView(poly, viewL, viewR, viewT, viewB)) {
+      drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
+    }
   }
   if (edgeTexImg) {
-    drawMapEdges(ctx, map.polys, edgeTexImg, 1);
+    drawMapEdges(ctx, map.polys, edgeTexImg, 1, viewL, viewR, viewT, viewB);
   }
 
 
   // 10. Foreground .PMS scenery (level 2, exact GameRendering.pas:1057)
   if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 2);
+    drawSceneryLayer(ctx, map.scenery, 2, viewL, viewR, viewT, viewB);
   }
 
   ctx.restore(); // exit world camera space
@@ -589,9 +606,72 @@ export function renderGame(
 
 
 const SCENERY_TINT_CACHE = new Map<string, HTMLCanvasElement>();
+const POLY_AABB_CACHE = new WeakMap<MapPoly, { minX: number; minY: number; maxX: number; maxY: number }>();
+const RENDER_PLAYER_BY_ID = new Map<number, Player>();
+let cachedSkyCtx: CanvasRenderingContext2D | null = null;
+let cachedSkyH = -1;
+let cachedSkyTop = '';
+let cachedSkyBottom = '';
+let cachedSkyGrad: CanvasGradient | null = null;
+
+function getSkyGradient(
+  ctx: CanvasRenderingContext2D,
+  height: number,
+  top: string,
+  bottom: string
+): CanvasGradient {
+  if (
+    cachedSkyGrad &&
+    cachedSkyCtx === ctx &&
+    cachedSkyH === height &&
+    cachedSkyTop === top &&
+    cachedSkyBottom === bottom
+  ) {
+    return cachedSkyGrad;
+  }
+  const grad = ctx.createLinearGradient(0, 0, 0, height);
+  grad.addColorStop(0, top);
+  grad.addColorStop(1, bottom);
+  cachedSkyCtx = ctx;
+  cachedSkyH = height;
+  cachedSkyTop = top;
+  cachedSkyBottom = bottom;
+  cachedSkyGrad = grad;
+  return grad;
+}
+
+function isPolyInView(
+  poly: MapPoly,
+  viewL: number,
+  viewR: number,
+  viewT: number,
+  viewB: number
+): boolean {
+  const pts = poly.points;
+  if (pts.length < 3) return false;
+  let box = POLY_AABB_CACHE.get(poly);
+  if (!box) {
+    let minX = pts[0].x;
+    let maxX = minX;
+    let minY = pts[0].y;
+    let maxY = minY;
+    for (let i = 1; i < pts.length; i++) {
+      const px = pts[i].x;
+      const py = pts[i].y;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    box = { minX, minY, maxX, maxY };
+    POLY_AABB_CACHE.set(poly, box);
+  }
+  return box.maxX >= viewL && box.minX <= viewR && box.maxY >= viewT && box.minY <= viewB;
+}
 
 export function clearRenderCaches(): void {
   SCENERY_TINT_CACHE.clear();
+  cachedSkyGrad = null;
 }
 
 onAssetPackChange(clearRenderCaches);
@@ -650,7 +730,11 @@ function tintSprite(
 function drawSceneryLayer(
   ctx: CanvasRenderingContext2D,
   scenery: MapSceneryItem[],
-  level: number
+  level: number,
+  viewL: number,
+  viewR: number,
+  viewT: number,
+  viewB: number
 ): void {
   for (const item of scenery) {
     if (item.level !== level) continue;
@@ -659,6 +743,12 @@ function drawSceneryLayer(
     const w = item.width || (img instanceof HTMLImageElement ? img.naturalWidth : img.width);
     const h = item.height || (img instanceof HTMLImageElement ? img.naturalHeight : img.height);
     if (w <= 0 || h <= 0) continue;
+
+    // Rotation-safe bounding-circle frustum check before ctx.save/tint lookup
+    const rad = Math.hypot(w * Math.abs(item.scaleX), h * Math.abs(item.scaleY));
+    if (item.x + rad < viewL || item.x - rad > viewR || item.y + rad < viewT || item.y - rad > viewB) {
+      continue;
+    }
 
     ctx.save();
     // Exact client/MapGraphics.pas:587-588 & client/Gfx.pas:2312:
@@ -828,13 +918,25 @@ function drawMapEdges(
   ctx: CanvasRenderingContext2D,
   polys: MapPoly[],
   edgeImg: HTMLImageElement | HTMLCanvasElement,
-  level: 0 | 1
+  level: 0 | 1,
+  viewL: number,
+  viewR: number,
+  viewT: number,
+  viewB: number
 ): void {
   const eh = edgeImg instanceof HTMLImageElement ? edgeImg.naturalHeight : edgeImg.height;
   if (eh <= 0) return;
+  const pad = eh;
   const edges = getMapEdges(polys);
   for (const e of edges) {
     if (e.level !== level) continue;
+    const minX = e.ax < e.bx ? e.ax : e.bx;
+    const maxX = e.ax > e.bx ? e.ax : e.bx;
+    const minY = e.ay < e.by ? e.ay : e.by;
+    const maxY = e.ay > e.by ? e.ay : e.by;
+    if (maxX + pad < viewL || minX - pad > viewR || maxY + pad < viewT || minY - pad > viewB) {
+      continue;
+    }
     const dx = e.bx - e.ax;
     const dy = e.by - e.ay;
     const sx = Math.hypot(dx, dy) / 90;

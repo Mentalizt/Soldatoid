@@ -599,6 +599,16 @@ class SoundEngine {
     if (attenuation <= 0) return;
     this.playCustom(['stuff'], Math.min(1, attenuation) * 0.5);
   }
+
+  public playMercy(attenuation = 1): void {
+    if (attenuation <= 0) return;
+    this.playCustom(['mercy'], Math.min(1, attenuation) * 0.7);
+  }
+
+  public playPiss(attenuation = 1): void {
+    if (attenuation <= 0) return;
+    this.playCustom(['piss'], Math.min(1, attenuation) * 0.6);
+  }
 }
 
 export const sound = new SoundEngine();

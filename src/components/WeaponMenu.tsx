@@ -13,11 +13,17 @@ interface WeaponMenuProps {
   onClose: () => void;
 }
 
+const WEAPON_MENU_DATA_URL_CACHE = new WeakMap<HTMLCanvasElement, string>();
+
 function getSpriteDataUrl(sprite: HTMLImageElement | HTMLCanvasElement | null): string | null {
   if (!sprite) return null;
   if (sprite instanceof HTMLImageElement) return sprite.src || null;
+  const cached = WEAPON_MENU_DATA_URL_CACHE.get(sprite);
+  if (cached !== undefined) return cached || null;
   try {
-    return sprite.toDataURL();
+    const url = sprite.toDataURL();
+    WEAPON_MENU_DATA_URL_CACHE.set(sprite, url);
+    return url;
   } catch {
     return null;
   }
