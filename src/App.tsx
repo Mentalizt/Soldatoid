@@ -64,6 +64,7 @@ export const App: React.FC = () => {
   const lastTouchTimeRef = useRef<number>(0);
   const commandMenuOpenRef = useRef<boolean>(commandMenuOpen);
   commandMenuOpenRef.current = commandMenuOpen;
+  const specDragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
 
   const inputRef = useRef<InputState>({
     left: false,
@@ -185,6 +186,8 @@ export const App: React.FC = () => {
         e.preventDefault();
         if (commandMenuOpenRef.current) {
           setCommandMenuOpen(false);
+        } else if (eng.radioMenuOpen) {
+          eng.closeRadioMenu();
         } else if (eng.weaponMenuOpen) {
           eng.toggleWeaponMenu(false);
         } else if (eng.phase === 'playing') {
@@ -201,23 +204,54 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (code === 'KeyB' && eng.phase === 'playing') {
+      if (code === 'KeyB' && eng.phase === 'playing' && !eng.isSpectating()) {
         eng.toggleWeaponMenu();
         return;
       }
 
       if (code === 'KeyM' && eng.phase === 'playing') {
         const cur = eng.config.minimapAlpha ?? 90;
-        if (cur > 0) {
-          prevMinimapAlphaRef.current = cur;
-          eng.setConfig({ minimapAlpha: 0 });
-        } else {
-          eng.setConfig({ minimapAlpha: prevMinimapAlphaRef.current });
+        const nextAlpha = cur > 0 ? 0 : prevMinimapAlphaRef.current;
+        if (cur > 0) prevMinimapAlphaRef.current = cur;
+        eng.setConfig({ minimapAlpha: nextAlpha });
+        const synced = { ...configRef.current, minimapAlpha: nextAlpha };
+        configRef.current = synced;
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(synced));
+        } catch {
+          // ignore
         }
+        setConfig(synced);
         return;
       }
 
       if (eng.phase !== 'playing' || eng.chatOpen) return;
+
+      if (eng.isSpectating()) {
+        if (code === 'ArrowLeft') {
+          e.preventDefault();
+          eng.cycleSpectateTarget(-1);
+          return;
+        }
+        if (code === 'ArrowRight') {
+          e.preventDefault();
+          eng.cycleSpectateTarget(1);
+          return;
+        }
+      }
+
+      if (code === 'KeyV' && !e.repeat && eng.isRadioAvailable()) {
+        e.preventDefault();
+        eng.toggleRadioMenu();
+        return;
+      }
+
+      if (eng.radioMenuOpen && (code === 'Digit1' || code === 'Digit2' || code === 'Digit3')) {
+        e.preventDefault();
+        const choice = (code === 'Digit1' ? 1 : code === 'Digit2' ? 2 : 3) as 1 | 2 | 3;
+        eng.selectRadioOption(choice);
+        return;
+      }
 
       if (code === 'KeyT') {
         e.preventDefault();
@@ -327,7 +361,7 @@ export const App: React.FC = () => {
     const onMouseDown = (e: MouseEvent) => {
       if (Date.now() - lastTouchTimeRef.current < 800) return;
       const eng = engineRef.current;
-      if (!eng || eng.phase !== 'playing' || eng.weaponMenuOpen || commandMenuOpenRef.current) return;
+      if (!eng || eng.phase !== 'playing' || eng.weaponMenuOpen || commandMenuOpenRef.current || eng.isSpectating()) return;
       if (e.button === 0) {
         inputRef.current.fire = true;
         inputRef.current.fireJustPressed = true;
@@ -357,7 +391,7 @@ export const App: React.FC = () => {
     };
 
     const onWheel = () => {
-      if (engineRef.current?.phase === 'playing' && !engineRef.current.weaponMenuOpen) {
+      if (engineRef.current?.phase === 'playing' && !engineRef.current.weaponMenuOpen && !engineRef.current.isSpectating()) {
         inputRef.current.switchWeapon = true;
       }
     };
@@ -474,6 +508,17 @@ export const App: React.FC = () => {
     engineRef.current?.setConfig(partial);
   };
 
+  const syncConfigFromEngine = (eng: SoldatEngine) => {
+    const synced = { ...eng.config };
+    configRef.current = synced;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(synced));
+    } catch {
+      // ignore
+    }
+    setConfig(synced);
+  };
+
   const handleStart = () => {
     engineRef.current?.startMatch(configRef.current);
   };
@@ -483,19 +528,51 @@ export const App: React.FC = () => {
     engineRef.current?.selectLoadout(primary, secondary, true);
   };
 
-  const isAimingCanvas = hud?.phase === 'playing' && !hud.weaponMenuOpen && !touchEnabled;
+  const isAimingCanvas = hud?.phase === 'playing' && !hud.weaponMenuOpen && !hud.spectating && !touchEnabled;
 
   const handleSmartUse = () => {
     inputRef.current.instantThrowWeapon = true;
   };
 
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const eng = engineRef.current;
+    if (!eng || !eng.isSpectating() || eng.phase !== 'playing') return;
+    specDragRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const drag = specDragRef.current;
+    const eng = engineRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !eng || !eng.isSpectating()) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    eng.addSpectatePan(-dx, -dy);
+  };
+
+  const handleCanvasPointerEnd = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (specDragRef.current?.pointerId === e.pointerId) {
+      specDragRef.current = null;
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    }
+  };
+
   return (
     <div
       className={`fixed inset-0 w-full h-full overflow-hidden bg-black ${
-        isAimingCanvas ? 'cursor-none' : 'cursor-default'
+        isAimingCanvas ? 'cursor-none' : hud?.spectating ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
       }`}
     >
-      <canvas ref={canvasRef} className="block w-full h-full touch-none" />
+      <canvas
+        ref={canvasRef}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={handleCanvasPointerEnd}
+        onPointerCancel={handleCanvasPointerEnd}
+        className="block w-full h-full touch-none"
+      />
 
       {(!assetReady || !hasLoadedMaps) && (
         <StartupGate
@@ -525,10 +602,19 @@ export const App: React.FC = () => {
           showChat={config.showChat !== false}
           chatLength={config.chatLength ?? 6}
           statusAlpha={config.statusAlpha ?? 78}
+          renderUi={config.renderUi !== false}
+          bonusColors={config.bonusColors !== false}
           touchEnabled={touchEnabled}
           chatOpen={chatOpen}
           chatInitialValue={chatInitial}
-          onSendChat={(text) => engineRef.current?.sendChatOrCommand(text)}
+          onSendChat={(text) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            eng.sendChatOrCommand(text);
+            if (text.trim().startsWith('/')) {
+              syncConfigFromEngine(eng);
+            }
+          }}
           onCloseChat={() => {
             if (engineRef.current) engineRef.current.chatOpen = false;
             setChatOpen(false);
@@ -569,25 +655,38 @@ export const App: React.FC = () => {
             if (!eng) return;
             setCommandMenuOpen(false);
             eng.setupDemoMatch();
-            const synced = { ...eng.config };
-            configRef.current = synced;
-            setConfig(synced);
+            syncConfigFromEngine(eng);
           }}
+          onSelectSpectateTarget={(id) => engineRef.current?.setSpectateTarget(id)}
+          onCycleSpectateTarget={(dir) => engineRef.current?.cycleSpectateTarget(dir)}
+          onResetSpectatePan={() => engineRef.current?.resetSpectatePan()}
+          onSelectRadioOption={(choice) => engineRef.current?.selectRadioOption(choice)}
+          onCloseRadioMenu={() => engineRef.current?.closeRadioMenu()}
         />
       )}
 
-      {hud?.phase === 'playing' && !hud.weaponMenuOpen && !chatOpen && !commandMenuOpen && touchEnabled && (
+      {hud?.phase === 'playing' && !hud.weaponMenuOpen && !hud.spectating && !chatOpen && !commandMenuOpen && touchEnabled && (
         <TouchControls
           inputRef={inputRef}
           onSmartUse={handleSmartUse}
           hasJetFuel={hud.player.jetFuel > 0}
+          radioAvailable={Boolean(hud.radioAvailable)}
+          radioOpen={Boolean(hud.radioMenuOpen)}
+          onToggleRadio={() => engineRef.current?.toggleRadioMenu()}
         />
       )}
 
       {hud && hud.phase !== 'menu' && commandMenuOpen && (
         <CommandVoteModal
           hud={hud}
-          onSendCommand={(cmd) => engineRef.current?.sendChatOrCommand(cmd)}
+          onSendCommand={(cmd) => {
+            const eng = engineRef.current;
+            if (!eng) return;
+            eng.sendChatOrCommand(cmd);
+            if (cmd.trim().startsWith('/')) {
+              syncConfigFromEngine(eng);
+            }
+          }}
           onVote={(kind, target) => engineRef.current?.startVote(kind, target)}
           onClose={() => setCommandMenuOpen(false)}
         />

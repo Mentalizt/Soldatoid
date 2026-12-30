@@ -2,12 +2,27 @@ import JSZip from 'jszip';
 import { sound } from './audio';
 import { parseBotFile, type ParsedBotProfile } from './botParser';
 import { clearCustomMaps, MAPS, registerCustomMap, reorderMapsByList } from './maps';
+import { DEFAULT_RADIO_MENU } from './constants';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile, type PoaAnimation } from './poaParser';
 import { parsePoFile, type PoObject } from './poParser';
 import { decodeTgaToCanvas, type TgaColorKey } from './tgaDecoder';
 import type { MapDef, WeaponDef, WeaponId } from './types';
 import { clearWeaponIniOverrides, setWeaponIniOverrides } from './weapons';
+
+export interface AnimatedFrame {
+  canvas: HTMLCanvasElement;
+  delayCs: number; // centiseconds (1/100s), matching Gfx.pas FDelays[i] div 10
+}
+
+export interface AnimatedScenery {
+  frames: AnimatedFrame[];
+  totalDelayCs: number;
+  width: number;
+  height: number;
+}
+
+export type RadioMenuLabels = Record<keyof typeof DEFAULT_RADIO_MENU, string>;
 
 export type AssetCategory =
   | 'map'
@@ -23,7 +38,8 @@ export type AssetCategory =
   | 'mapsList'
   | 'weaponsIni'
   | 'weaponsRealisticIni'
-  | 'modIni';
+  | 'modIni'
+  | 'radioMenuIni';
 
 interface StoredAssetRecord {
   path: string;
@@ -111,6 +127,8 @@ const PATH_IMAGE_CACHE = new Map<string, CachedSpriteEntry>();
 const TEXTURE_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const PATTERN_CACHE = new Map<string, CanvasPattern | null>();
 const SCENERY_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
+const SCENERY_ANIM_CACHE = new Map<string, AnimatedScenery>();
+let radioMenuLabels: RadioMenuLabels = { ...DEFAULT_RADIO_MENU };
 const WEAPON_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const GOSTEK_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const INTERFACE_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
@@ -267,10 +285,11 @@ function classifyPath(rawPath: string): AssetCategory | null {
   if (name === 'weapons_realistic.ini') return 'weaponsRealisticIni';
   if (name === 'weapons.ini') return 'weaponsIni';
   if (name === 'mod.ini') return 'modIni';
+  if (name === 'radiomenu-default.ini' || name === 'radiomenu.ini') return 'radioMenuIni';
 
   if (/\.(wav|ogg|mp3)$/.test(name)) return 'sound';
 
-  if (/\.(png|bmp|tga|jpg|jpeg|webp)$/.test(name)) {
+  if (/\.(png|bmp|tga|jpg|jpeg|webp|gif)$/.test(name)) {
     if (hasDirSegment(norm, 'gostek-gfx/')) return 'gostekGfx';
     if (hasDirSegment(norm, 'weapons-gfx/')) return 'weaponGfx';
     if (hasDirSegment(norm, 'scenery-gfx/')) return 'scenery';
@@ -355,11 +374,13 @@ function loadImageWithKeying(
   return new Promise((resolve) => {
     const mime = lower.endsWith('.bmp')
       ? 'image/bmp'
-      : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-        ? 'image/jpeg'
-        : lower.endsWith('.webp')
-          ? 'image/webp'
-          : 'image/png';
+      : lower.endsWith('.gif')
+        ? 'image/gif'
+        : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+          ? 'image/jpeg'
+          : lower.endsWith('.webp')
+            ? 'image/webp'
+            : 'image/png';
     const blob = new Blob([data], { type: mime });
     const url = URL.createObjectURL(blob);
     OBJECT_URLS.push(url);
@@ -865,6 +886,18 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
       return { applied: true };
     }
     case 'scenery': {
+      const lowerName = rec.name.toLowerCase();
+      if (lowerName.endsWith('.gif') || lowerName.endsWith('.webp') || lowerName.endsWith('.png')) {
+        const anim = await decodeAnimatedScenery(rec.data, lowerName);
+        if (anim && anim.frames.length > 1) {
+          SCENERY_ANIM_CACHE.set(lowerName, anim);
+          SCENERY_ANIM_CACHE.set(stem, anim);
+          setCacheWithPngPriority(SCENERY_CACHE, lowerName, anim.frames[0].canvas, isPng, stemPath);
+          setCacheWithPngPriority(SCENERY_CACHE, stem, anim.frames[0].canvas, isPng, stemPath);
+          setPathImage(relPath, anim.frames[0].canvas, isPng, rec.path);
+          return { applied: true };
+        }
+      }
       const img = await loadImageWithKeying(rec.data, rec.name, 'lime');
       if (!img) return { applied: false };
       setCacheWithPngPriority(SCENERY_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
@@ -992,6 +1025,12 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
     case 'modIni': {
       const text = decodeIniText(rec.data);
       registerModIniData(rec.path, text);
+      return { applied: true };
+    }
+    case 'radioMenuIni': {
+      const text = decodeIniText(rec.data);
+      const parsed = parseRadioMenuIni(text);
+      radioMenuLabels = { ...DEFAULT_RADIO_MENU, ...parsed };
       return { applied: true };
     }
   }
@@ -1210,6 +1249,8 @@ export async function clearAssetPack(): Promise<void> {
   TEXTURE_CACHE.clear();
   PATTERN_CACHE.clear();
   SCENERY_CACHE.clear();
+  SCENERY_ANIM_CACHE.clear();
+  radioMenuLabels = { ...DEFAULT_RADIO_MENU };
   WEAPON_GFX_CACHE.clear();
   GOSTEK_GFX_CACHE.clear();
   INTERFACE_GFX_CACHE.clear();
@@ -1392,6 +1433,150 @@ export function getSceneryImage(name: string): HTMLImageElement | HTMLCanvasElem
     SCENERY_CACHE.get(stripExt(base)) ??
     null
   );
+}
+
+/**
+ * Decodes multi-frame animated scenery (GIF/WebP/APNG) via the browser ImageDecoder API,
+ * storing centisecond frame delays matching client/Gfx.pas:2359-2366 (FDelays[i] div 10).
+ */
+async function decodeAnimatedScenery(data: ArrayBuffer, lowerName: string): Promise<AnimatedScenery | null> {
+  const DecoderCtor = (globalThis as unknown as {
+    ImageDecoder?: new (init: { data: ArrayBuffer | Uint8Array; type: string }) => {
+      tracks: { ready: Promise<void>; selectedTrack: { frameCount: number } | null };
+      decode: (opts: { frameIndex: number }) => Promise<{
+        image: CanvasImageSource & { displayWidth?: number; displayHeight?: number; duration?: number | null; close: () => void };
+      }>;
+      close: () => void;
+    };
+  }).ImageDecoder;
+  if (!DecoderCtor || typeof document === 'undefined') return null;
+
+  const mime = lowerName.endsWith('.gif')
+    ? 'image/gif'
+    : lowerName.endsWith('.webp')
+      ? 'image/webp'
+      : 'image/png';
+
+  let decoder: InstanceType<typeof DecoderCtor> | null = null;
+  try {
+    decoder = new DecoderCtor({ data: new Uint8Array(data.slice(0)), type: mime });
+    await decoder.tracks.ready;
+    const frameCount = decoder.tracks.selectedTrack?.frameCount ?? 0;
+    if (frameCount <= 1) return null;
+
+    const frames: AnimatedFrame[] = [];
+    let totalDelayCs = 0;
+    let width = 0;
+    let height = 0;
+    const maxFrames = Math.min(frameCount, 256);
+
+    for (let i = 0; i < maxFrames; i++) {
+      const res = await decoder.decode({ frameIndex: i });
+      const vf = res.image;
+      const w = vf.displayWidth ?? 0;
+      const h = vf.displayHeight ?? 0;
+      if (w <= 0 || h <= 0) {
+        vf.close();
+        continue;
+      }
+      if (width === 0) width = w;
+      if (height === 0) height = h;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(vf, 0, 0, w, h);
+      }
+      // duration is in microseconds -> convert to centiseconds (1/100s)
+      const rawDelayCs = vf.duration && vf.duration > 0 ? Math.trunc(vf.duration / 10000) : 10;
+      const delayCs = Math.max(1, rawDelayCs);
+      vf.close();
+      frames.push({ canvas, delayCs });
+      totalDelayCs += delayCs;
+    }
+
+    if (frames.length <= 1 || totalDelayCs <= 0) return null;
+    return { frames, totalDelayCs, width, height };
+  } catch {
+    return null;
+  } finally {
+    try {
+      decoder?.close();
+    } catch {}
+  }
+}
+
+export function getSceneryAnimation(name: string): AnimatedScenery | null {
+  if (!name || SCENERY_ANIM_CACHE.size === 0) return null;
+  const key = name.replace(/\\/g, '/').toLowerCase();
+  const base = baseName(key);
+  return (
+    SCENERY_ANIM_CACHE.get(key) ??
+    SCENERY_ANIM_CACHE.get(stripExt(key)) ??
+    SCENERY_ANIM_CACHE.get(base) ??
+    SCENERY_ANIM_CACHE.get(stripExt(base)) ??
+    null
+  );
+}
+
+/**
+ * Exact client/MapGraphics.pas:892-904 UpdateProps frame selection formula.
+ */
+export function pickAnimatedSceneryFrame(
+  anim: AnimatedScenery,
+  timeSec: number,
+  enabled: boolean
+): { frame: HTMLCanvasElement; frameIndex: number } {
+  if (!enabled || anim.frames.length <= 1 || anim.totalDelayCs <= 0) {
+    return { frame: anim.frames[0].canvas, frameIndex: 0 };
+  }
+  const durationSec = anim.totalDelayCs / 100;
+  const animTimeCs = Math.trunc(100 * (timeSec - durationSec * Math.trunc(timeSec / durationSec)));
+  let accum = 0;
+  let idx = 0;
+  while (idx < anim.frames.length - 1 && accum + anim.frames[idx].delayCs < animTimeCs) {
+    accum += anim.frames[idx].delayCs;
+    idx++;
+  }
+  return { frame: anim.frames[idx].canvas, frameIndex: idx };
+}
+
+export function parseRadioMenuIni(text: string): Partial<RadioMenuLabels> {
+  const out: Partial<RadioMenuLabels> = {};
+  let inOptions = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(';') || line.startsWith('#')) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inOptions = line.slice(1, -1).trim().toUpperCase() === 'OPTIONS';
+      continue;
+    }
+    if (!inOptions) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const k = line.slice(0, eq).trim() as keyof RadioMenuLabels;
+    const v = line.slice(eq + 1).trim();
+    if (k in DEFAULT_RADIO_MENU && v) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function getRadioMenuLabels(): RadioMenuLabels {
+  return radioMenuLabels;
+}
+
+export function setSceneryAnimationForTest(name: string, anim: AnimatedScenery | null): void {
+  const key = name.replace(/\\/g, '/').toLowerCase();
+  if (!anim) {
+    SCENERY_ANIM_CACHE.delete(key);
+    SCENERY_ANIM_CACHE.delete(stripExt(key));
+  } else {
+    SCENERY_ANIM_CACHE.set(key, anim);
+    SCENERY_ANIM_CACHE.set(stripExt(key), anim);
+  }
 }
 
 // Gostek sprites with no left-facing '2' variant in shared/gfx.inc.in

@@ -8,7 +8,9 @@ import {
   getInterfaceSprite,
   getObjectSprite,
   getObjectsGfxSprite,
+  getSceneryAnimation,
   getSceneryImage,
+  pickAnimatedSceneryFrame,
   getSparkSprite,
   getEdgeTextureImage,
   getTextureImage,
@@ -37,6 +39,7 @@ import {
   M2BULLET_TIMEOUT,
   PREDATORALPHA,
   TEAM_COLORS,
+  TICK_RATE,
   WEP_RESTRICT_HEIGHT,
   WEP_RESTRICT_WIDTH,
 } from './constants';
@@ -135,6 +138,7 @@ export function renderGame(
   const camPose = { x: camX, y: camY, zoom: camZoom };
 
   ctx.save();
+  ctx.imageSmoothingEnabled = (engine.config.textureFilter ?? 2) !== 1;
 
   // If no .PMS map is loaded yet, keep canvas neutral and blank
   if (!map.id || map.polys.length === 0) {
@@ -145,8 +149,8 @@ export function renderGame(
   }
 
   // 1. Authentic .PMS Sky gradient (or OpenSoldat forceBg override) — cached across frames
-  const skyTop = engine.config.forceBg ? engine.config.forceBgColor1 || '#334455' : theme.skyTop;
-  const skyBottom = engine.config.forceBg ? engine.config.forceBgColor2 || '#111820' : theme.skyBottom;
+  const skyTop = engine.config.forceBg ? engine.config.forceBgColor1 || '#0000ff' : theme.skyTop;
+  const skyBottom = engine.config.forceBg ? engine.config.forceBgColor2 || '#0000ff' : theme.skyBottom;
   ctx.fillStyle = getSkyGradient(ctx, height, skyTop, skyBottom);
   ctx.fillRect(0, 0, width, height);
 
@@ -179,9 +183,14 @@ export function renderGame(
     drawMapEdges(ctx, map.polys, edgeTexImg, 0, viewL, viewR, viewT, viewB);
   }
 
-  // 2. Background .PMS scenery (level 0)
-  if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 0, viewL, viewR, viewT, viewB);
+  // Exact GameRendering.pas:1001: if r_animations.Value then UpdateProps(TimeElapsed)
+  if (engine.config.animations !== false) {
+    lastSceneryAnimTimeSec = (engine.ticks + alpha) / TICK_RATE;
+  }
+
+  // 2. Background .PMS scenery (level 0, exact GameRendering.pas:1018 r_renderbackground)
+  if (map.scenery && engine.config.renderBackground !== false) {
+    drawSceneryLayer(ctx, map.scenery, 0, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec);
   }
 
   // Reusable player lookup map for realistic-mode visibility checks
@@ -532,7 +541,7 @@ export function renderGame(
 
   // 8. Middle .PMS scenery (level 1, exact GameRendering.pas:1040)
   if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 1, viewL, viewR, viewT, viewB);
+    drawSceneryLayer(ctx, map.scenery, 1, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec);
   }
 
   // 9. Foreground polygons (all non-BACKPOLY including POLY_TYPE_DOESNT = 3, exact GameRendering.pas:1053)
@@ -548,13 +557,15 @@ export function renderGame(
 
   // 10. Foreground .PMS scenery (level 2, exact GameRendering.pas:1057)
   if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 2, viewL, viewR, viewT, viewB);
+    drawSceneryLayer(ctx, map.scenery, 2, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec);
   }
 
   ctx.restore(); // exit world camera space
 
-  // Bonus screen overlay (InterfaceGraphics.pas)
-  if (engine.phase === 'playing' && me && me.bonus !== 'none') {
+  const showUi = engine.config.renderUi !== false;
+
+  // Bonus screen overlay (InterfaceGraphics.pas:2116 ui_bonuscolors)
+  if (showUi && engine.phase === 'playing' && me && me.bonus !== 'none' && engine.config.bonusColors !== false) {
     const overlayColor =
       me.bonus === 'flamegod'
         ? '#ffff00'
@@ -573,17 +584,17 @@ export function renderGame(
   }
 
   // Offscreen arrows for flags, Rambo bow, and teammates during team play (InterfaceGraphics.pas)
-  if (engine.phase === 'playing' && me && engine.config.showPlayerIndicator !== false) {
+  if (showUi && engine.phase === 'playing' && me && engine.config.showPlayerIndicator !== false) {
     drawOffscreenIndicators(ctx, engine, width, height, me, camPose);
   }
 
   // Minimap
-  if (engine.phase === 'playing' && (engine.config.minimapAlpha ?? 90) > 0) {
+  if (showUi && engine.phase === 'playing' && (engine.config.minimapAlpha ?? 90) > 0) {
     drawMinimap(ctx, engine, width, height);
   }
 
   // Custom dynamic OpenSoldat crosshair (desktop mouse only; touch uses directional world-space reticle)
-  if (engine.phase === 'playing' && !engine.weaponMenuOpen && !engine.touchMode && me) {
+  if (showUi && engine.phase === 'playing' && !engine.weaponMenuOpen && !engine.touchMode && me) {
     const sniperLine = engine.svSniperLine && engine.uiSniperLine;
     if (sniperLine) {
       drawSniperLine(ctx, me, camPose, width, height, mouseX, mouseY, alpha);
@@ -727,6 +738,8 @@ function tintSprite(
   return getTintedSprite(img, key, color, w, h);
 }
 
+let lastSceneryAnimTimeSec = 0;
+
 function drawSceneryLayer(
   ctx: CanvasRenderingContext2D,
   scenery: MapSceneryItem[],
@@ -734,11 +747,21 @@ function drawSceneryLayer(
   viewL: number,
   viewR: number,
   viewT: number,
-  viewB: number
+  viewB: number,
+  animTimeSec = 0
 ): void {
   for (const item of scenery) {
     if (item.level !== level) continue;
-    const img = getSceneryImage(item.name);
+    const anim = getSceneryAnimation(item.name);
+    let img: HTMLImageElement | HTMLCanvasElement | null = null;
+    let cacheKey = item.name;
+    if (anim) {
+      const picked = pickAnimatedSceneryFrame(anim, animTimeSec, true);
+      img = picked.frame;
+      cacheKey = `${item.name}#f${picked.frameIndex}`;
+    } else {
+      img = getSceneryImage(item.name);
+    }
     if (!img) continue;
     const w = item.width || (img instanceof HTMLImageElement ? img.naturalWidth : img.width);
     const h = item.height || (img instanceof HTMLImageElement ? img.naturalHeight : img.height);
@@ -759,7 +782,7 @@ function drawSceneryLayer(
     ctx.translate(0, -1);
     ctx.scale(item.scaleX, item.scaleY);
     ctx.globalAlpha = item.alpha;
-    const sprite = getTintedSprite(img, item.name, item.color, w, h);
+    const sprite = getTintedSprite(img, cacheKey, item.color, w, h);
     ctx.drawImage(sprite, 0, 0, w, h);
     ctx.restore();
   }
@@ -1615,8 +1638,8 @@ function drawRagdoll(ctx: CanvasRenderingContext2D, r: Ragdoll, realistic: boole
     pantsColor: r.pantsColor,
     skinColor: r.skinColor,
     hairColor: r.hairColor,
-    hairStyle: 0,
-    chainStyle: 0,
+    hairStyle: r.hairStyle ?? 0,
+    chainStyle: r.chainStyle ?? 0,
     headStyle: r.headStyle,
     helmetOn: r.helmetOn,
     hasCigar: 0,
@@ -2445,17 +2468,28 @@ function drawMinimap(
   height: number
 ): void {
   const isSmall = width < 640 || height < 480;
-  if (isSmall && engine.touchMode) {
-    return; // Keep mobile screen uncluttered around twin-stick touch controls
-  }
   if (engine.map.width <= 0 || engine.map.height <= 0) return;
   const minimapAlpha = Math.min(1, Math.max(0, (engine.config.minimapAlpha ?? 90) / 100));
-  const mw = isSmall ? 108 : 176;
-  const mh = isSmall ? 48 : 80;
-  const mx = width - mw - (isSmall ? 6 : 14);
-  const my = isSmall ? 28 : height - mh - 14;
-  const ox = engine.map.minX ?? 0;
-  const oy = engine.map.minY ?? 0;
+  if (minimapAlpha <= 0) return;
+  const mw = isSmall ? 104 : 176;
+  const mh = isSmall ? 46 : 80;
+  const useTopCenterAuto = isSmall || engine.touchMode;
+  const mx =
+    engine.config.minimapPosX !== undefined
+      ? Math.max(0, Math.min(width - mw, (engine.config.minimapPosX / 640) * width))
+      : useTopCenterAuto
+        ? Math.max(0, Math.min(width - mw, Math.round((width - mw) / 2)))
+        : width - mw - 14;
+  const my =
+    engine.config.minimapPosY !== undefined
+      ? Math.max(0, Math.min(height - mh, (engine.config.minimapPosY / 480) * height))
+      : useTopCenterAuto
+        ? width < 520
+          ? 34
+          : 4
+        : height - mh - 14;
+  const ox = Number.isFinite(engine.map.minX) ? (engine.map.minX ?? 0) : 0;
+  const oy = Number.isFinite(engine.map.minY) ? (engine.map.minY ?? 0) : 0;
   const sx = mw / engine.map.width;
   const sy = mh / engine.map.height;
 
@@ -2485,47 +2519,55 @@ function drawMinimap(
     ctx.fill();
   }
 
-  // Flags on minimap (InterfaceGraphics.pas:2505-2525): only show home flag in CTF/INF and uncarried flag in HTF
-  const mMode = engine.config.mode;
-  for (const f of engine.flags) {
-    if (f.carrierId !== null) continue;
-    if ((mMode === 'ctf' || mMode === 'inf') && !f.atHome) continue;
-    ctx.fillStyle = f.team === 1 ? '#ff0000' : f.team === 2 ? '#1313ff' : '#ffff00';
-    ctx.fillRect((f.x - ox) * sx - 2.5, (f.y - oy) * sy - 2.5, 5, 5);
-  }
+  // Exact InterfaceGraphics.pas:2498: sv_minimap_locations gates flags, Rambo bow, and player dots on minimap
+  if (engine.config.minimapLocations !== false) {
+    // Flags on minimap (InterfaceGraphics.pas:2505-2525): only show home flag in CTF/INF and uncarried flag in HTF
+    const mMode = engine.config.mode;
+    for (const f of engine.flags) {
+      if (f.carrierId !== null) continue;
+      if ((mMode === 'ctf' || mMode === 'inf') && !f.atHome) continue;
+      ctx.fillStyle = f.team === 1 ? '#ff0000' : f.team === 2 ? '#1313ff' : '#ffff00';
+      ctx.fillRect((f.x - ox) * sx - 2.5, (f.y - oy) * sy - 2.5, 5, 5);
+    }
 
-  // Rambo bow on minimap (InterfaceGraphics.pas:2527-2532)
-  if (mMode === 'rambo') {
-    for (const pk of engine.pickups) {
-      if (pk.active && pk.kind === 'bow') {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect((pk.x - ox) * sx - 2, (pk.y - oy) * sy - 2, 4, 4);
+    // Rambo bow on minimap (InterfaceGraphics.pas:2527-2532)
+    if (mMode === 'rambo') {
+      for (const pk of engine.pickups) {
+        if (pk.active && pk.kind === 'bow') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect((pk.x - ox) * sx - 2, (pk.y - oy) * sy - 2, 4, 4);
+        }
       }
     }
-  }
 
-  // Players on minimap: InterfaceGraphics.pas:2536-2565 renders only self & teammates (never enemies)
-  const me = engine.getMyPlayer();
-  for (const p of engine.players) {
-    if (!p.alive) continue;
-    const isSelf = p.id === engine.myPlayerId;
-    const isTeammate = me && me.team !== 0 && p.team === me.team;
-    if (!isSelf && !isTeammate) continue;
-    ctx.fillStyle =
-      p.carryingFlag !== 0 || p.carryingYellowFlag
-        ? '#ffff00'
-        : isSelf
-          ? '#ffffff'
-          : p.team === 1
-            ? '#ff0000'
-            : p.team === 2
-              ? '#1313ff'
-              : p.team === 3
-                ? '#ffff00'
-                : '#00ff00';
-    ctx.beginPath();
-    ctx.arc((p.x - ox) * sx, (p.y - oy) * sy, isSelf ? 3.2 : 2.1, 0, Math.PI * 2);
-    ctx.fill();
+    // Players on minimap: InterfaceGraphics.pas:2536-2565 renders only self & teammates (all alive players when spectating)
+    const me = engine.getMyPlayer();
+    const isSpec = engine.isSpectating();
+    const specId = isSpec ? (engine.spectateTargetId ?? null) : null;
+    for (const p of engine.players) {
+      if (!p.alive) continue;
+      const isSelf = p.id === engine.myPlayerId;
+      const isTeammate = me && me.team !== 0 && p.team === me.team;
+      if (!isSpec && !isSelf && !isTeammate) continue;
+      const isFollowed = isSpec && specId !== null && p.id === specId;
+      ctx.fillStyle =
+        p.carryingFlag !== 0 || p.carryingYellowFlag
+          ? '#ffff00'
+          : isSelf || isFollowed
+            ? '#ffffff'
+            : p.team === 1
+              ? '#ff0000'
+              : p.team === 2
+                ? '#1313ff'
+                : p.team === 3
+                  ? '#ffff00'
+                  : p.team === 4
+                    ? '#00ff00'
+                    : '#99df99';
+      ctx.beginPath();
+      ctx.arc((p.x - ox) * sx, (p.y - oy) * sy, isSelf || isFollowed ? 3.2 : 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   ctx.restore();

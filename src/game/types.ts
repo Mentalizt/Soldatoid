@@ -103,6 +103,7 @@ export interface MapPoly {
 
 export interface MapWaypoint {
   id: number;
+  active?: boolean;
   x: number;
   y: number;
   left: boolean;
@@ -509,6 +510,8 @@ export interface Ragdoll {
   pantsColor: string;
   skinColor: string;
   hairColor: string;
+  hairStyle?: number;
+  chainStyle?: number;
   headStyle: 'helmet' | 'hat' | 'none';
   helmetOn: boolean;
   team: TeamId;
@@ -616,6 +619,7 @@ export interface ChatMessage {
   team: TeamId;
   text: string;
   isSystem?: boolean;
+  isRadio?: boolean;
   timestamp: number;
 }
 
@@ -626,7 +630,6 @@ export interface GameConfig {
   botCount: number;
   realistic: boolean;
   survival: boolean;
-  advanceMode?: boolean;
   friendlyFire: boolean;
   bonusFrequency?: number;
   stationaryGunsEnabled: boolean;
@@ -688,6 +691,22 @@ export interface GameConfig {
   showChat?: boolean;
   chatLength?: number;
   killFeedLength?: number;
+  survivalClearWeapons?: boolean;
+  teamColors?: boolean;
+  minimapLocations?: boolean;
+  bonusColors?: boolean;
+  renderBackground?: boolean;
+  textureFilter?: 1 | 2;
+  renderUi?: boolean;
+  kitsCollide?: boolean;
+  balanceTeams?: boolean;
+  botBalance?: boolean;
+  uiSniperLine?: boolean;
+  minimapPosX?: number;
+  minimapPosY?: number;
+  spectatorMode?: boolean;
+  animations?: boolean;
+  radioEnabled?: boolean;
 }
 
 export type AppPhase = 'menu' | 'playing' | 'paused' | 'ended';
@@ -699,10 +718,12 @@ export interface HudSnapshot {
   mapName: string;
   realistic: boolean;
   survival: boolean;
+  advanceMode?: boolean;
   friendlyFire: boolean;
   stationaryGunsEnabled: boolean;
   survivalRound: number;
   timeLeftSec: number;
+  timeLimitSec?: number;
   scoreLimit: number;
   alphaScore: number;
   bravoScore: number;
@@ -749,6 +770,15 @@ export interface HudSnapshot {
   };
   htfTimerSec: number;
   sniperLine?: boolean;
+  spectating?: boolean;
+  spectateTargetId?: number | null;
+  spectateTargetName?: string;
+  spectatePanned?: boolean;
+  radioEnabled?: boolean;
+  radioAvailable?: boolean;
+  radioMenuOpen?: boolean;
+  radioMenuStep1?: 0 | 1 | 2 | 3;
+  radioCooldownSec?: number;
   wmChecksum: string;
   scoreboard: {
     id: number;

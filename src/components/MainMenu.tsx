@@ -224,8 +224,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const currentMinimapAlpha = config.minimapAlpha ?? 90;
   const currentStatusAlpha = config.statusAlpha ?? 78;
   const currentCameraZoom = config.cameraZoom ?? 0;
-  const currentForceBgColor1 = config.forceBgColor1 ?? '#ff0000';
-  const currentForceBgColor2 = config.forceBgColor2 ?? '#ff0000';
+  const currentForceBgColor1 = config.forceBgColor1 ?? '#0000ff';
+  const currentForceBgColor2 = config.forceBgColor2 ?? '#0000ff';
   const currentAdvanceAmount = config.advanceAmount ?? 2;
   const currentMaxParticles = config.maxParticles ?? 557;
   const currentChatLength = config.chatLength ?? 6;
@@ -764,6 +764,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     >
                       {Array.from(
                         new Set([
+                          0,
                           ...(config.mode === 'ctf' ? [3, 5, 10, 15, 20] : [10, 15, 25, 30, 40, 60, 80, 90, 120]),
                           config.scoreLimit,
                         ])
@@ -771,7 +772,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                         .sort((a, b) => a - b)
                         .map((n) => (
                           <option key={n} value={n}>
-                            {n}
+                            {n === 0 ? 'No Limit' : n}
                           </option>
                         ))}
                     </select>
@@ -780,16 +781,16 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   <label className={fieldBoxCls}>
                     <span className={fieldLabelCls}>Time Limit</span>
                     <select
-                      value={Number.isFinite(currentTimeMin) && currentTimeMin > 0 ? currentTimeMin : 10}
+                      value={Number.isFinite(currentTimeMin) && currentTimeMin >= 0 ? currentTimeMin : 10}
                       onChange={(e) => onChange({ timeLimitSec: Number(e.target.value) * 60 })}
                       className={selectCls}
                     >
                       {mergeSortedNums(
-                        TIME_LIMITS_MIN,
-                        Number.isFinite(currentTimeMin) && currentTimeMin > 0 ? currentTimeMin : 10
+                        [0, ...TIME_LIMITS_MIN],
+                        Number.isFinite(currentTimeMin) && currentTimeMin >= 0 ? currentTimeMin : 10
                       ).map((min) => (
                         <option key={min} value={min}>
-                          {min} min
+                          {min === 0 ? 'No Limit' : `${min} min`}
                         </option>
                       ))}
                     </select>
@@ -987,7 +988,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
                 {currentBonusFrequency > 0 && (
                   <div className="space-y-1 pt-1 border-t border-white/10">
-                    <div className="text-[11px] font-semibold text-[#b8c4b6]">Bonus Types</div>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                      <span className="font-semibold text-[#b8c4b6]">Bonus Types</span>
+                      {config.realistic || config.survival ? (
+                        <span className="text-[10px] text-[#f4b876]">
+                          Disabled in {config.realistic ? 'Realistic' : 'Survival'} mode
+                        </span>
+                      ) : !config.bonusBerserker &&
+                        !config.bonusPredator &&
+                        !config.bonusFlamegod &&
+                        !config.bonusVest &&
+                        !config.bonusCluster ? (
+                        <span className="text-[10px] text-[#f4b876]">
+                          Enable at least one bonus type
+                        </span>
+                      ) : null}
+                    </div>
                     <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
                       {(
                         [
@@ -1028,6 +1044,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     () => onChange({ survival: !config.survival }),
                     'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
                   )}
+                  {config.survival &&
+                    renderToggleCell(
+                      'Clear Weapons',
+                      'Clear weapons in between survivalmode rounds',
+                      Boolean(config.survivalClearWeapons),
+                      () => onChange({ survivalClearWeapons: !config.survivalClearWeapons }),
+                      'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                    )}
                   {renderToggleCell(
                     'Advance Mode',
                     'Unlock primary weapons on kills and lose them on deaths',
@@ -1084,6 +1108,60 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     'Dropped weapons react to bullets and explosions',
                     Boolean(config.gunsCollide),
                     () => onChange({ gunsCollide: !config.gunsCollide })
+                  )}
+                  {renderToggleCell(
+                    'Team Colors',
+                    'Overwrites shirt color in team games',
+                    config.teamColors !== false,
+                    () => onChange({ teamColors: config.teamColors === false })
+                  )}
+                  {renderToggleCell(
+                    'Kits Collide',
+                    'Medikits and grenade kits react to bullets',
+                    Boolean(config.kitsCollide),
+                    () => onChange({ kitsCollide: !config.kitsCollide })
+                  )}
+                  {renderToggleCell(
+                    'Balance Teams',
+                    'Enables team balancing when switching teams',
+                    Boolean(config.balanceTeams),
+                    () => onChange({ balanceTeams: !config.balanceTeams })
+                  )}
+                  {config.balanceTeams &&
+                    renderToggleCell(
+                      'Bot Balance',
+                      'Count bots in team balance checks',
+                      Boolean(config.botBalance),
+                      () => onChange({ botBalance: !config.botBalance })
+                    )}
+                  {renderToggleCell(
+                    'Allow Sniper Line',
+                    'Enables/disables the Sniper Line rule on server',
+                    Boolean(config.sniperLine),
+                    () => onChange({ sniperLine: !config.sniperLine }),
+                    'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
+                  )}
+                  {renderToggleCell(
+                    config.spectatorMode &&
+                      config.botCount === 0 &&
+                      currentTeamBotTotal === 0
+                      ? 'Spectator Mode (No Bots)'
+                      : 'Spectator Mode',
+                    'Watch matches with player picker, Auto action camera, and drag panning',
+                    Boolean(config.spectatorMode),
+                    () => onChange({ spectatorMode: !config.spectatorMode }),
+                    'bg-[#265eb3] border-[#7fb2ff] text-white'
+                  )}
+                  {renderToggleCell(
+                    config.radioEnabled !== false &&
+                      config.mode !== 'ctf' &&
+                      config.mode !== 'inf' &&
+                      config.mode !== 'htf'
+                      ? 'Radio Chat (CTF/INF/HTF)'
+                      : 'Radio Chat',
+                    'Enables/disables radio chat menu (V key / mobile button) in CTF, INF, HTF',
+                    config.radioEnabled !== false,
+                    () => onChange({ radioEnabled: config.radioEnabled === false })
                   )}
                 </div>
               </section>
@@ -1208,7 +1286,14 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               {/* Right Column: Colors + Head + Hair + Chain */}
               <div className="md:col-span-8 space-y-1.5">
                 <section className="bg-[#060606] border border-white/15 p-1.5 space-y-1">
-                  <h2 className="text-[11px] font-bold text-[#f2eee0]">Character Colors</h2>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h2 className="text-[11px] font-bold text-[#f2eee0]">Character Colors</h2>
+                    {isTeam && config.teamColors !== false && (
+                      <span className="text-[10px] text-[#9aa898] truncate">
+                        Shirt overridden by Team Colors
+                      </span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-1">
                     {[
                       { label: 'Shirt', value: config.shirtColor, key: 'shirtColor' as const },
@@ -1219,6 +1304,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     ].map((c) => (
                       <label
                         key={c.key}
+                        title={
+                          c.key === 'shirtColor' && isTeam && config.teamColors !== false
+                            ? 'Overridden by Team Colors in team games'
+                            : undefined
+                        }
                         className="min-h-[32px] px-2 py-0.5 bg-[#0c0c0c] border border-white/15 flex items-center justify-between gap-1.5 text-[11px] text-[#e0e8de] cursor-pointer"
                       >
                         <span className="truncate">{c.label}</span>
@@ -1344,7 +1434,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1">
                   <div className="bg-[#080808] border border-white/15 px-2 py-1 flex flex-col justify-between gap-0.5">
                     <div className="flex items-center justify-between text-[11px] gap-1">
-                      <span className="text-[#ece8da] font-semibold truncate">Minimap Alpha</span>
+                      <span className="text-[#ece8da] font-semibold truncate">
+                        {config.renderUi === false
+                          ? 'Minimap Alpha (UI Off)'
+                          : currentMinimapAlpha === 0
+                            ? 'Minimap Alpha (Hidden)'
+                            : 'Minimap Alpha'}
+                      </span>
                       <span className="font-mono-hud tabular-nums text-[#ffe8a3]">{currentMinimapAlpha}%</span>
                     </div>
                     <input
@@ -1354,6 +1450,62 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                       step={1}
                       value={currentMinimapAlpha}
                       onChange={(e) => onChange({ minimapAlpha: Number(e.target.value) })}
+                      className="w-full accent-[#e07d2a] cursor-pointer h-5"
+                    />
+                  </div>
+
+                  <div className="bg-[#080808] border border-white/15 px-2 py-1 flex flex-col justify-between gap-0.5">
+                    <div className="flex items-center justify-between text-[11px] gap-1">
+                      <span className="text-[#ece8da] font-semibold truncate">Minimap X</span>
+                      <span className="font-mono-hud tabular-nums text-[#ffe8a3] flex items-center gap-1 shrink-0">
+                        {config.minimapPosX !== undefined ? config.minimapPosX : 'Auto'}
+                        {config.minimapPosX !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => onChange({ minimapPosX: undefined })}
+                            title="Reset minimap X"
+                            className="text-[9px] text-[#9aa898] hover:text-white cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={640}
+                      step={5}
+                      value={config.minimapPosX ?? 285}
+                      onChange={(e) => onChange({ minimapPosX: Number(e.target.value) })}
+                      className="w-full accent-[#e07d2a] cursor-pointer h-5"
+                    />
+                  </div>
+
+                  <div className="bg-[#080808] border border-white/15 px-2 py-1 flex flex-col justify-between gap-0.5">
+                    <div className="flex items-center justify-between text-[11px] gap-1">
+                      <span className="text-[#ece8da] font-semibold truncate">Minimap Y</span>
+                      <span className="font-mono-hud tabular-nums text-[#ffe8a3] flex items-center gap-1 shrink-0">
+                        {config.minimapPosY !== undefined ? config.minimapPosY : 'Auto'}
+                        {config.minimapPosY !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => onChange({ minimapPosY: undefined })}
+                            title="Reset minimap Y"
+                            className="text-[9px] text-[#9aa898] hover:text-white cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={480}
+                      step={5}
+                      value={config.minimapPosY ?? 5}
+                      onChange={(e) => onChange({ minimapPosY: Number(e.target.value) })}
                       className="w-full accent-[#e07d2a] cursor-pointer h-5"
                     />
                   </div>
@@ -1465,6 +1617,30 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     () => onChange({ showPlayerIndicator: config.showPlayerIndicator === false })
                   )}
                   {renderToggleCell(
+                    'Minimap Locations',
+                    'Enables/disables drawing player and object location indicators on minimap',
+                    config.minimapLocations !== false,
+                    () => onChange({ minimapLocations: config.minimapLocations === false })
+                  )}
+                  {renderToggleCell(
+                    'Bonus Colors',
+                    'Show bonus screen color overlay',
+                    config.bonusColors !== false,
+                    () => onChange({ bonusColors: config.bonusColors === false })
+                  )}
+                  {renderToggleCell(
+                    'Background Scenery',
+                    'Render background map scenery',
+                    config.renderBackground !== false,
+                    () => onChange({ renderBackground: config.renderBackground === false })
+                  )}
+                  {renderToggleCell(
+                    'Animations',
+                    'Animate multi-frame map scenery props (r_animations)',
+                    config.animations !== false,
+                    () => onChange({ animations: config.animations === false })
+                  )}
+                  {renderToggleCell(
                     'Weather Effects',
                     'Show rain, snow, and sandstorm effects',
                     config.weatherEffects !== false,
@@ -1477,15 +1653,38 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     () => onChange({ smoothEdges: !config.smoothEdges })
                   )}
                   {renderToggleCell(
-                    'Sniper Line',
-                    'Show aim guide line',
-                    Boolean(config.sniperLine),
-                    () => onChange({ sniperLine: !config.sniperLine }),
+                    'Render UI',
+                    'Show canvas HUD overlays, minimap, and crosshair',
+                    config.renderUi !== false,
+                    () => onChange({ renderUi: config.renderUi === false })
+                  )}
+                  <label className="min-h-[32px] px-2 py-1 bg-[#080808] border border-white/15 flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-semibold text-[#ece8da] truncate">Texture Filter</span>
+                    <select
+                      value={config.textureFilter ?? 2}
+                      onChange={(e) => onChange({ textureFilter: Number(e.target.value) as 1 | 2 })}
+                      className="h-[22px] px-1.5 bg-black border border-white/20 text-[11px] font-bold text-[#ffe8a3] cursor-pointer shrink-0"
+                      aria-label="Texture Filter"
+                    >
+                      <option value={1} className="bg-black text-[#f2eee0]">Nearest</option>
+                      <option value={2} className="bg-black text-[#f2eee0]">Linear</option>
+                    </select>
+                  </label>
+                  {renderToggleCell(
+                    (config.uiSniperLine !== undefined ? config.uiSniperLine : config.sniperLine) && !config.sniperLine
+                      ? 'Show Sniper Line (Rule Off)'
+                      : 'Show Sniper Line',
+                    'Draws a line between the player and the cursor (requires Allow Sniper Line in Game → Rules)',
+                    config.uiSniperLine !== undefined ? Boolean(config.uiSniperLine) : Boolean(config.sniperLine),
+                    () =>
+                      onChange({
+                        uiSniperLine: !(config.uiSniperLine !== undefined ? config.uiSniperLine : config.sniperLine),
+                      }),
                     'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'
                   )}
                   {renderToggleCell(
                     'Screen Shake',
-                    'Shake camera when firing',
+                    'Enable screen shake from enemy fire',
                     Boolean(config.screenShake),
                     () => onChange({ screenShake: !config.screenShake }),
                     'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'

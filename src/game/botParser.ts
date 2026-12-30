@@ -34,9 +34,10 @@ function soldatColorToHex(raw: string, sectionName: string): string {
   if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
   if (s.startsWith('$')) {
     if (!/^\$[0-9a-f]+$/i.test(s)) throw new Error(`Value "${sectionName}" is not a number`);
-    const n = parseInt(s.slice(1), 16);
+    let n = parseInt(s.slice(1), 16) >>> 0;
     if (Number.isFinite(n)) {
-      // Delphi TColor is $00BBGGRR
+      // Exact Util.pas:154-162 ColorToHex: shift 4 bits right while upper byte > 0, then extract $00BBGGRR
+      while ((n & 0xff000000) !== 0) n >>>= 4;
       const r = n & 0xff;
       const g = (n >>> 8) & 0xff;
       const b = (n >>> 16) & 0xff;
@@ -44,8 +45,10 @@ function soldatColorToHex(raw: string, sectionName: string): string {
     }
   }
   if (/^-?\d+$/.test(s)) {
-    const dec = parseInt(s, 10);
+    let dec = parseInt(s, 10);
     if (Number.isFinite(dec) && dec >= 0) {
+      dec = dec >>> 0;
+      while ((dec & 0xff000000) !== 0) dec >>>= 4;
       const r = dec & 0xff;
       const g = (dec >>> 8) & 0xff;
       const b = (dec >>> 16) & 0xff;

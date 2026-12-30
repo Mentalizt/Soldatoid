@@ -1,5 +1,5 @@
 import React from 'react';
-import { getInterfaceGunSprite, getInterfaceSprite, onAssetPackChange } from '../game/assetPack';
+import { getInterfaceGunSprite, getInterfaceSprite, getRadioMenuLabels, onAssetPackChange } from '../game/assetPack';
 import { TEAM_COLORS } from '../game/constants';
 import type { HudSnapshot, TeamId } from '../game/types';
 import { SpriteBar, SpriteIcon } from './SpriteIcon';
@@ -12,6 +12,8 @@ interface HudOverlayProps {
   showChat?: boolean;
   chatLength?: number;
   statusAlpha?: number;
+  renderUi?: boolean;
+  bonusColors?: boolean;
   touchEnabled: boolean;
   chatOpen: boolean;
   chatInitialValue: string;
@@ -26,6 +28,11 @@ interface HudOverlayProps {
   onOpenCommands?: () => void;
   onToggleScoreboard: (open: boolean) => void;
   onReturnToMenu: () => void;
+  onSelectSpectateTarget?: (id: number | null) => void;
+  onCycleSpectateTarget?: (dir: 1 | -1) => void;
+  onResetSpectatePan?: () => void;
+  onSelectRadioOption?: (choice: 1 | 2 | 3) => void;
+  onCloseRadioMenu?: () => void;
 }
 
 function formatTime(sec: number): string {
@@ -62,6 +69,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   showChat = true,
   chatLength = 6,
   statusAlpha = 78,
+  renderUi = true,
+  bonusColors = true,
   touchEnabled,
   chatOpen,
   chatInitialValue,
@@ -76,6 +85,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onOpenCommands,
   onToggleScoreboard,
   onReturnToMenu,
+  onSelectSpectateTarget,
+  onCycleSpectateTarget,
+  onResetSpectatePan,
+  onSelectRadioOption,
+  onCloseRadioMenu,
 }) => {
   const [draft, setDraft] = React.useState(chatInitialValue);
   const [, setAssetRev] = React.useState(0);
@@ -188,10 +202,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         : '0'
       : `${hud.player.ammo}`;
 
+  const scoreLimitDisplay = hud.scoreLimit === 0 ? '∞' : `${hud.scoreLimit}`;
+  const timeLeftDisplay = hud.timeLimitSec === 0 ? '∞' : formatTime(hud.timeLeftSec);
+
   return (
     <>
-      {/* Full-screen bonus tint overlay (InterfaceGraphics.pas:2109-2126) */}
-      {bonusOverlayColor && (
+      {/* Full-screen bonus tint overlay (InterfaceGraphics.pas:2109-2126, ui_bonuscolors) */}
+      {renderUi && bonusColors && bonusOverlayColor && (
         <div
           className="fixed inset-0 z-[5] pointer-events-none"
           style={{
@@ -217,7 +234,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
 
         {/* Classic OpenSoldat left-aligned text console */}
-        {((showChat && hud.chatMessages.length > 0) || chatOpen) && (
+        {((renderUi && showChat && hud.chatMessages.length > 0) || chatOpen) && (
           <div className="pointer-events-none flex flex-col gap-0.5 mt-0.5">
             {(showChat && Math.max(0, Math.min(50, chatLength)) > 0
               ? hud.chatMessages.slice(-Math.max(0, Math.min(50, chatLength)))
@@ -230,6 +247,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               >
                 {msg.isSystem ? (
                   <span style={{ color: '#e6ea82' }}>{msg.text}</span>
+                ) : msg.isRadio ? (
+                  <span style={{ color: '#8ad88a' }}>
+                    (RADIO) [{msg.author}] {msg.text}
+                  </span>
                 ) : (
                   <>
                     <span className="font-bold mr-1" style={{ color: TEAM_COLORS[msg.team].light }}>
@@ -271,11 +292,105 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         )}
       </div>
 
+      {/* Exact OpenSoldat Radio Menu (client/InterfaceGraphics.pas:1796-1845) */}
+      {hud.phase === 'playing' && hud.radioMenuOpen && hud.radioAvailable && (() => {
+        const labels = getRadioMenuLabels();
+        const step1 = hud.radioMenuStep1 ?? 0;
+        const catKey = step1 === 1 ? 'EFC' : step1 === 2 ? 'FFC' : step1 === 3 ? 'ES' : null;
+        const rowClass = (selected: boolean) =>
+          `w-full text-left px-1.5 py-0.5 text-[11px] font-mono-hud leading-tight cursor-pointer transition-colors ${
+            selected ? 'text-[#d2d205] bg-white/10' : 'text-[#c8c8c8] hover:bg-white/10 hover:text-white'
+          }`;
+        return (
+          <div
+            data-testid="radio-menu"
+            className="fixed left-2 top-[38%] -translate-y-1/2 z-30 flex items-start gap-1 pointer-events-auto"
+          >
+            <div
+              className="w-[156px] sm:w-[172px] p-1.5 border border-white/20 bg-black/70"
+              style={{ opacity: Math.min(1, Math.max(0.55, (statusAlpha / 100) * 0.95)) }}
+            >
+              <div className="flex items-center justify-between mb-1 px-1">
+                <span className="text-[11px] font-mono-hud font-bold text-white" style={textShadowStyle}>
+                  Radio:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onCloseRadioMenu?.()}
+                  aria-label="Close radio menu"
+                  className="text-[11px] leading-none px-1 text-[#bbb] hover:text-white cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <button
+                  type="button"
+                  className={rowClass(step1 === 1)}
+                  onClick={() => onSelectRadioOption?.(1)}
+                >
+                  1: {labels.Menu1EFC}
+                </button>
+                <button
+                  type="button"
+                  className={rowClass(step1 === 2)}
+                  onClick={() => onSelectRadioOption?.(2)}
+                >
+                  2: {labels.Menu1FFC}
+                </button>
+                <button
+                  type="button"
+                  className={rowClass(step1 === 3)}
+                  onClick={() => onSelectRadioOption?.(3)}
+                >
+                  3: {labels.Menu1ES}
+                </button>
+              </div>
+            </div>
+
+            {catKey && (
+              <div
+                className="w-[110px] sm:w-[126px] p-1.5 border border-white/20 bg-black/70"
+                style={{ opacity: Math.min(1, Math.max(0.55, (statusAlpha / 100) * 0.95)) }}
+              >
+                <div className="text-[10px] font-mono-hud text-[#999] mb-1 px-1">
+                  Location:
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    className={rowClass(false)}
+                    onClick={() => onSelectRadioOption?.(1)}
+                  >
+                    1: {labels[`Menu2${catKey}U` as keyof typeof labels]}
+                  </button>
+                  <button
+                    type="button"
+                    className={rowClass(false)}
+                    onClick={() => onSelectRadioOption?.(2)}
+                  >
+                    2: {labels[`Menu2${catKey}M` as keyof typeof labels]}
+                  </button>
+                  <button
+                    type="button"
+                    className={rowClass(false)}
+                    onClick={() => onSelectRadioOption?.(3)}
+                  >
+                    3: {labels[`Menu2${catKey}D` as keyof typeof labels]}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* TOP-RIGHT: OpenSoldat TeamBox + Status (InterfaceGraphics.pas:1075-1168, 2888-2957) + Kill Console below */}
+      {renderUi && (
       <div className="fixed top-1.5 right-1.5 sm:top-2 sm:right-2 z-10 pointer-events-none flex flex-col items-end gap-1 max-w-[46vw] sm:max-w-[320px]">
         <div
           className="flex flex-col items-end gap-0.5"
-          style={{ opacity: Math.min(1, Math.max(0.25, statusAlpha / 100)) }}
+          style={{ opacity: Math.min(1, Math.max(0, statusAlpha / 100)) }}
         >
           {/* Status on top: compact horizontal row, 20% black backdrop, no border (InterfaceGraphics.pas:1075-1122) */}
           <div
@@ -288,8 +403,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <span style={{ color: '#ff3732' }}>
               {hud.player.kills} ({killDiffStr})
             </span>
-            <span style={{ color: '#7278ff' }}>{hud.scoreLimit}</span>
-            <span className="text-[#eaeaea] text-[9px] sm:text-[10px]">{formatTime(hud.timeLeftSec)}</span>
+            <span style={{ color: '#7278ff' }}>{scoreLimitDisplay}</span>
+            <span className="text-[#eaeaea] text-[9px] sm:text-[10px]">{timeLeftDisplay}</span>
           </div>
 
           {/* TeamBox below: compact horizontal row, 20% black backdrop, no border, NOFLAG indicators, SortedTeamScore colors */}
@@ -393,6 +508,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Center Multikill / Mode Announcement */}
       {hud.bigMessage && (
@@ -422,7 +538,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       )}
 
       {/* Respawn Indicator */}
-      {hud.phase === 'playing' && !hud.player.alive && (
+      {!hud.spectating && hud.phase === 'playing' && !hud.player.alive && (
         <div
           className="fixed bottom-24 left-1/2 -translate-x-1/2 z-10 pointer-events-none font-mono-hud text-sm font-bold tracking-wider text-[#f4c76c]"
           style={textShadowStyle}
@@ -432,7 +548,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       )}
 
       {/* Active Bonus & Flag Text (InterfaceGraphics.pas:1124-1137: x=190, y=435, color rgb(245,40,50)) */}
-      {(bonusLabel || hud.player.carryingFlag !== 0 || hud.player.carryingYellowFlag || hud.player.holdingBow) && (
+      {!hud.spectating && (bonusLabel || hud.player.carryingFlag !== 0 || hud.player.carryingYellowFlag || hud.player.holdingBow) && (
         <div
           className={`fixed z-10 pointer-events-none flex flex-wrap items-center gap-2 font-mono-hud ${
             touchEnabled ? 'top-8 left-1/2 -translate-x-1/2 justify-center' : ''
@@ -468,11 +584,74 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* TeamBox and Status are now positioned at TOP-RIGHT above killfeed per user request */}
 
-      {/* DESKTOP BOTTOM INTERFACE — EXACT OpenSoldat InterfaceGraphics.pas 640x480 proportional positions */}
-      {!touchEnabled ? (
+      {/* SPECTATOR BAR — always visible when spectating (touch buttons hidden in App.tsx) */}
+      {hud.spectating ? (
+        hud.phase === 'playing' && (
+          <div className="fixed bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1.5 bg-black/75 border border-white/25 max-w-[96vw]">
+            <button
+              type="button"
+              onClick={() => onCycleSpectateTarget?.(-1)}
+              aria-label="Previous player"
+              className="min-w-[30px] h-[30px] px-1.5 bg-[#121212] hover:bg-[#222] border border-white/20 text-sm font-bold text-[#f2eee0] cursor-pointer shrink-0"
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectSpectateTarget?.(null)}
+              aria-pressed={hud.spectateTargetId === null || hud.spectateTargetId === undefined}
+              className={`h-[30px] px-2 text-[11px] font-bold border whitespace-nowrap cursor-pointer shrink-0 ${
+                hud.spectateTargetId === null || hud.spectateTargetId === undefined
+                  ? 'bg-[#265eb3] border-[#7fb2ff] text-white'
+                  : 'bg-[#121212] border-white/20 text-[#b8c4b6] hover:text-white'
+              }`}
+            >
+              Auto
+            </button>
+            <select
+              aria-label="Spectate player"
+              value={hud.spectateTargetId === null || hud.spectateTargetId === undefined ? '' : String(hud.spectateTargetId)}
+              onChange={(e) => {
+                const v = e.target.value;
+                onSelectSpectateTarget?.(v === '' ? null : Number(v));
+              }}
+              className="h-[30px] min-w-[120px] max-w-[190px] px-1.5 bg-black border border-white/20 text-[11px] font-mono-hud text-[#f2eee0] focus:outline-none focus:border-[#7fb2ff] cursor-pointer"
+            >
+              <option value="">
+                Auto{hud.spectateTargetName && hud.spectateTargetName !== '-' ? ` · ${hud.spectateTargetName}` : ''}
+              </option>
+              {hud.scoreboard.map((p) => (
+                <option key={p.id} value={String(p.id)}>
+                  {p.team >= 1 && p.team <= 4 ? `[${TEAM_COLORS[p.team].name[0]}] ` : ''}
+                  {p.name}
+                  {p.alive ? '' : ' (dead)'}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => onCycleSpectateTarget?.(1)}
+              aria-label="Next player"
+              className="min-w-[30px] h-[30px] px-1.5 bg-[#121212] hover:bg-[#222] border border-white/20 text-sm font-bold text-[#f2eee0] cursor-pointer shrink-0"
+            >
+              ›
+            </button>
+            {hud.spectatePanned && (
+              <button
+                type="button"
+                onClick={() => onResetSpectatePan?.()}
+                className="h-[30px] px-2 bg-[#466344] border border-[#8cc284] text-[10px] font-bold text-white whitespace-nowrap cursor-pointer shrink-0"
+              >
+                Center
+              </button>
+            )}
+          </div>
+        )
+      ) : !touchEnabled ? (
+        renderUi && (
         <div
           className="fixed inset-0 z-10 pointer-events-none"
-          style={{ opacity: Math.min(1, Math.max(0.2, statusAlpha / 100)) }}
+          style={{ opacity: Math.min(1, Math.max(0, statusAlpha / 100)) }}
         >
           {/* HealthIco (5, 439) */}
           <div className="absolute" style={{ left: pctX(5), top: pctY(439) }}>
@@ -643,6 +822,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             )}
           </div>
         </div>
+        )
       ) : (
         /* TOUCH MODE: Keep bottom-left joystick & bottom-right buttons untouched — compact centered OpenSoldat bar strip with .smod textures */
         <div
@@ -749,7 +929,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 {hud.mapName} — {hud.mode.toUpperCase()} {hud.realistic ? '(Realistic)' : ''}
               </span>
               <span className="text-[#b8c4b4]">
-                Limit: {hud.scoreLimit} · {formatTime(hud.timeLeftSec)}
+                Limit: {scoreLimitDisplay} · {timeLeftDisplay}
               </span>
             </div>
             <table className="w-full text-xs">
@@ -814,7 +994,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 {hud.mapName} · {hud.mode.toUpperCase()}{hud.realistic ? ' (R)' : ''}
               </span>
               <span className="text-[#b8c4b4] shrink-0 tabular-nums">
-                {hud.scoreLimit} · {formatTime(hud.timeLeftSec)}
+                {scoreLimitDisplay} · {timeLeftDisplay}
               </span>
             </div>
             <div className="overflow-y-auto max-h-[42dvh] border-b border-white/15">

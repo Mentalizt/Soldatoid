@@ -33,10 +33,14 @@ import {
   importGameFiles,
   normalizeAssetRelPathForTest,
   parseModIni,
+  parseRadioMenuIni,
   parseWeaponsIni,
+  pickAnimatedSceneryFrame,
   setLoadedBotsForTest,
   setPoObjectForTest,
+  setSceneryAnimationForTest,
   setWeaponSpriteForTest,
+  type AnimatedScenery,
 } from './assetPack';
 import { sound } from './audio';
 import { getWeaponDef } from './weapons';
@@ -130,7 +134,7 @@ import {
 } from './maps';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile } from './poaParser';
-import { drawBullet } from './renderer';
+import { drawBullet, renderGame } from './renderer';
 import { decodeTgaToCanvas } from './tgaDecoder';
 import type { MapDef } from './types';
 import {
@@ -708,7 +712,6 @@ test('SoldatEngine enforces OpenSoldat 1:1 jump physics, Speed*HitMultiply bulle
   engine.step(input);
   input.fire = false;
   input.fireJustPressed = false;
-  input.twinAimActive = false;
   for (let i = 0; i < 33; i++) engine.step(input);
   assert.equal(me.primary.ammo, 0);
   assert.equal(me.bodyAnimId, ANIM_ID.RELOAD);
@@ -6266,24 +6269,29 @@ test('OpenSoldat offline menu settings wire bonusFrequency, healthCooldownSec, i
   assert.equal(priv.healthCooldowns.get(me.id), 5 * 60);
   assert.equal(me.health, me.maxHealth);
 
-  // screenShake: false leaves camera untouched when firing; screenShake: true may jitter camera
+  // Sprites.pas:4603 & Cvar.pas:862: own fire always shakes (when visible, non-chainsaw); enemy fire shakes only when cl_screenshake is true
   const prevRandom = Math.random;
   Math.random = () => 0.99;
   try {
     me.primary = eng.makeSlot('barrett');
     me.activeSlot = 'primary';
-    priv.camera.x = 100;
-    priv.camera.y = 100;
+    priv.camera.x = me.x;
+    priv.camera.y = me.y;
     priv.fireWeapon(me, getWeaponDef('barrett', false));
-    assert.equal(priv.camera.x, 100);
-    assert.equal(priv.camera.y, 100);
+    assert.ok(priv.camera.x !== me.x || priv.camera.y !== me.y, 'Local player shot must always shake camera');
+
+    const enemy = { ...me, id: me.id + 1, isBot: true, name: 'Shooter', x: me.x + 20, y: me.y };
+    priv.camera.x = enemy.x;
+    priv.camera.y = enemy.y;
+    priv.fireWeapon(enemy, getWeaponDef('barrett', false));
+    assert.equal(priv.camera.x, enemy.x, 'Other player shot must not shake camera when screenShake is false');
+    assert.equal(priv.camera.y, enemy.y);
 
     priv.config.screenShake = true;
-    me.primary = eng.makeSlot('barrett');
-    priv.camera.x = 100;
-    priv.camera.y = 100;
-    priv.fireWeapon(me, getWeaponDef('barrett', false));
-    assert.ok(priv.camera.x !== 100 || priv.camera.y !== 100, 'Expected camera shake when screenShake is enabled');
+    priv.camera.x = enemy.x;
+    priv.camera.y = enemy.y;
+    priv.fireWeapon(enemy, getWeaponDef('barrett', false));
+    assert.ok(priv.camera.x !== enemy.x || priv.camera.y !== enemy.y, 'Other player shot must shake camera when screenShake is true');
   } finally {
     Math.random = prevRandom;
   }
@@ -6738,8 +6746,8 @@ test('OpenSoldat Cvar.pas defaults, Bot AI parity, and indexed TGA + smod edge t
   assert.equal(DEFAULT_CONFIG.distantBattle, false);
   assert.equal(DEFAULT_CONFIG.minimapAlpha, 90);
   assert.equal(DEFAULT_CONFIG.statusAlpha, 78);
-  assert.equal(DEFAULT_CONFIG.forceBgColor1, '#ff0000');
-  assert.equal(DEFAULT_CONFIG.forceBgColor2, '#ff0000');
+  assert.equal(DEFAULT_CONFIG.forceBgColor1, '#0000ff');
+  assert.equal(DEFAULT_CONFIG.forceBgColor2, '#0000ff');
   assert.equal(DEFAULT_CONFIG.respawnMinWaveSec, 2);
   assert.equal(DEFAULT_CONFIG.respawnMaxWaveSec, 4);
   assert.equal(DEFAULT_CONFIG.gunsCollide, false);
@@ -7458,3 +7466,616 @@ test('/sv_respawntime parses ticks in range 0..9999 instead of capping at 60 sec
 
   clearCustomMaps();
 });
+
+test('Util.pas ColorToHex 8-digit nibble shift, PMS inactive waypoint slot preservation, and FilterSpritesByDistance sorting', () => {
+  // 1. Util.pas:154-162 ColorToHex: $11223344 -> $FF332211 -> '#332211'
+  const parsed8 = parseBotFile(
+    makeBotIni({ name: 'Hex8Bot', color1: '$11223344', color2: '$0000FF00' }),
+    'Hex8Bot.bot'
+  );
+  assert.equal(parsed8.shirt, '#332211');
+
+  // 2. PMS inactive waypoint slot preservation keeps 1-based connection indices aligned
+  const syn = buildSyntheticPms();
+  const synExt = new Uint8Array(syn.byteLength + 112);
+  synExt.set(new Uint8Array(syn), 0);
+  const wpCountOff = syn.byteLength - 2 * 112 - 4;
+  const dvExt = new DataView(synExt.buffer);
+  dvExt.setInt32(wpCountOff, 3, true);
+  // Shift original slot 2 -> slot 3, make slot 2 inactive, and point slot 1 connection to 3
+  const slot1Off = wpCountOff + 4;
+  const slot2Off = slot1Off + 112;
+  const slot3Off = slot2Off + 112;
+  synExt.copyWithin(slot3Off, slot2Off, slot2Off + 112);
+  synExt.fill(0, slot2Off, slot2Off + 112);
+  dvExt.setInt32(slot1Off + 32, 3, true);
+  const parsedWpMap = parsePmsFile(synExt.buffer, 'wp_slot_test.pms');
+  assert.equal(parsedWpMap.map.waypoints?.length, 3);
+  assert.equal(parsedWpMap.map.waypoints?.[0].active, true);
+  assert.equal(parsedWpMap.map.waypoints?.[1].active, false);
+  assert.equal(parsedWpMap.map.waypoints?.[2].active, true);
+  assert.deepEqual(parsedWpMap.map.waypoints?.[0].connections, [3]);
+  clearCustomMaps();
+
+  const flat = makeFlatTestMap('filter_dist_test');
+  flat.waypoints = [
+    { id: 1, active: true, x: 200, y: 450, left: false, right: true, up: false, down: false, jet: false, pathNum: 1, connections: [3] },
+    { id: 2, active: false, x: 0, y: 0, left: false, right: false, up: false, down: false, jet: false, pathNum: 1, connections: [] },
+    { id: 3, active: true, x: 600, y: 450, left: false, right: false, up: false, down: false, jet: false, pathNum: 1, connections: [] },
+  ];
+  registerCustomMap(flat);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'filter_dist_test', mode: 'dm', botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'eagle', secondaryWeapon: 'colt' });
+  const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+  me.x = 215;
+  me.y = 450;
+  me.vest = 0;
+  me.health = 150;
+  me.invulnTimer = 0;
+  me.skeleton = createGostekSkeleton(me.x, me.y, 1);
+
+  const ragSk = createGostekSkeleton(205, 450, 1);
+  for (let i = 1; i <= 16; i++) {
+    ragSk.pos[i].x = 205;
+    ragSk.pos[i].y = 450;
+    ragSk.oldPos[i].x = 205;
+    ragSk.oldPos[i].y = 450;
+  }
+  eng.ragdolls.push({
+    id: 5001,
+    x: 205,
+    y: 450,
+    vx: 0,
+    vy: 0,
+    rot: 0,
+    vrot: 0,
+    team: 2,
+    shirtColor: '#3131df',
+    pantsColor: '#ff0000',
+    skinColor: '#e6b478',
+    hairColor: '#000000',
+    headStyle: 'none',
+    helmetOn: false,
+    life: 0,
+    maxLife: 900,
+    onGround: false,
+    brutal: false,
+    skeleton: ragSk,
+  });
+
+  // Shot from x=200 with vx=20 sweeps [200, 220] across corpse at x=205 before live player at x=215 -> corpse slows velocity by 0.9 first
+  eng.bullets = [{
+    id: 9901,
+    ownerId: me.id + 99,
+    ownerTeam: 3,
+    weaponId: 'eagle',
+    style: 'plain',
+    x: 200,
+    y: 450,
+    px: 200,
+    py: 450,
+    startX: 200,
+    startY: 450,
+    hitSpotX: 200,
+    hitSpotY: 450,
+    degradeCount: 0,
+    vx: 20,
+    vy: 0,
+    hitMultiply: 1,
+    modHead: 1,
+    modChest: 1,
+    modLegs: 1,
+    push: 0,
+    bink: 0,
+    baseSpeed: 20,
+    drag: 1,
+    timeout: 60,
+    maxTimeout: 60,
+    bounces: 0,
+    trail: [],
+  }];
+  eng.step(makeEmptyInput());
+  assert.ok(me.health < 150, 'Bullet passing corpse must still hit live player behind it');
+  const expectedDmg = Math.hypot(20 * BULLET_DAMPING, BULLET_GRAVITY_MULTIPLIER * GRAVITY) * 0.9;
+  assert.ok(
+    Math.abs(150 - me.health - expectedDmg) < 0.05,
+    `Expected corpse 0.9x slowdown before hitting live player (expected ~${expectedDmg.toFixed(2)}, got dmg ${(150 - me.health).toFixed(2)})`
+  );
+
+  clearCustomMaps();
+});
+
+test('OpenSoldat menu Cvar.pas parity: defaults, teamColors, and 0=No Limit for timeLimitSec and scoreLimit', () => {
+  assert.equal(DEFAULT_CONFIG.survivalClearWeapons, false);
+  assert.equal(DEFAULT_CONFIG.teamColors, true);
+  assert.equal(DEFAULT_CONFIG.minimapLocations, true);
+  assert.equal(DEFAULT_CONFIG.bonusColors, true);
+  assert.equal(DEFAULT_CONFIG.renderBackground, true);
+  assert.equal(DEFAULT_CONFIG.textureFilter, 2);
+  assert.equal(DEFAULT_CONFIG.renderUi, true);
+  assert.equal(DEFAULT_CONFIG.kitsCollide, false);
+  assert.equal(DEFAULT_CONFIG.balanceTeams, false);
+  assert.equal(DEFAULT_CONFIG.botBalance, false);
+  assert.equal(DEFAULT_CONFIG.animations, true);
+  assert.equal(DEFAULT_CONFIG.sniperLine, false);
+
+  registerCustomMap(makeFlatTestMap('menu_cvar_test'));
+  const eng = new SoldatEngine(
+    {
+      ...DEFAULT_CONFIG,
+      mapId: 'menu_cvar_test',
+      mode: 'ctf',
+      botCount: 0,
+      playerTeam: 1,
+      shirtColor: '#123456',
+      teamColors: false,
+      timeLimitSec: 0,
+      scoreLimit: 0,
+      sniperLine: true,
+      uiSniperLine: false,
+      balanceTeams: true,
+      botBalance: true,
+    },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'eagle', secondaryWeapon: 'knife' });
+  const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+  assert.equal(me.shirtColor, '#123456', 'sv_teamcolors=False must preserve custom shirtColor on team modes');
+  assert.equal(eng.svSniperLine, true);
+  assert.equal(eng.uiSniperLine, false, 'Explicit uiSniperLine=false must override sv_sniperline inheritance');
+  assert.equal(eng.getHudSnapshot().timeLimitSec, 0);
+
+  eng.alphaScore = 5;
+  eng.step(makeEmptyInput());
+  assert.equal(eng.phase, 'playing', 'sv_timelimit=0 and sv_ctf_limit=0 must not end the match');
+
+  // Exact Sprites.pas:3904 balance check with bots included:
+  // Alpha=1(me), Bravo=1(bot) -> switching to Bravo blocked (1 >= 1)
+  eng.sendChatOrCommand('/addbot2');
+  eng.sendChatOrCommand('/cl_player_team 2');
+  assert.equal(me.team, 1, 'sv_balanceteams + sv_botbalance must block joining Bravo at 1v1');
+  // Alpha=2(me+bot), Bravo=1(bot) -> switching to Bravo allowed (1 < 2)
+  eng.sendChatOrCommand('/addbot1');
+  eng.sendChatOrCommand('/cl_player_team 2');
+  assert.equal(me.team, 2, 'sv_balanceteams + sv_botbalance must allow joining smaller team at 2v1');
+
+  // sv_kits_collide bullet push & explosion push
+  const kitSk = createBoxSkeleton(300, 400, 'medkit');
+  const kit: PickupItem = {
+    id: 7001,
+    kind: 'medkit',
+    x: 300,
+    y: 400,
+    spawnX: 300,
+    spawnY: 400,
+    active: true,
+    respawnTimer: 0,
+    staticType: true,
+    skeleton: kitSk,
+  };
+  eng.pickups = [kit];
+  const origKitX = kitSk.pos[1].x;
+  eng.setConfig({ kitsCollide: false });
+  eng.bullets = [{
+    id: 7101,
+    ownerId: me.id,
+    ownerTeam: me.team,
+    weaponId: 'eagle',
+    style: 'plain',
+    x: 290,
+    y: 400,
+    px: 290,
+    py: 400,
+    startX: 290,
+    startY: 400,
+    hitSpotX: 290,
+    hitSpotY: 400,
+    degradeCount: 0,
+    vx: 20,
+    vy: 0,
+    hitMultiply: 1,
+    modHead: 1,
+    modChest: 1,
+    modLegs: 1,
+    push: 0.5,
+    bink: 0,
+    baseSpeed: 20,
+    drag: 1,
+    timeout: BULLET_TIMEOUT - 5,
+    maxTimeout: BULLET_TIMEOUT,
+    bounces: 0,
+    trail: [],
+  }];
+  eng.step(makeEmptyInput());
+  assert.equal(kit.staticType, true, 'kitsCollide=false must not push medkit on bullet hit');
+
+  eng.setConfig({ kitsCollide: true });
+  kit.staticType = true;
+  kitSk.pos[1].x = origKitX;
+  kitSk.pos[1].y = 400;
+  kitSk.oldPos[1].x = origKitX;
+  kitSk.oldPos[1].y = 400;
+  kitSk.pos[2].x = origKitX + 10;
+  kitSk.pos[2].y = 400;
+  kitSk.oldPos[2].x = origKitX + 10;
+  kitSk.oldPos[2].y = 400;
+  eng.bullets = [{
+    id: 7102,
+    ownerId: me.id,
+    ownerTeam: me.team,
+    weaponId: 'eagle',
+    style: 'plain',
+    x: 290,
+    y: 400,
+    px: 290,
+    py: 400,
+    startX: 290,
+    startY: 400,
+    hitSpotX: 290,
+    hitSpotY: 400,
+    degradeCount: 0,
+    vx: 20,
+    vy: 0,
+    hitMultiply: 1,
+    modHead: 1,
+    modChest: 1,
+    modLegs: 1,
+    push: 0.5,
+    bink: 0,
+    baseSpeed: 20,
+    drag: 1,
+    timeout: BULLET_TIMEOUT - 5,
+    maxTimeout: BULLET_TIMEOUT,
+    bounces: 0,
+    trail: [],
+  }];
+  eng.step(makeEmptyInput());
+  assert.equal(kit.staticType, false, 'kitsCollide=true must wake and push medkit on bullet hit');
+
+  // sv_survivalmode_clearweapons=true clears droppedWeapons on survival round reset
+  eng.startMatch({ mode: 'dm', survival: true, survivalClearWeapons: true, botCount: 0 });
+  eng.droppedWeapons.push({
+    id: 8801,
+    weaponId: 'ak74',
+    ammo: 30,
+    x: 300,
+    y: 450,
+    vx: 0,
+    vy: 0,
+    rot: 0,
+    life: 600,
+    skeleton: createRifleSkeleton(300, 450, 'ak74', 0, 0, 1, 0, false),
+  });
+  eng.survivalResetTimer = 1;
+  eng.step(makeEmptyInput());
+  assert.equal(eng.droppedWeapons.length, 0, 'sv_survivalmode_clearweapons=true must clear droppedWeapons on round reset');
+  clearCustomMaps();
+});
+
+test('/sv_gamemode scoreLimits, ragdoll hair/chain, maxParticles=0 weather, kitsCollide explode', () => {
+  clearCustomMaps();
+  registerCustomMap(makeFlatTestMap('audit_settings_test'));
+  const eng = new SoldatEngine({
+    ...DEFAULT_CONFIG,
+    mapId: 'audit_settings_test',
+    mode: 'ctf',
+    scoreLimit: 10,
+    modeScoreLimits: { dm: 42, ctf: 10 },
+    hairStyle: 3,
+    chainStyle: 2,
+    weatherEffects: true,
+    maxParticles: 0,
+    kitsCollide: true,
+    botCount: 0,
+  }, () => {});
+  eng.map.theme.weather = 'rain';
+  eng.startMatch();
+
+  // 1. /sv_gamemode 0 (DM) applies saved modeScoreLimits.dm = 42; /sv_gamemode 2 (TM) falls back to 60
+  eng.sendChatOrCommand('/sv_gamemode 0');
+  assert.equal(eng.config.mode, 'dm');
+  assert.equal(eng.config.scoreLimit, 42, '/sv_gamemode must apply saved modeScoreLimits');
+  eng.sendChatOrCommand('/sv_gamemode 2');
+  assert.equal(eng.config.mode, 'tm');
+  assert.equal(eng.config.scoreLimit, 60, '/sv_gamemode must fall back to canonical mode limit when unset');
+
+  // 2. Ragdoll preserves hairStyle and chainStyle on death
+  const me = eng.getMyPlayer()!;
+  assert.equal(me.hairStyle, 3);
+  assert.equal(me.chainStyle, 2);
+  eng.sendChatOrCommand('/kill');
+  assert.equal(eng.ragdolls.length >= 1, true, '/kill must create a ragdoll');
+  const rag = eng.ragdolls[eng.ragdolls.length - 1];
+  assert.equal(rag.hairStyle, 3, 'ragdoll must preserve hairStyle');
+  assert.equal(rag.chainStyle, 2, 'ragdoll must preserve chainStyle');
+
+  // 3. maxParticles=0 suppresses weather particles on step (even on rain map)
+  eng.particles = [];
+  for (let i = 0; i < 40; i++) {
+    eng.step(makeEmptyInput());
+  }
+  assert.equal(eng.particles.length, 0, 'maxParticles=0 must emit no weather particles');
+
+  // 4. kitsCollide wakes and pushes medkit on explode()
+  const kitSk = createBoxSkeleton(300, 400, 'medkit');
+  eng.pickups = [{
+    id: 9901,
+    kind: 'medkit',
+    x: 300,
+    y: 400,
+    spawnX: 300,
+    spawnY: 400,
+    active: true,
+    respawnTimer: 0,
+    staticType: true,
+    skeleton: kitSk,
+    bobOffset: 0,
+  }];
+  eng.setConfig({ kitsCollide: false });
+  (eng as unknown as { explode: (...args: unknown[]) => void }).explode(320, 400, 90, 1, me.id, 'fragnade', false);
+  assert.equal(eng.pickups[0].staticType, true, 'kitsCollide=false must not wake medkit on explosion');
+
+  eng.setConfig({ kitsCollide: true });
+  (eng as unknown as { explode: (...args: unknown[]) => void }).explode(320, 400, 90, 1, me.id, 'fragnade', false);
+  assert.equal(eng.pickups[0].staticType, false, 'kitsCollide=true must wake and push medkit on explosion');
+  clearCustomMaps();
+});
+
+test('minimap renders in touch/small viewports, honors minimapPosX/Y, and sniperline commands sync config', () => {
+  clearCustomMaps();
+  registerCustomMap(makeFlatTestMap('minimap_touch_test'));
+  const eng = new SoldatEngine({
+    ...DEFAULT_CONFIG,
+    mapId: 'minimap_touch_test',
+    mode: 'ctf',
+    minimapAlpha: 90,
+    botCount: 0,
+  }, () => {});
+  eng.touchMode = true;
+  eng.startMatch();
+
+  const translations: Array<[number, number]> = [];
+  const strokeRects: Array<[number, number, number, number]> = [];
+  const noop = () => {};
+  const fakeCtx = {
+    save: noop,
+    restore: noop,
+    translate: (x: number, y: number) => translations.push([x, y]),
+    scale: noop,
+    rotate: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    fill: noop,
+    stroke: noop,
+    clip: noop,
+    rect: noop,
+    fillRect: noop,
+    strokeRect: (x: number, y: number, w: number, h: number) => strokeRects.push([x, y, w, h]),
+    drawImage: noop,
+    fillText: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createPattern: () => null,
+    measureText: () => ({ width: 0 }),
+    setLineDash: noop,
+    imageSmoothingEnabled: true,
+    globalAlpha: 1,
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    font: '12px sans-serif',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+  } as unknown as CanvasRenderingContext2D;
+
+  // Landscape phone (844x390, touchMode=true): minimap must still render (top-center Auto)
+  renderGame(fakeCtx, eng, 844, 390, 422, 195, 1);
+  assert.ok(strokeRects.some(([, , w, h]) => w === 104 && h === 46), 'minimap must render in touch landscape');
+  assert.ok(
+    translations.some(([x, y]) => x === Math.round((844 - 104) / 2) && y === 4),
+    'Auto minimap on touch landscape must be positioned at top-center'
+  );
+
+  // Custom minimapPosX/Y must be honored even when isSmall is true
+  translations.length = 0;
+  strokeRects.length = 0;
+  eng.setConfig({ minimapPosX: 100, minimapPosY: 200 });
+  renderGame(fakeCtx, eng, 844, 390, 422, 195, 1);
+  const expectedX = Math.max(0, Math.min(844 - 104, (100 / 640) * 844));
+  const expectedY = Math.max(0, Math.min(390 - 46, (200 / 480) * 390));
+  assert.ok(
+    translations.some(([x, y]) => Math.abs(x - expectedX) < 1e-6 && Math.abs(y - expectedY) < 1e-6),
+    'minimapPosX/Y must be honored on small/touch viewports'
+  );
+
+  // Console commands /sv_sniperline and /ui_sniperline must keep eng.config in sync
+  eng.sendChatOrCommand('/sv_sniperline 1');
+  eng.sendChatOrCommand('/ui_sniperline 1');
+  assert.equal(eng.config.sniperLine, true);
+  assert.equal(eng.config.uiSniperLine, true);
+  eng.sendChatOrCommand('/ui_sniperline 0');
+  assert.equal(eng.config.uiSniperLine, false);
+  clearCustomMaps();
+});
+
+test('Spectator Mode skips local spawn, supports player picker, Auto action priority, and drag pan', () => {
+  clearCustomMaps();
+  registerCustomMap(makeFlatTestMap('spectator_mode_test'));
+  setLoadedBotsForTest([
+    parseBotFile(makeBotIni({ name: 'IdleBot', favourite: 'AK-74', secondary: 'USSOCOM', accuracy: 5 })),
+    parseBotFile(makeBotIni({ name: 'FlagBot', favourite: 'AK-74', secondary: 'USSOCOM', accuracy: 5 })),
+  ]);
+  const eng = new SoldatEngine({
+    ...DEFAULT_CONFIG,
+    mapId: 'spectator_mode_test',
+    mode: 'ctf',
+    spectatorMode: true,
+    botCount: 0,
+  }, () => {});
+  eng.startMatch();
+
+  assert.equal(eng.myPlayerId, -1, 'spectatorMode must not spawn local player');
+  assert.equal(eng.isSpectating(), true, 'isSpectating() must return true');
+  assert.equal(eng.players.length, 0);
+
+  // Add two bots directly: idle bot A vs flag-carrying bot B
+  const botA = eng.spawnBot(0, 1)!;
+  botA.x = 300;
+  botA.y = 450;
+  botA.skeleton = createGostekSkeleton(botA.x, botA.y, botA.facing);
+  const botB = eng.spawnBot(1, 2)!;
+  botB.x = 700;
+  botB.y = 450;
+  botB.skeleton = createGostekSkeleton(botB.x, botB.y, botB.facing);
+  botB.carryingFlag = 1;
+
+  // Auto action camera should prefer FlagBot
+  eng.camera.x = 200;
+  eng.setSpectateTarget(null);
+  const startCamX = eng.camera.x;
+  eng.step(makeEmptyInput());
+  assert.ok(eng.camera.x > startCamX, 'Auto camera must slide smoothly toward action/flag-carrying bot');
+  assert.equal(eng.getHudSnapshot().spectateTargetName, 'FlagBot');
+
+  // Explicit selection + cycle
+  eng.setSpectateTarget(botA.id);
+  assert.equal(eng.getHudSnapshot().spectateTargetId, botA.id);
+  assert.equal(eng.getHudSnapshot().spectateTargetName, 'IdleBot');
+  eng.cycleSpectateTarget(1);
+  assert.equal(eng.getHudSnapshot().spectateTargetId, botB.id);
+
+  // Drag pan shifts camera target smoothly and reset clears it
+  eng.camera.zoom = 1;
+  eng.addSpectatePan(120, -40);
+  assert.equal(eng.spectatePanX, 120);
+  assert.equal(eng.spectatePanY, -40);
+  assert.equal(eng.getHudSnapshot().spectatePanned, true);
+  eng.resetSpectatePan();
+  assert.equal(eng.spectatePanX, 0);
+  assert.equal(eng.spectatePanY, 0);
+  assert.equal(eng.getHudSnapshot().spectatePanned, false);
+  clearCustomMaps();
+});
+
+test('Animated scenery r_animations and radio menu sv_radio parity', () => {
+  // 1. Animated scenery frame picking (client/MapGraphics.pas:892-904)
+  const fakeCanvas0 = {} as HTMLCanvasElement;
+  const fakeCanvas1 = {} as HTMLCanvasElement;
+  const fakeCanvas2 = {} as HTMLCanvasElement;
+  const anim: AnimatedScenery = {
+    frames: [
+      { canvas: fakeCanvas0, delayCs: 10 }, // 0.10s
+      { canvas: fakeCanvas1, delayCs: 20 }, // 0.20s
+      { canvas: fakeCanvas2, delayCs: 30 }, // 0.30s
+    ],
+    totalDelayCs: 60, // 0.60s cycle
+    width: 32,
+    height: 32,
+  };
+
+  // At t=0.05s (5cs), should pick frame 0
+  const pick0 = pickAnimatedSceneryFrame(anim, 0.05, true);
+  assert.equal(pick0.frameIndex, 0);
+  assert.equal(pick0.frame, fakeCanvas0);
+
+  // At t=0.20s (20cs), should pick frame 1 (10cs <= 20cs < 30cs)
+  const pick1 = pickAnimatedSceneryFrame(anim, 0.20, true);
+  assert.equal(pick1.frameIndex, 1);
+  assert.equal(pick1.frame, fakeCanvas1);
+
+  // At t=0.45s (45cs), should pick frame 2
+  const pick2 = pickAnimatedSceneryFrame(anim, 0.45, true);
+  assert.equal(pick2.frameIndex, 2);
+  assert.equal(pick2.frame, fakeCanvas2);
+
+  // At t=0.65s (65cs -> wraps to 5cs), should wrap cleanly back to frame 0
+  const pickWrap = pickAnimatedSceneryFrame(anim, 0.65, true);
+  assert.equal(pickWrap.frameIndex, 0);
+
+  // When animations is disabled (r_animations false), always stay on frame 0
+  const pickDisabled = pickAnimatedSceneryFrame(anim, 0.45, false);
+  assert.equal(pickDisabled.frameIndex, 0);
+
+  // 2. Radio menu INI parsing (radiomenu-default.ini)
+  const parsedIni = parseRadioMenuIni(`
+[OPTIONS]
+Menu1EFC=Custom Flagger
+Menu2EFCU=top!
+Menu2EFCM=mid!
+Menu2EFCD=bot!
+`);
+  assert.equal(parsedIni.Menu1EFC, 'Custom Flagger');
+  assert.equal(parsedIni.Menu2EFCU, 'top!');
+
+  // 3. Engine Radio commands (sv_radio, CTF/INF/HTF only, cooldown, and 2-step menu)
+  clearCustomMaps();
+  registerCustomMap(makeFlatTestMap('radio_test_map'));
+  const dmEng = new SoldatEngine({
+    ...DEFAULT_CONFIG,
+    mapId: 'radio_test_map',
+    mode: 'dm',
+  }, () => {});
+  dmEng.startMatch();
+  assert.equal(dmEng.isRadioAvailable(), false, 'DM mode must not allow radio chat (CTF/INF/HTF only)');
+
+  const ctfEng = new SoldatEngine({
+    ...DEFAULT_CONFIG,
+    mapId: 'radio_test_map',
+    mode: 'ctf',
+  }, () => {});
+  ctfEng.startMatch();
+  assert.equal(ctfEng.isRadioAvailable(), true, 'CTF mode must allow radio chat');
+
+  // Toggle radio menu open
+  assert.equal(ctfEng.radioMenuOpen, false);
+  ctfEng.toggleRadioMenu();
+  assert.equal(ctfEng.radioMenuOpen, true);
+  assert.equal(ctfEng.radioMenuStep1, 0);
+
+  // Select option 1 (EFC)
+  ctfEng.selectRadioOption(1);
+  assert.equal(ctfEng.radioMenuOpen, true);
+  assert.equal(ctfEng.radioMenuStep1, 1);
+
+  // Select location 2 (Middle) -> broadcasts radio message and triggers 3s cooldown
+  const soundPlayed: number[] = [];
+  const origPlayRadio = sound.playRadio.bind(sound);
+  sound.playRadio = (id: number) => { soundPlayed.push(id); };
+  try {
+    ctfEng.selectRadioOption(2);
+    assert.equal(ctfEng.radioMenuOpen, false);
+    assert.equal(ctfEng.radioMenuStep1, 0);
+    assert.equal(ctfEng.radioCooldown, 3, 'Radio cooldown must be set to 3 seconds');
+    assert.deepEqual(soundPlayed, [12], 'Radio sound 12 (EFCMID) must be triggered');
+
+    const lastMsg = ctfEng.chatMessages[ctfEng.chatMessages.length - 1];
+    assert.ok(lastMsg);
+    assert.equal(lastMsg.isRadio, true);
+    assert.equal(lastMsg.text, 'Enemy flagger middle!');
+
+    // Cooldown decrements after 60 ticks
+    for (let t = 0; t < 60; t++) {
+      ctfEng.step(makeEmptyInput());
+    }
+    assert.equal(ctfEng.radioCooldown, 2);
+
+    // /sv_radio 0 console command disables radio chat
+    ctfEng.sendChatOrCommand('/sv_radio 0');
+    assert.equal(ctfEng.config.radioEnabled, false);
+    assert.equal(ctfEng.isRadioAvailable(), false);
+
+    // /r_animations 0 console command disables scenery animation
+    ctfEng.sendChatOrCommand('/r_animations 0');
+    assert.equal(ctfEng.config.animations, false);
+  } finally {
+    sound.playRadio = origPlayRadio;
+    clearCustomMaps();
+  }
+});
+

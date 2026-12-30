@@ -1,4 +1,4 @@
-import { getLoadedBots } from './assetPack';
+import { getLoadedBots, getRadioMenuLabels } from './assetPack';
 import { sound } from './audio';
 import {
   AFTER_EXPLOSION_RADIUS,
@@ -255,6 +255,9 @@ export class SoldatEngine {
   public killFeed: KillFeedEntry[] = [];
   public chatMessages: ChatMessage[] = [];
   public bigMessage: BigMessage | null = null;
+  public radioMenuOpen = false;
+  public radioMenuStep1: 0 | 1 | 2 | 3 = 0;
+  public radioCooldown = 0;
 
   public camera = { x: 1200, y: 550, zoom: 1.05, actualZoom: 0 };
   public prevCamera = { x: 1200, y: 550, zoom: 1.05, actualZoom: 0 };
@@ -292,6 +295,12 @@ export class SoldatEngine {
   private waveRespawnCounter = 1;
   public bulletTimeTimer = 0;
   private bulletTimeSubTick = 0;
+  public spectateTargetId: number | null = null;
+  public spectatePanX = 0;
+  public spectatePanY = 0;
+  private spectateAutoTargetId: number | null = null;
+  private spectateSwitchCooldown = 0;
+  private lastActionTick = new Map<number, number>();
 
   constructor(config: GameConfig, onHudUpdate: (snap: HudSnapshot) => void) {
     this.config = { ...config };
@@ -302,7 +311,7 @@ export class SoldatEngine {
     sound.setVolume(vol / 100);
     sound.setDistantBattle(Boolean(config.distantBattle));
     this.svSniperLine = Boolean(config.sniperLine);
-    this.uiSniperLine = Boolean(config.sniperLine);
+    this.uiSniperLine = config.uiSniperLine !== undefined ? Boolean(config.uiSniperLine) : Boolean(config.sniperLine);
     this.svBonusFrequency = Math.max(0, Math.min(5, config.bonusFrequency ?? 0));
     this.setupDemoMatch();
   }
@@ -352,7 +361,12 @@ export class SoldatEngine {
     }
     if (partial.sniperLine !== undefined) {
       this.svSniperLine = partial.sniperLine;
-      this.uiSniperLine = partial.sniperLine;
+      if (partial.uiSniperLine === undefined && this.config.uiSniperLine === undefined) {
+        this.uiSniperLine = partial.sniperLine;
+      }
+    }
+    if (partial.uiSniperLine !== undefined) {
+      this.uiSniperLine = partial.uiSniperLine;
     }
     if (partial.mapId !== undefined && this.phase === 'menu') {
       this.map = getMapById(partial.mapId);
@@ -442,31 +456,44 @@ export class SoldatEngine {
           : 1
         : 0;
 
-    // Create local player
-    const primaryWep = this.resolveAllowedWeapon(this.config.primaryWeapon, 'primary');
-    const secondaryWep = this.resolveAllowedWeapon(this.config.secondaryWeapon, 'secondary');
-    const me = this.createPlayer(
-      1,
-      this.config.playerName.trim() || 'Major',
-      false,
-      playerTeam,
-      primaryWep,
-      secondaryWep,
-      {
-        shirt: this.config.shirtColor,
-        pants: this.config.pantsColor,
-        hair: this.config.hairColor,
-        skinColor: this.config.skinColor,
-        head: this.config.headStyle,
-        hairStyle: this.config.hairStyle ?? 0,
-        chainStyle: this.config.chainStyle ?? 0,
-        accuracy: 0,
-      }
-    );
-    me.jetColor = this.config.jetColor;
-    this.players.push(me);
-    this.myPlayerId = me.id;
-    this.placeAtSpawn(me);
+    const isSpectator = Boolean(this.config.spectatorMode);
+    this.spectateTargetId = null;
+    this.spectatePanX = 0;
+    this.spectatePanY = 0;
+    this.spectateAutoTargetId = null;
+    this.spectateSwitchCooldown = 0;
+    this.lastActionTick.clear();
+
+    // Create local player unless Spectator Mode is active
+    let me: Player | undefined;
+    if (!isSpectator) {
+      const primaryWep = this.resolveAllowedWeapon(this.config.primaryWeapon, 'primary');
+      const secondaryWep = this.resolveAllowedWeapon(this.config.secondaryWeapon, 'secondary');
+      me = this.createPlayer(
+        1,
+        this.config.playerName.trim() || 'Major',
+        false,
+        playerTeam,
+        primaryWep,
+        secondaryWep,
+        {
+          shirt: this.config.shirtColor,
+          pants: this.config.pantsColor,
+          hair: this.config.hairColor,
+          skinColor: this.config.skinColor,
+          head: this.config.headStyle,
+          hairStyle: this.config.hairStyle ?? 0,
+          chainStyle: this.config.chainStyle ?? 0,
+          accuracy: 0,
+        }
+      );
+      me.jetColor = this.config.jetColor;
+      this.players.push(me);
+      this.myPlayerId = me.id;
+      this.placeAtSpawn(me);
+    } else {
+      this.myPlayerId = -1;
+    }
 
     // Spawn bots balanced across teams (strictly from uploaded .bot files)
     const loadedBots = getLoadedBots();
@@ -498,7 +525,7 @@ export class SoldatEngine {
       const botTargetCount = this.config.botCount;
       if (loadedBots.length > 0 && botTargetCount > 0) {
         const teamCounts: Record<1 | 2 | 3 | 4, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
-        if (playerTeam >= 1 && playerTeam <= 4) {
+        if (!isSpectator && playerTeam >= 1 && playerTeam <= 4) {
           teamCounts[playerTeam as 1 | 2 | 3 | 4] = 1;
         }
         const eligibleTeams: (1 | 2 | 3 | 4)[] = isFourTeam ? [1, 2, 3, 4] : [1, 2];
@@ -522,8 +549,16 @@ export class SoldatEngine {
     this.updateWaveRespawnTime();
     this.waveRespawnCounter = this.waveRespawnTime;
 
-    this.camera.x = me.x;
-    this.camera.y = me.y - 30;
+    if (me) {
+      this.camera.x = me.x;
+      this.camera.y = me.y - 30;
+    } else if (this.players.length > 0) {
+      this.camera.x = this.players[0].x;
+      this.camera.y = this.players[0].y - 16;
+    } else {
+      this.camera.x = (this.map.minX ?? 0) + this.map.width / 2;
+      this.camera.y = (this.map.minY ?? 0) + this.map.height / 2;
+    }
     this.prevCamera = { ...this.camera };
     this.emitHud();
   }
@@ -601,6 +636,9 @@ export class SoldatEngine {
     this.killFeed = [];
     this.chatMessages = [];
     this.bigMessage = null;
+    this.radioMenuOpen = false;
+    this.radioMenuStep1 = 0;
+    this.radioCooldown = 0;
     this.alphaScore = 0;
     this.bravoScore = 0;
     this.charlieScore = 0;
@@ -626,7 +664,8 @@ export class SoldatEngine {
     sound.setGrenadeEffectTimer(0);
     this.svBonusFrequency = Math.max(0, Math.min(5, this.config.bonusFrequency ?? 0));
     this.svSniperLine = Boolean(this.config.sniperLine);
-    this.uiSniperLine = Boolean(this.config.sniperLine);
+    this.uiSniperLine =
+      this.config.uiSniperLine !== undefined ? Boolean(this.config.uiSniperLine) : Boolean(this.config.sniperLine);
 
     // Stationary M2 Heavy Machine Guns (OBJECT_STATIONARY_GUN = 27; Cvar.pas:948 sv_stationaryguns defaults to False)
     this.stationaryGuns = this.config.stationaryGunsEnabled
@@ -885,15 +924,16 @@ export class SoldatEngine {
     }
   ): Player {
     const maxHp = this.config.realistic ? REALISTIC_HEALTH : DEFAULT_HEALTH;
-    // Net.pas:1703-1709 ApplyShirtColorFromTeam only overrides shirtColor, keeping pantsColor
+    // Net.pas:1703-1709 ApplyShirtColorFromTeam only overrides shirtColor, keeping pantsColor; Cvar.pas:987 sv_teamcolors
+    const useTeamColor = this.config.teamColors !== false;
     const shirt =
-      team === 1
+      useTeamColor && team === 1
         ? TEAM_SHIRT_ALPHA
-        : team === 2
+        : useTeamColor && team === 2
           ? TEAM_SHIRT_BRAVO
-          : team === 3
+          : useTeamColor && team === 3
             ? TEAM_SHIRT_CHARLIE
-            : team === 4
+            : useTeamColor && team === 4
               ? TEAM_SHIRT_DELTA
               : look.shirt;
     const pants = look.pants;
@@ -1302,6 +1342,120 @@ export class SoldatEngine {
     return this.players.find((p) => p.id === this.myPlayerId);
   }
 
+  public isSpectating(): boolean {
+    return this.phase !== 'menu' && Boolean(this.config.spectatorMode) && this.myPlayerId === -1;
+  }
+
+  public setSpectateTarget(id: number | null): void {
+    this.spectateTargetId = id;
+    this.spectatePanX = 0;
+    this.spectatePanY = 0;
+    this.emitHud();
+  }
+
+  public cycleSpectateTarget(dir: 1 | -1): void {
+    const candidates = this.players.filter((p) => p.id !== this.myPlayerId);
+    if (candidates.length === 0) {
+      this.setSpectateTarget(null);
+      return;
+    }
+    const aliveFirst = candidates.filter((p) => p.alive);
+    const list = aliveFirst.length > 0 ? aliveFirst : candidates;
+    const curIdx = list.findIndex((p) => p.id === this.spectateTargetId);
+    const nextIdx =
+      curIdx === -1
+        ? dir > 0
+          ? 0
+          : list.length - 1
+        : (curIdx + dir + list.length) % list.length;
+    this.setSpectateTarget(list[nextIdx].id);
+  }
+
+  public addSpectatePan(dxScreen: number, dyScreen: number): void {
+    if (!this.isSpectating()) return;
+    const zoom = Math.max(0.25, this.camera.zoom || 1);
+    const maxPanX = Math.max(120, this.map.width * 0.5);
+    const maxPanY = Math.max(120, this.map.height * 0.5);
+    this.spectatePanX = clamp(this.spectatePanX + dxScreen / zoom, -maxPanX, maxPanX);
+    this.spectatePanY = clamp(this.spectatePanY + dyScreen / zoom, -maxPanY, maxPanY);
+  }
+
+  public resetSpectatePan(): void {
+    this.spectatePanX = 0;
+    this.spectatePanY = 0;
+    this.emitHud();
+  }
+
+  private getSpectateFollowTarget(): Player | null {
+    if (this.spectateTargetId !== null) {
+      const explicit = this.players.find((p) => p.id === this.spectateTargetId && p.alive);
+      if (explicit) return explicit;
+    }
+    return this.pickAutoSpectateTarget();
+  }
+
+  private pickAutoSpectateTarget(): Player | null {
+    const alive = this.players.filter((p) => p.alive && p.id !== this.myPlayerId);
+    if (alive.length === 0) {
+      this.spectateAutoTargetId = null;
+      return null;
+    }
+    const isTeamMode =
+      this.config.mode === 'tm' ||
+      this.config.mode === 'ctf' ||
+      this.config.mode === 'inf' ||
+      this.config.mode === 'htf';
+
+    let best: Player = alive[0];
+    let bestScore = -Infinity;
+    let currentTarget: Player | null = null;
+    let currentScore = -Infinity;
+
+    for (const p of alive) {
+      let score = 0;
+      if (p.carryingFlag !== 0 || p.carryingYellowFlag || p.holdingBow) score += 100;
+      const lastAct = this.lastActionTick.get(p.id) ?? -9999;
+      if (this.ticks - lastAct <= 120) score += 60;
+      if ((p.fired ?? 0) > 0 || p.muzzleFlash > 0 || p.wantsFire) score += 40;
+      if (p.bonus !== 'none') score += 25;
+
+      let nearestEnemy = 9999;
+      for (const other of alive) {
+        if (other.id === p.id) continue;
+        if (isTeamMode && p.team !== 0 && other.team === p.team) continue;
+        const d = dist(p.x, p.y, other.x, other.y);
+        if (d < nearestEnemy) nearestEnemy = d;
+      }
+      if (nearestEnemy < 9999) {
+        score += Math.max(0, 50 - nearestEnemy / 16);
+      }
+      if (p.id === this.spectateAutoTargetId) {
+        score += 20;
+        currentTarget = p;
+        currentScore = score;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+
+    if (
+      currentTarget &&
+      currentTarget.id !== best.id &&
+      this.spectateSwitchCooldown > 0 &&
+      bestScore < currentScore + 50
+    ) {
+      return currentTarget;
+    }
+
+    if (this.spectateAutoTargetId !== best.id) {
+      this.spectateAutoTargetId = best.id;
+      this.spectateSwitchCooldown = 150;
+    }
+    return best;
+  }
+
   public getActiveSlot(p: Player): WeaponSlotState {
     return p.activeSlot === 'primary' ? p.primary : p.secondary;
   }
@@ -1338,7 +1492,7 @@ export class SoldatEngine {
       if (this.bigMessage.timer <= 0) this.bigMessage = null;
     }
 
-    if (this.phase === 'playing') {
+    if (this.phase === 'playing' && this.config.timeLimitSec > 0) {
       this.timeLeftTicks--;
       if (this.timeLeftTicks <= 0) {
         this.timeLeftTicks = 0;
@@ -1354,7 +1508,7 @@ export class SoldatEngine {
         this.survivalRound++;
         this.bullets = [];
         // Exact Cvar.pas:1050 & Sprites.pas:3520: sv_survivalmode_clearweapons defaults to False
-        if ((this.config as { survivalClearWeapons?: boolean }).survivalClearWeapons) {
+        if (this.config.survivalClearWeapons) {
           this.droppedWeapons = [];
         }
         for (const flag of this.flags) {
@@ -1604,6 +1758,9 @@ export class SoldatEngine {
       p.prevY = p.y;
       this.updatePlayerMovement(p, ctrl, bothSides, baseCtrl);
       this.updatePlayerCombat(p, ctrl, baseCtrl);
+      if ((p.fired ?? 0) > 0 || p.muzzleFlash > 0 || p.wantsFire) {
+        this.lastActionTick.set(p.id, this.ticks);
+      }
     }
     this.updateBullets();
     this.updatePickups();
@@ -1616,6 +1773,14 @@ export class SoldatEngine {
     this.updateWeather();
     this.updateCursorText(input);
     this.updateCamera(input);
+
+    // Exact ClientGame.pas:356-358: Radio Cooldown decrements once per second while sv_radio is enabled
+    if (this.ticks % TICK_RATE === 0 && this.radioCooldown > 0 && this.config.radioEnabled !== false) {
+      this.radioCooldown = Math.max(0, this.radioCooldown - 1);
+    }
+    if (this.radioMenuOpen && !this.isRadioAvailable()) {
+      this.closeRadioMenu();
+    }
 
     // Prune old killfeed & chat entries (Cvar.pas:852,854 range 0..50)
     const now = performance.now();
@@ -3676,14 +3841,20 @@ export class SoldatEngine {
       });
     }
 
-    // Exact Sprites.pas:4603-4623 & Cvar.pas:862 (cl_screenshake defaults to False): local player only, no chainsaw
-    if (!p.isBot && def.id !== 'chainsaw' && (this.config.screenShake ?? false)) {
-      if (def.id === 'm249' || def.id === 'spas12' || def.id === 'barrett' || def.id === 'minigun') {
-        this.camera.x += -3 + Math.floor(Math.random() * 7);
-        this.camera.y += -3 + Math.floor(Math.random() * 7);
-      } else {
-        this.camera.x += -1 + Math.floor(Math.random() * 3);
-        this.camera.y += -1 + Math.floor(Math.random() * 3);
+    // Exact Sprites.pas:4603-4623 & Game.pas:314-347 PointVisible: own shots always shake; other shots require cl_screenshake
+    if (def.id !== 'chainsaw' && (p.id === this.myPlayerId || Boolean(this.config.screenShake))) {
+      const { gameWidthHalf, gameHeightHalf } = this.getViewportMetrics();
+      const pointVisible =
+        Math.abs(p.x - this.camera.x) < gameWidthHalf * 2 &&
+        Math.abs(p.y - this.camera.y) < gameHeightHalf * 2;
+      if (pointVisible) {
+        if (def.id === 'm249' || def.id === 'spas12' || def.id === 'barrett' || def.id === 'minigun') {
+          this.camera.x += -3 + Math.floor(Math.random() * 7);
+          this.camera.y += -3 + Math.floor(Math.random() * 7);
+        } else {
+          this.camera.x += -1 + Math.floor(Math.random() * 3);
+          this.camera.y += -1 + Math.floor(Math.random() * 3);
+        }
       }
     }
 
@@ -4033,10 +4204,20 @@ export class SoldatEngine {
                 ? FLAMER_TIMEOUT
                 : BULLET_TIMEOUT - 20;
         const noCol = b.noCollision ?? 0;
+        const deadAllowed =
+          b.style !== 'fragnade' &&
+          b.style !== 'm79' &&
+          b.style !== 'law' &&
+          b.style !== 'flamearrow';
+        const bOwner = this.players.find((pl) => pl.id === b.ownerId);
+
+        type SpriteHitCandidate =
+          | { kind: 'live'; distSq: number; p: Player }
+          | { kind: 'dead'; distSq: number; r: Ragdoll; rIdx: number };
+        const spriteTargets: SpriteHitCandidate[] = [];
 
         for (const p of this.players) {
-          if (!p.alive) continue;
-          if (p.invulnTimer > 0) continue; // Exact Bullets.pas:1586: CeaseFireCounter < 0 gates sprite collision
+          if (!p.alive || p.invulnTimer > 0) continue; // Exact Bullets.pas:1586: CeaseFireCounter < 0 gates sprite collision
           if (b.hitBodyId === p.id) continue;
           if ((b.style === 'punch' || b.style === 'knife') && p.id === b.ownerId) continue;
           if (p.id === b.ownerId && b.timeout >= ownerVulnTime) continue;
@@ -4046,87 +4227,372 @@ export class SoldatEngine {
           if ((noCol & WEAPON_NOCOLLISION_TEAM) !== 0 && sameTeam && p.id !== b.ownerId) continue;
           if ((noCol & WEAPON_NOCOLLISION_SELF) !== 0 && p.id === b.ownerId) continue;
 
-          // Exact OpenSoldat Bullets.pas:1419,1483-1537: melee segment uses Owner Pos[15] + HandsAimDir*4 -> Pos+Vel
-          const isMeleeBullet = b.style === 'knife' || b.style === 'punch';
-          const ownerPlForMelee = isMeleeBullet ? this.players.find((pl) => pl.id === b.ownerId) : undefined;
-          let segStartX = b.px;
-          let segStartY = b.py;
-          let segEndX = b.x;
-          let segEndY = b.y;
-          if (isMeleeBullet && ownerPlForMelee?.skeleton && ownerPlForMelee.skeleton.pos.length > 16) {
-            const p15 = ownerPlForMelee.skeleton.pos[15];
-            const p16 = ownerPlForMelee.skeleton.pos[16];
-            const hdx = p15.x - p16.x;
-            const hdy = p15.y - p16.y;
-            const hLen = Math.hypot(hdx, hdy) || 1;
-            segStartX = p15.x + (hdx / hLen) * 4;
-            segStartY = p15.y + (hdy / hLen) * 4;
-            segEndX = b.x + b.vx;
-            segEndY = b.y + b.vy;
-          }
-          const bodyParts = this.getBodyParts(p);
-          const hitRadius = b.style === 'fragnade' ? PART_RADIUS + 1 : PART_RADIUS;
-          const xOff = !isMeleeBullet ? -2 : 0;
-          let bestPartId = 0;
-          let bestDistSq = isMeleeBullet ? Infinity : obstacleDistSq;
-          let hx = b.x;
-          let hy = b.y;
+          const dx = p.x - b.px;
+          const dy = p.y - b.py;
+          spriteTargets.push({ kind: 'live', distSq: dx * dx + dy * dy, p });
+        }
 
-          for (const part of bodyParts) {
-            const hit = segmentCircleHit(segStartX, segStartY, segEndX, segEndY, part.x + xOff, part.y, hitRadius);
-            if (hit.hit) {
-              const dSq = (hit.x - segStartX) * (hit.x - segStartX) + (hit.y - segStartY) * (hit.y - segStartY);
-              if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                bestPartId = part.id;
-                hx = hit.x;
-                hy = hit.y;
+        if (deadAllowed) {
+          for (let rIdx = 0; rIdx < this.ragdolls.length; rIdx++) {
+            const r = this.ragdolls[rIdx];
+            if (!r.skeleton || b.hitBodyId === -1 - rIdx) continue;
+            const sameTeamDead = b.ownerTeam !== 0 && r.team === b.ownerTeam;
+            if ((noCol & WEAPON_NOCOLLISION_ENEMY) !== 0 && (b.ownerTeam === 0 || !sameTeamDead)) continue;
+            if ((noCol & WEAPON_NOCOLLISION_TEAM) !== 0 && sameTeamDead) continue;
+
+            const dx = r.x - b.px;
+            const dy = r.y - b.py;
+            spriteTargets.push({ kind: 'dead', distSq: dx * dx + dy * dy, r, rIdx });
+          }
+        }
+
+        // Exact OpenSoldat Bullets.pas:2756-2802 FilterSpritesByDistance: test closer sprites & corpses first
+        if (spriteTargets.length > 1) {
+          spriteTargets.sort((ca, cb) => ca.distSq - cb.distSq);
+        }
+
+        const isMeleeBullet = b.style === 'knife' || b.style === 'punch';
+        const deadPartIds = [12, 11, 10, 6, 5, 4, 3];
+
+        for (const cand of spriteTargets) {
+          if (cand.kind === 'live') {
+            const p = cand.p;
+            const sameTeam = b.ownerTeam !== 0 && p.team === b.ownerTeam;
+
+            // Exact OpenSoldat Bullets.pas:1419,1483-1537: melee segment uses Owner Pos[15] + HandsAimDir*4 -> Pos+Vel
+            const ownerPlForMelee = isMeleeBullet ? bOwner : undefined;
+            let segStartX = b.px;
+            let segStartY = b.py;
+            let segEndX = b.x;
+            let segEndY = b.y;
+            if (isMeleeBullet && ownerPlForMelee?.skeleton && ownerPlForMelee.skeleton.pos.length > 16) {
+              const p15 = ownerPlForMelee.skeleton.pos[15];
+              const p16 = ownerPlForMelee.skeleton.pos[16];
+              const hdx = p15.x - p16.x;
+              const hdy = p15.y - p16.y;
+              const hLen = Math.hypot(hdx, hdy) || 1;
+              segStartX = p15.x + (hdx / hLen) * 4;
+              segStartY = p15.y + (hdy / hLen) * 4;
+              segEndX = b.x + b.vx;
+              segEndY = b.y + b.vy;
+            }
+            const bodyParts = this.getBodyParts(p);
+            const hitRadius = b.style === 'fragnade' ? PART_RADIUS + 1 : PART_RADIUS;
+            const xOff = !isMeleeBullet ? -2 : 0;
+            let bestPartId = 0;
+            let bestDistSq = isMeleeBullet ? Infinity : obstacleDistSq;
+            let hx = b.x;
+            let hy = b.y;
+
+            for (const part of bodyParts) {
+              const hit = segmentCircleHit(segStartX, segStartY, segEndX, segEndY, part.x + xOff, part.y, hitRadius);
+              if (hit.hit) {
+                const dSq = (hit.x - segStartX) * (hit.x - segStartX) + (hit.y - segStartY) * (hit.y - segStartY);
+                if (dSq < bestDistSq) {
+                  bestDistSq = dSq;
+                  bestPartId = part.id;
+                  hx = hit.x;
+                  hy = hit.y;
+                }
               }
             }
-          }
 
-          if (bestPartId !== 0) {
-            const zone: 'head' | 'chest' | 'legs' = bestPartId <= 4 ? 'legs' : bestPartId <= 11 ? 'chest' : 'head';
+            if (bestPartId !== 0) {
+              const zone: 'head' | 'chest' | 'legs' = bestPartId <= 4 ? 'legs' : bestPartId <= 11 ? 'chest' : 'head';
 
-            if (b.style === 'm79' || b.style === 'law' || b.style === 'flamearrow') {
-              // Exact Bullets.pas:1797-1806: explode + direct Speed*HitMultiply HealthHit
-              const m79Def = getWeaponDef('m79', this.config.realistic);
+              if (b.style === 'm79' || b.style === 'law' || b.style === 'flamearrow') {
+                // Exact Bullets.pas:1797-1806: explode + direct Speed*HitMultiply HealthHit
+                const m79Def = getWeaponDef('m79', this.config.realistic);
+                const spd = Math.hypot(b.vx, b.vy);
+                detonatedIds.add(b.id);
+                this.explode(hx, hy, M79GRENADE_EXPLOSION_RADIUS, m79Def.hitMultiply, b.ownerId, b.weaponId, false, detonatedIds, p.id, bestPartId);
+                this.applyDamage(p, spd * b.hitMultiply, b.ownerId, b.weaponId, zone, hx, hy, false);
+                consumed = true;
+                break;
+              } else if (b.style === 'cluster') {
+                detonatedIds.add(b.id);
+                this.explode(hx, hy, CLUSTERGRENADE_EXPLOSION_RADIUS, b.hitMultiply, b.ownerId, 'cluster', true, detonatedIds);
+                consumed = true;
+                break;
+              } else if (b.style === 'fragnade') {
+                const fragDef = getWeaponDef('fragnade', this.config.realistic);
+                detonatedIds.add(b.id);
+                this.explode(hx, hy, FRAGGRENADE_EXPLOSION_RADIUS, fragDef.hitMultiply, b.ownerId, 'fragnade', false, detonatedIds);
+                consumed = true;
+                break;
+              } else if (b.style === 'thrownknife') {
+                // Exact Bullets.pas:1928-1938: Speed * HitMultiply * 0.01 (no hitbox multiplier), spawns OBJECT_COMBAT_KNIFE on live hit or Realistic
+                const wasDead = !p.alive;
+                const spd = Math.hypot(b.vx, b.vy);
+                const damage = spd * b.hitMultiply * 0.01;
+                p.vx += b.vx * b.push;
+                p.vy += b.vy * b.push;
+                this.applyDamage(p, damage, b.ownerId, b.weaponId, zone, hx, hy, false);
+                if (!wasDead || this.config.realistic) {
+                  const knifeSk = createRifleSkeleton(
+                    hx,
+                    hy,
+                    'knife',
+                    bOwner?.vx ?? 0,
+                    bOwner?.vy ?? 0,
+                    Math.cos(bOwner?.aimAngle ?? 0),
+                    Math.sin(bOwner?.aimAngle ?? 0),
+                    !bOwner || !bOwner.alive
+                  );
+                  const kp1 = knifeSk.pos[1];
+                  const kp2 = knifeSk.pos[2];
+                  this.droppedWeapons.push({
+                    id: this.nextId++,
+                    weaponId: 'knife',
+                    ammo: 1,
+                    x: (kp1.x + kp2.x) * 0.5,
+                    y: (kp1.y + kp2.y) * 0.5,
+                    vx: kp1.x - knifeSk.oldPos[1].x,
+                    vy: kp1.y - knifeSk.oldPos[1].y,
+                    rot: Math.atan2(kp2.y - kp1.y, kp2.x - kp1.x),
+                    life: GUNRESISTTIME,
+                    interest: DEFAULT_INTEREST_TIME,
+                    staticType: false,
+                    collideCount: 0,
+                    collideWithBullets: true,
+                    facing: bOwner?.facing ?? 1,
+                    skeleton: knifeSk,
+                  });
+                }
+                consumed = true;
+                break;
+              } else if (b.style === 'flame') {
+                // Exact Bullets.pas:1816-1849: stick flame to target, match velocity, split & damage when timeout < 3 and bounces < 2
+                if (p.id !== b.ownerId) {
+                  b.x = hx;
+                  b.y = hy;
+                  b.vx = p.vx;
+                  b.vy = p.vy;
+                  if (b.timeout < 3 && b.bounces < 2) {
+                    const fDef = getWeaponDef('flamer', this.config.realistic);
+                    if (b.hitMultiply >= fDef.hitMultiply / 3) {
+                      b.timeout = FLAMER_TIMEOUT - 1;
+                      b.bounces++;
+                      spawnedBullets.push({
+                        id: this.nextId++,
+                        ownerId: b.ownerId,
+                        ownerTeam: b.ownerTeam,
+                        weaponId: 'flamer',
+                        style: 'flame',
+                        x: hx,
+                        y: hy,
+                        px: hx,
+                        py: hy,
+                        startX: hx,
+                        startY: hy,
+                        hitSpotX: hx,
+                        hitSpotY: hy,
+                        degradeCount: 0,
+                        vx: -p.vx,
+                        vy: -p.vy,
+                        hitMultiply: (2 * b.hitMultiply) / 3,
+                        modHead: b.modHead,
+                        modChest: b.modChest,
+                        modLegs: b.modLegs,
+                        push: fDef.push,
+                        bink: fDef.bink,
+                        baseSpeed: fDef.speed,
+                        drag: BULLET_DAMPING,
+                        timeout: FLAMER_TIMEOUT,
+                        maxTimeout: FLAMER_TIMEOUT,
+                        bounces: 0,
+                        noCollision: fDef.noCollision ?? 0,
+                        trail: [],
+                      });
+                    }
+                    if (p.health > -1) {
+                      this.applyDamage(p, b.hitMultiply, b.ownerId, b.weaponId, zone, hx, hy, false);
+                    }
+                  }
+                  b.timeout--;
+                  if (b.timeout > 0) aliveBullets.push(b);
+                  consumed = true;
+                  break;
+                }
+                continue;
+              }
+
               const spd = Math.hypot(b.vx, b.vy);
-              detonatedIds.add(b.id);
-              this.explode(hx, hy, M79GRENADE_EXPLOSION_RADIUS, m79Def.hitMultiply, b.ownerId, b.weaponId, false, detonatedIds, p.id, bestPartId);
-              this.applyDamage(p, spd * b.hitMultiply, b.ownerId, b.weaponId, zone, hx, hy, false);
+              const mod = zone === 'head' ? b.modHead : zone === 'chest' ? b.modChest : b.modLegs;
+              const damage = spd * b.hitMultiply * mod;
+
+              const hurtBloodAllowed =
+                this.config.friendlyFire || b.ownerTeam === 0 || !sameTeam || p.id === b.ownerId;
+              if (b.style === 'arrow') {
+                if (hurtBloodAllowed && p.bonus !== 'flamegod') {
+                  this.spawnHitBloodSparks(hx, hy, b.vx, b.vy);
+                }
+              } else {
+                if (hurtBloodAllowed) {
+                  this.spawnHitBloodSparks(hx, hy, b.vx, b.vy);
+                }
+                this.spawnBulletPuffAndClothesShred(hx, hy, b.vx, b.vy, bestPartId, p);
+              }
+
+              if (p.id === b.ownerId || this.config.friendlyFire || b.ownerTeam === 0 || !sameTeam) {
+                const vSlot = this.getActiveSlot(p);
+                const vDef = getWeaponDef(vSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : vSlot.id, this.config.realistic);
+                if (vDef.bink > 0) {
+                  p.binkAccum = calculateBink(p.binkAccum, vDef.bink);
+                }
+              }
+
+              if (b.style !== 'arrow') {
+                p.vx += b.vx * b.push;
+                p.vy += b.vy * b.push;
+              }
+
+              if (b.style === 'punch' && (b.ownerTeam === 0 || !sameTeam) && !p.holdingBow) {
+                p.bodyAnimId = ANIM_ID.THROW_WEAPON;
+                p.bodyAnimFrame = 11;
+                p.bodyAnimCount = 0;
+                p.bodyAnimSpeed = undefined;
+              }
+
+              this.applyDamage(p, damage, b.ownerId, b.weaponId, zone, hx, hy, false, b.vx, b.vy);
+              if (b.weaponId === 'chainsaw' && b.ownerId === this.myPlayerId) {
+                this.camera.x += -3 + Math.floor(Math.random() * 7);
+                this.camera.y += -3 + Math.floor(Math.random() * 7);
+              }
+
+              b.hitBodyId = p.id;
+              if (
+                b.style === 'plain' ||
+                b.style === 'shotgun' ||
+                b.style === 'punch' ||
+                b.style === 'knife' ||
+                b.style === 'm2'
+              ) {
+                const spdNow = Math.hypot(b.vx, b.vy);
+                if (!p.alive || spdNow > 23) {
+                  b.vx *= 0.75;
+                  b.vy *= 0.75;
+                  this.spawnBodyHitSparks(hx, hy, b.vx, b.vy);
+                  continue;
+                }
+                if (spdNow > 5 && spdNow / (b.baseSpeed || 1) >= 0.9) {
+                  b.vx *= 0.66;
+                  b.vy *= 0.66;
+                  this.spawnBodyHitSparks(hx, hy, b.vx, b.vy);
+                  continue;
+                }
+              }
+
               consumed = true;
               break;
-            } else if (b.style === 'cluster') {
+            }
+          } else {
+            const { r, rIdx } = cand;
+            if (!r.skeleton) continue;
+            const sameTeamDead = b.ownerTeam !== 0 && r.team === b.ownerTeam;
+            const xOffDead = !isMeleeBullet ? -2 : 0;
+            let bestPartId = 0;
+            let bestDistSq = obstacleDistSq;
+            let hx = b.x;
+            let hy = b.y;
+            for (const partId of deadPartIds) {
+              if (!r.skeleton.active[partId]) continue;
+              const part = r.skeleton.pos[partId];
+              const hit = segmentCircleHit(b.px, b.py, b.x, b.y, part.x + xOffDead, part.y, PART_RADIUS);
+              if (hit.hit) {
+                const dSq = (hit.x - b.px) * (hit.x - b.px) + (hit.y - b.py) * (hit.y - b.py);
+                if (dSq < bestDistSq) {
+                  bestDistSq = dSq;
+                  bestPartId = partId;
+                  hx = hit.x;
+                  hy = hit.y;
+                }
+              }
+            }
+            if (bestPartId === 0) continue;
+
+            const spd = Math.hypot(b.vx, b.vy);
+            const applyDeadHit = (amount: number): void => {
+              if (b.style !== 'cluster' && !this.config.friendlyFire && sameTeamDead) return;
+              const deadDmg = bOwner?.bonus === 'berserker' ? 4 * amount : amount;
+              r.health = Math.max(BRUTAL_DEATH_HEALTH, (r.health ?? 0) - deadDmg);
+              if (r.health <= BRUTAL_DEATH_HEALTH || bOwner?.bonus === 'berserker') {
+                r.brutal = true;
+                r.headLost = true;
+                for (const idx of [2, 4, 20, 21, 23]) {
+                  if (r.skeleton?.constraints[idx]) r.skeleton.constraints[idx].active = false;
+                }
+              }
+            };
+
+            if (b.style === 'cluster') {
               detonatedIds.add(b.id);
               this.explode(hx, hy, CLUSTERGRENADE_EXPLOSION_RADIUS, b.hitMultiply, b.ownerId, 'cluster', true, detonatedIds);
               consumed = true;
               break;
-            } else if (b.style === 'fragnade') {
-              const fragDef = getWeaponDef('fragnade', this.config.realistic);
-              detonatedIds.add(b.id);
-              this.explode(hx, hy, FRAGGRENADE_EXPLOSION_RADIUS, fragDef.hitMultiply, b.ownerId, 'fragnade', false, detonatedIds);
+            } else if (b.style === 'flame') {
+              b.x = hx;
+              b.y = hy;
+              b.vx = 0;
+              b.vy = 0;
+              if (b.timeout < 3 && b.bounces < 2) {
+                const fDef = getWeaponDef('flamer', this.config.realistic);
+                if (b.hitMultiply >= fDef.hitMultiply / 3) {
+                  b.timeout = FLAMER_TIMEOUT - 1;
+                  b.bounces++;
+                  spawnedBullets.push({
+                    id: this.nextId++,
+                    ownerId: b.ownerId,
+                    ownerTeam: b.ownerTeam,
+                    weaponId: 'flamer',
+                    style: 'flame',
+                    x: hx,
+                    y: hy,
+                    px: hx,
+                    py: hy,
+                    startX: hx,
+                    startY: hy,
+                    hitSpotX: hx,
+                    hitSpotY: hy,
+                    degradeCount: 0,
+                    vx: 0,
+                    vy: 0,
+                    hitMultiply: (2 * b.hitMultiply) / 3,
+                    modHead: b.modHead,
+                    modChest: b.modChest,
+                    modLegs: b.modLegs,
+                    push: fDef.push,
+                    bink: fDef.bink,
+                    baseSpeed: fDef.speed,
+                    drag: BULLET_DAMPING,
+                    timeout: FLAMER_TIMEOUT,
+                    maxTimeout: FLAMER_TIMEOUT,
+                    bounces: 0,
+                    noCollision: fDef.noCollision ?? 0,
+                    trail: [],
+                  });
+                }
+                r.onFire = 1;
+                if ((r.health ?? 0) > -1) {
+                  applyDeadHit(b.hitMultiply);
+                }
+              }
+              b.timeout--;
+              if (b.timeout > 0) aliveBullets.push(b);
               consumed = true;
               break;
             } else if (b.style === 'thrownknife') {
-              // Exact Bullets.pas:1928-1938: Speed * HitMultiply * 0.01 (no hitbox multiplier), spawns OBJECT_COMBAT_KNIFE on live hit or Realistic
-              const wasDead = !p.alive;
-              const spd = Math.hypot(b.vx, b.vy);
-              const damage = spd * b.hitMultiply * 0.01;
-              p.vx += b.vx * b.push;
-              p.vy += b.vy * b.push;
-              this.applyDamage(p, damage, b.ownerId, b.weaponId, zone, hx, hy, false);
-              if (!wasDead || this.config.realistic) {
-                const ownerPl = this.players.find((pl) => pl.id === b.ownerId);
+              applyDeadHit(spd * b.hitMultiply * 0.01);
+              if (this.config.realistic) {
                 const knifeSk = createRifleSkeleton(
                   hx,
                   hy,
                   'knife',
-                  ownerPl?.vx ?? 0,
-                  ownerPl?.vy ?? 0,
-                  Math.cos(ownerPl?.aimAngle ?? 0),
-                  Math.sin(ownerPl?.aimAngle ?? 0),
-                  !ownerPl || !ownerPl.alive
+                  bOwner?.vx ?? 0,
+                  bOwner?.vy ?? 0,
+                  Math.cos(bOwner?.aimAngle ?? 0),
+                  Math.sin(bOwner?.aimAngle ?? 0),
+                  !bOwner || !bOwner.alive
                 );
                 const kp1 = knifeSk.pos[1];
                 const kp2 = knifeSk.pos[2];
@@ -4144,311 +4610,28 @@ export class SoldatEngine {
                   staticType: false,
                   collideCount: 0,
                   collideWithBullets: true,
-                  facing: ownerPl?.facing ?? 1,
+                  facing: bOwner?.facing ?? 1,
                   skeleton: knifeSk,
                 });
-              }
-              consumed = true;
-              break;
-            } else if (b.style === 'flame') {
-              // Exact Bullets.pas:1816-1849: stick flame to target, match velocity, split & damage when timeout < 3 and bounces < 2
-              if (p.id !== b.ownerId) {
-                b.x = hx;
-                b.y = hy;
-                b.vx = p.vx;
-                b.vy = p.vy;
-                // Exact Bullets.pas:1816-1849: flame does NOT set OnFire on living players (only corpses in Die)
-                if (b.timeout < 3 && b.bounces < 2) {
-                  const fDef = getWeaponDef('flamer', this.config.realistic);
-                  if (b.hitMultiply >= fDef.hitMultiply / 3) {
-                    b.timeout = FLAMER_TIMEOUT - 1;
-                    b.bounces++;
-                    spawnedBullets.push({
-                      id: this.nextId++,
-                      ownerId: b.ownerId,
-                      ownerTeam: b.ownerTeam,
-                      weaponId: 'flamer',
-                      style: 'flame',
-                      x: hx,
-                      y: hy,
-                      px: hx,
-                      py: hy,
-                      startX: hx,
-                      startY: hy,
-                      hitSpotX: hx,
-                      hitSpotY: hy,
-                      degradeCount: 0,
-                      vx: -p.vx,
-                      vy: -p.vy,
-                      hitMultiply: (2 * b.hitMultiply) / 3,
-                      modHead: b.modHead,
-                      modChest: b.modChest,
-                      modLegs: b.modLegs,
-                      push: fDef.push,
-                      bink: fDef.bink,
-                      baseSpeed: fDef.speed,
-                      drag: BULLET_DAMPING,
-                      timeout: FLAMER_TIMEOUT,
-                      maxTimeout: FLAMER_TIMEOUT,
-                      bounces: 0,
-                      noCollision: fDef.noCollision ?? 0,
-                      trail: [],
-                    });
-                  }
-                  if (p.health > -1) {
-                    this.applyDamage(p, b.hitMultiply, b.ownerId, b.weaponId, zone, hx, hy, false);
-                  }
-                }
-                b.timeout--;
-                if (b.timeout > 0) aliveBullets.push(b);
                 consumed = true;
                 break;
               }
+              b.hitBodyId = -1 - rIdx;
               continue;
-            }
-
-            const spd = Math.hypot(b.vx, b.vy);
-            const mod = zone === 'head' ? b.modHead : zone === 'chest' ? b.modChest : b.modLegs;
-            const damage = spd * b.hitMultiply * mod;
-
-            // Exact Bullets.pas:1617-1661, 1754-1760: blood spark, puff 50, clothes shred 48/49
-            const hurtBloodAllowed =
-              this.config.friendlyFire || b.ownerTeam === 0 || !sameTeam || p.id === b.ownerId;
-            if (b.style === 'arrow') {
-              if (hurtBloodAllowed && p.bonus !== 'flamegod') {
-                this.spawnHitBloodSparks(hx, hy, b.vx, b.vy);
-              }
-            } else {
-              if (hurtBloodAllowed) {
-                this.spawnHitBloodSparks(hx, hy, b.vx, b.vy);
-              }
-              this.spawnBulletPuffAndClothesShred(hx, hy, b.vx, b.vy, bestPartId, p);
-            }
-
-            // Exact Bullets.pas:462-484 HitSpray uses victim's held weapon Bink > 0
-            if (p.id === b.ownerId || this.config.friendlyFire || b.ownerTeam === 0 || !sameTeam) {
-              const vSlot = this.getActiveSlot(p);
-              const vDef = getWeaponDef(vSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : vSlot.id, this.config.realistic);
-              if (vDef.bink > 0) {
-                p.binkAccum = calculateBink(p.binkAccum, vDef.bink);
-              }
-            }
-
-            // Knockback push (Bullets.pas:1593-1595: fragnade, flame, and arrow do not push targets)
-            if (b.style !== 'arrow') {
-              p.vx += b.vx * b.push;
-              p.vy += b.vy * b.push;
-            }
-
-            // Exact Bullets.pas:1702-1707: punch triggers BodyApplyAnimation(ThrowWeapon, 11) on non-bow enemy/solo
-            if (b.style === 'punch' && (b.ownerTeam === 0 || !sameTeam) && !p.holdingBow) {
-              p.bodyAnimId = ANIM_ID.THROW_WEAPON;
-              p.bodyAnimFrame = 11;
-              p.bodyAnimCount = 0;
-              p.bodyAnimSpeed = undefined;
-            }
-
-            this.applyDamage(p, damage, b.ownerId, b.weaponId, zone, hx, hy, false, b.vx, b.vy);
-            // Exact Bullets.pas:1626-1630: chainsaw shakes local camera on hit
-            if (b.weaponId === 'chainsaw' && b.ownerId === this.myPlayerId) {
-              this.camera.x += -3 + Math.floor(Math.random() * 7);
-              this.camera.y += -3 + Math.floor(Math.random() * 7);
-            }
-
-            // Bullets.pas:1709-1738: pierce check on plain/shotgun/punch/knife/m2
-            b.hitBodyId = p.id;
-            if (
-              b.style === 'plain' ||
-              b.style === 'shotgun' ||
-              b.style === 'punch' ||
-              b.style === 'knife' ||
-              b.style === 'm2'
-            ) {
-              const spdNow = Math.hypot(b.vx, b.vy);
-              if (!p.alive || spdNow > 23) {
-                b.vx *= 0.75;
-                b.vy *= 0.75;
-                this.spawnBodyHitSparks(hx, hy, b.vx, b.vy);
-                continue;
-              }
-              if (spdNow > 5 && spdNow / (b.baseSpeed || 1) >= 0.9) {
-                b.vx *= 0.66;
-                b.vy *= 0.66;
-                this.spawnBodyHitSparks(hx, hy, b.vx, b.vy);
-                continue;
-              }
-            }
-
-            consumed = true;
-            break;
-          }
-        }
-      }
-      if (consumed) continue;
-
-      // Exact OpenSoldat Bullets.pas:1591-1795, 1851-1945: DeadMeat corpse bullet collisions & pierce (0.9)
-      if (
-        b.style !== 'clusternade' &&
-        b.style !== 'fragnade' &&
-        b.style !== 'm79' &&
-        b.style !== 'law' &&
-        b.style !== 'flamearrow' &&
-        !(b.style === 'arrow' && b.timeout <= ARROW_RESIST)
-      ) {
-        const xOffDead = b.style !== 'knife' && b.style !== 'punch' ? -2 : 0;
-        const deadPartIds = [12, 11, 10, 6, 5, 4, 3];
-        const bOwner = this.players.find((pl) => pl.id === b.ownerId);
-        const noColDead = b.noCollision ?? 0;
-        for (let rIdx = 0; rIdx < this.ragdolls.length; rIdx++) {
-          const r = this.ragdolls[rIdx];
-          if (!r.skeleton || b.hitBodyId === -1 - rIdx) continue;
-          const sameTeamDead = b.ownerTeam !== 0 && r.team === b.ownerTeam;
-          if ((noColDead & WEAPON_NOCOLLISION_ENEMY) !== 0 && (b.ownerTeam === 0 || !sameTeamDead)) continue;
-          if ((noColDead & WEAPON_NOCOLLISION_TEAM) !== 0 && sameTeamDead) continue;
-
-          let bestPartId = 0;
-          let bestDistSq = obstacleDistSq;
-          let hx = b.x;
-          let hy = b.y;
-          for (const partId of deadPartIds) {
-            if (!r.skeleton.active[partId]) continue;
-            const part = r.skeleton.pos[partId];
-            const hit = segmentCircleHit(b.px, b.py, b.x, b.y, part.x + xOffDead, part.y, PART_RADIUS);
-            if (hit.hit) {
-              const dSq = (hit.x - b.px) * (hit.x - b.px) + (hit.y - b.py) * (hit.y - b.py);
-              if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                bestPartId = partId;
-                hx = hit.x;
-                hy = hit.y;
-              }
-            }
-          }
-          if (bestPartId === 0) continue;
-
-          const spd = Math.hypot(b.vx, b.vy);
-          const applyDeadHit = (amount: number): void => {
-            if (b.style !== 'cluster' && !this.config.friendlyFire && sameTeamDead) return;
-            const deadDmg = bOwner?.bonus === 'berserker' ? 4 * amount : amount;
-            r.health = Math.max(BRUTAL_DEATH_HEALTH, (r.health ?? 0) - deadDmg);
-            if (r.health <= BRUTAL_DEATH_HEALTH || bOwner?.bonus === 'berserker') {
-              r.brutal = true;
-              r.headLost = true;
-              for (const idx of [2, 4, 20, 21, 23]) {
-                if (r.skeleton?.constraints[idx]) r.skeleton.constraints[idx].active = false;
-              }
-            }
-          };
-
-          if (b.style === 'cluster') {
-            detonatedIds.add(b.id);
-            this.explode(hx, hy, CLUSTERGRENADE_EXPLOSION_RADIUS, b.hitMultiply, b.ownerId, 'cluster', true, detonatedIds);
-            consumed = true;
-            break;
-          } else if (b.style === 'flame') {
-            // Exact Bullets.pas:1820-1848: zero velocity on corpse, split when timeout < 3 and bounces < 2
-            b.x = hx;
-            b.y = hy;
-            b.vx = 0;
-            b.vy = 0;
-            if (b.timeout < 3 && b.bounces < 2) {
-              const fDef = getWeaponDef('flamer', this.config.realistic);
-              if (b.hitMultiply >= fDef.hitMultiply / 3) {
-                b.timeout = FLAMER_TIMEOUT - 1;
-                b.bounces++;
-                spawnedBullets.push({
-                  id: this.nextId++,
-                  ownerId: b.ownerId,
-                  ownerTeam: b.ownerTeam,
-                  weaponId: 'flamer',
-                  style: 'flame',
-                  x: hx,
-                  y: hy,
-                  px: hx,
-                  py: hy,
-                  startX: hx,
-                  startY: hy,
-                  hitSpotX: hx,
-                  hitSpotY: hy,
-                  degradeCount: 0,
-                  vx: 0,
-                  vy: 0,
-                  hitMultiply: (2 * b.hitMultiply) / 3,
-                  modHead: b.modHead,
-                  modChest: b.modChest,
-                  modLegs: b.modLegs,
-                  push: fDef.push,
-                  bink: fDef.bink,
-                  baseSpeed: fDef.speed,
-                  drag: BULLET_DAMPING,
-                  timeout: FLAMER_TIMEOUT,
-                  maxTimeout: FLAMER_TIMEOUT,
-                  bounces: 0,
-                  noCollision: fDef.noCollision ?? 0,
-                  trail: [],
-                });
-              }
-              if (b.style === 'flame') {
-                r.onFire = 1;
-              }
-              if ((r.health ?? 0) > -1) {
-                applyDeadHit(b.hitMultiply);
-              }
-            }
-            b.timeout--;
-            if (b.timeout > 0) aliveBullets.push(b);
-            consumed = true;
-            break;
-          } else if (b.style === 'thrownknife') {
-            applyDeadHit(spd * b.hitMultiply * 0.01);
-            if (this.config.realistic) {
-              const knifeSk = createRifleSkeleton(
-                hx,
-                hy,
-                'knife',
-                bOwner?.vx ?? 0,
-                bOwner?.vy ?? 0,
-                Math.cos(bOwner?.aimAngle ?? 0),
-                Math.sin(bOwner?.aimAngle ?? 0),
-                !bOwner || !bOwner.alive
-              );
-              const kp1 = knifeSk.pos[1];
-              const kp2 = knifeSk.pos[2];
-              this.droppedWeapons.push({
-                id: this.nextId++,
-                weaponId: 'knife',
-                ammo: 1,
-                x: (kp1.x + kp2.x) * 0.5,
-                y: (kp1.y + kp2.y) * 0.5,
-                vx: kp1.x - knifeSk.oldPos[1].x,
-                vy: kp1.y - knifeSk.oldPos[1].y,
-                rot: Math.atan2(kp2.y - kp1.y, kp2.x - kp1.x),
-                life: GUNRESISTTIME,
-                interest: DEFAULT_INTEREST_TIME,
-                staticType: false,
-                collideCount: 0,
-                collideWithBullets: true,
-                facing: bOwner?.facing ?? 1,
-                skeleton: knifeSk,
-              });
+            } else if (b.style === 'arrow') {
+              const mod = bestPartId <= 4 ? b.modLegs : bestPartId <= 11 ? b.modChest : b.modHead;
+              applyDeadHit(spd * b.hitMultiply * mod);
               consumed = true;
               break;
+            } else {
+              const mod = bestPartId <= 4 ? b.modLegs : bestPartId <= 11 ? b.modChest : b.modHead;
+              applyDeadHit(spd * b.hitMultiply * mod);
+              b.hitBodyId = -1 - rIdx;
+              // Exact Bullets.pas:1712-1717: WasDead pierces at 0.9 velocity
+              b.vx *= 0.9;
+              b.vy *= 0.9;
+              continue;
             }
-            b.hitBodyId = -1 - rIdx;
-            continue;
-          } else if (b.style === 'arrow') {
-            const mod = bestPartId <= 4 ? b.modLegs : bestPartId <= 11 ? b.modChest : b.modHead;
-            applyDeadHit(spd * b.hitMultiply * mod);
-            consumed = true;
-            break;
-          } else {
-            const mod = bestPartId <= 4 ? b.modLegs : bestPartId <= 11 ? b.modChest : b.modHead;
-            applyDeadHit(spd * b.hitMultiply * mod);
-            b.hitBodyId = -1 - rIdx;
-            // Exact Bullets.pas:1712-1717: WasDead pierces at 0.9 velocity
-            b.vx *= 0.9;
-            b.vy *= 0.9;
-            continue;
           }
         }
       }
@@ -4497,6 +4680,30 @@ export class SoldatEngine {
                 dw.staticType = false;
                 if (!b.thingCollisions) b.thingCollisions = [];
                 b.thingCollisions.push({ thingId: dw.id, cooldownEnd: this.ticks + THING_COLLISION_COOLDOWN });
+                sound.playBodyFall(false, this.getAttenuation(tHit.x, tHit.y));
+                break;
+              }
+            }
+          }
+        }
+        if (this.config.kitsCollide) {
+          for (const pk of this.pickups) {
+            if (!pk.active || !pk.skeleton || pk.kind === 'bow') continue;
+            const kitKey = -10000 - pk.id;
+            if (b.thingCollisions?.some((tc) => tc.thingId === kitKey && this.ticks < tc.cooldownEnd)) {
+              continue;
+            }
+            for (let part = 1; part < pk.skeleton.pos.length && part <= 2; part++) {
+              const kp = pk.skeleton.pos[part];
+              const tHit = segmentCircleHit(b.px, b.py, b.x, b.y, kp.x, kp.y, FLAG_PART_RADIUS);
+              if (tHit.hit && dist(b.px, b.py, tHit.x, tHit.y) <= obstacleDist) {
+                const tvx = kp.x - pk.skeleton.oldPos[part].x;
+                const tvy = kp.y - pk.skeleton.oldPos[part].y;
+                pk.skeleton.pos[part].x += (b.vx - tvx) * pushScale;
+                pk.skeleton.pos[part].y += (b.vy - tvy) * pushScale;
+                pk.staticType = false;
+                if (!b.thingCollisions) b.thingCollisions = [];
+                b.thingCollisions.push({ thingId: kitKey, cooldownEnd: this.ticks + THING_COLLISION_COOLDOWN });
                 sound.playBodyFall(false, this.getAttenuation(tHit.x, tHit.y));
                 break;
               }
@@ -5321,6 +5528,25 @@ export class SoldatEngine {
       }
     }
 
+    if (this.config.kitsCollide) {
+      for (const pk of this.pickups) {
+        if (!pk.active || !pk.skeleton || pk.kind === 'bow') continue;
+        for (let j = 1; j < pk.skeleton.pos.length && j <= 4; j++) {
+          if (!pk.skeleton.active[j]) continue;
+          const ax = x - pk.skeleton.pos[j].x;
+          const ay = y - pk.skeleton.pos[j].y;
+          const sSq = ax * ax + ay * ay;
+          if (sSq < radiusSq) {
+            const s = Math.sqrt(sSq);
+            const scale = 0.5 * (1 / (s + 1)) * EXPLOSION_IMPACT_MULTIPLY;
+            pk.skeleton.oldPos[j].x += ax * scale;
+            pk.skeleton.oldPos[j].y += ay * scale;
+            pk.staticType = false;
+          }
+        }
+      }
+    }
+
     // Exact OpenSoldat chain explosions (Bullets.pas:2618-2642: only fragnade/explode chain-detonate)
     if (!isCluster) {
       const chainQueue: Bullet[] = [];
@@ -5412,13 +5638,13 @@ export class SoldatEngine {
         vy: victim.vy,
         size: 7,
         color:
-          victim.team === 1
+          this.config.teamColors !== false && victim.team === 1
             ? TEAM_SHIRT_ALPHA
-            : victim.team === 2
+            : this.config.teamColors !== false && victim.team === 2
               ? TEAM_SHIRT_BRAVO
-              : victim.team === 3
+              : this.config.teamColors !== false && victim.team === 3
                 ? TEAM_SHIRT_CHARLIE
-                : victim.team === 4
+                : this.config.teamColors !== false && victim.team === 4
                   ? TEAM_SHIRT_DELTA
                   : victim.shirtColor,
         alpha: 1, life: 0, maxLife: 198, gravity: GRAVITY * SPARK_GRAVITY_MULT, drag: SPARK_EDAMPING, kind: 'debris',
@@ -5660,6 +5886,8 @@ export class SoldatEngine {
       pantsColor: victim.pantsColor,
       skinColor: victim.skinColor,
       hairColor: victim.hairColor,
+      hairStyle: victim.hairStyle,
+      chainStyle: victim.chainStyle,
       headStyle: victim.headStyle,
       helmetOn: victim.helmetOn,
       team: victim.team,
@@ -5874,6 +6102,7 @@ export class SoldatEngine {
 
   private checkWinCondition(): void {
     const limit = this.config.scoreLimit;
+    if (limit <= 0) return;
     if (
       this.config.mode === 'tm' ||
       this.config.mode === 'ctf' ||
@@ -6686,15 +6915,6 @@ export class SoldatEngine {
             if (!wasStatic && res.collided && flagSpd > 1.5) {
               sound.playFlagDrop(this.getAttenuation(flag.x, flag.y));
             }
-          } else {
-            flag.vy += GRAVITY * 0.7;
-            const hit = raycastPolys(flag.x, flag.y, flag.x, flag.y + flag.vy + 4, this.map.polys, false);
-            if (hit) {
-              flag.y = hit.y - 2;
-              flag.vy = 0;
-            } else {
-              flag.y += flag.vy;
-            }
           }
           if (!flag.atHome) {
             flag.dropTimer--;
@@ -6836,19 +7056,6 @@ export class SoldatEngine {
         w.rot = Math.atan2(p2.y - p1.y, p2.x - p1.x);
         if (!wasStatic && res.collided && Math.hypot(w.vx, w.vy) > 1.5) {
           sound.playWeaponHit(this.getAttenuation(w.x, w.y));
-        }
-      } else {
-        w.vy += GRAVITY * 0.85;
-        const hit = raycastPolys(w.x, w.y, w.x + w.vx, w.y + w.vy + 4, this.map.polys, false);
-        if (hit) {
-          w.x = hit.x;
-          w.y = hit.y - 4;
-          w.vx *= 0.45;
-          w.vy = 0;
-        } else {
-          w.x += w.vx;
-          w.y += w.vy;
-          w.rot += w.vx * 0.04;
         }
       }
 
@@ -6994,26 +7201,6 @@ export class SoldatEngine {
               }
             }
           }
-        }
-      } else if (!r.onGround) {
-        r.vy += GRAVITY * 0.9;
-        const hit = raycastPolys(r.x, r.y, r.x + r.vx, r.y + r.vy + 8, this.map.polys, false);
-        if (hit) {
-          r.y = hit.y - 6;
-          if (Math.abs(r.vy) > 3) {
-            r.vy = -r.vy * 0.3;
-            r.vx *= 0.6;
-            r.vrot *= 0.5;
-          } else {
-            r.vy = 0;
-            r.vx *= 0.7;
-            r.vrot = 0;
-            r.onGround = true;
-          }
-        } else {
-          r.x += r.vx;
-          r.y += r.vy;
-          r.rot += r.vrot;
         }
       }
       // Exact Sprites.pas:798-824 corpse OnFire smoke/flame sparks & audio
@@ -7528,7 +7715,7 @@ export class SoldatEngine {
 
   private updateWeather(): void {
     const wType = this.map.theme.weather;
-    if (wType === 'none' || this.config.weatherEffects === false) return;
+    if (wType === 'none' || this.config.weatherEffects === false || (this.config.maxParticles ?? 557) === 0) return;
     // Exact client/WeatherEffects.pas MakeRain / MakeSandStorm / MakeSnow
     const modder = (this.config.maxParticles ?? 557) < MAX_SPARKS - 10 ? 34 : 17;
     if (this.ticks % modder === 0) {
@@ -7691,7 +7878,16 @@ export class SoldatEngine {
     let x = this.camera.x;
     let y = this.camera.y;
 
-    if (me) {
+    if (this.isSpectating()) {
+      if (this.spectateSwitchCooldown > 0) this.spectateSwitchCooldown--;
+      const follow = this.getSpectateFollowTarget();
+      const baseX = follow ? follow.x : (this.map.minX ?? 0) + this.map.width / 2;
+      const baseY = follow ? follow.y - 16 : (this.map.minY ?? 0) + this.map.height / 2;
+      const targetX = baseX + this.spectatePanX;
+      const targetY = baseY + this.spectatePanY;
+      x = this.camera.x + (targetX - this.camera.x) * CAMSPEED;
+      y = this.camera.y + (targetY - this.camera.y) * CAMSPEED;
+    } else if (me) {
       if (me.alive) {
         if (this.touchMode && !input.twinAimActive) {
           x = this.camera.x + (me.x - this.camera.x) * CAMSPEED;
@@ -7875,7 +8071,8 @@ export class SoldatEngine {
 
     // Move when target camps on action waypoint (AI.pas:257-268)
     const tCurWp = target.bot.currentWaypoint ?? 0;
-    const tWp = tCurWp > 0 && this.map.waypoints ? this.map.waypoints[tCurWp - 1] : undefined;
+    const tWpRaw = tCurWp > 0 && this.map.waypoints ? this.map.waypoints[tCurWp - 1] : undefined;
+    const tWp = tWpRaw && tWpRaw.active !== false ? tWpRaw : undefined;
     if (!b.goThing && tWp && (tWp.action ?? 0) !== 0) {
       out.right = false;
       out.left = false;
@@ -7961,7 +8158,8 @@ export class SoldatEngine {
 
     // Grenade throw (AI.pas:394-412)
     const bCurWp = b.currentWaypoint ?? 0;
-    const bWp = bCurWp > 0 && this.map.waypoints ? this.map.waypoints[bCurWp - 1] : undefined;
+    const bWpRaw = bCurWp > 0 && this.map.waypoints ? this.map.waypoints[bCurWp - 1] : undefined;
+    const bWp = bWpRaw && bWpRaw.active !== false ? bWpRaw : undefined;
     if (b.grenadeFreq > -1) {
       let gr = b.grenadeFreq;
       if (slot.ammo === 0 || slot.fireTimer > 125) gr = Math.trunc(gr / 2);
@@ -7998,9 +8196,14 @@ export class SoldatEngine {
 
     if (botsDifficulty < 60 && (targetEffId === 'barrett' || targetEffId === 'ruger')) {
       const targetDef = getWeaponDef(targetEffId, this.config.realistic);
-      const steps = Math.round((Math.hypot(mx - aimX, my - aimY) / Math.max(1, targetDef.speed)) * 1.0);
-      aimX += target.vx * steps;
-      aimY += target.vy * steps;
+      const sniperDist = Math.round(Math.hypot(mx - aimX, my - rawTargetY));
+      aimX = Math.round(aimX);
+      aimY = Math.round(rawTargetY);
+      const steps = Math.round((sniperDist / Math.max(1, targetDef.speed)) * 1.0);
+      for (let sIdx = 0; sIdx < steps; sIdx++) {
+        aimX += Math.round(target.vx);
+        aimY += Math.round(target.vy);
+      }
       if (slot.fireTimer < 3) {
         out.left = false;
         out.right = false;
@@ -8096,9 +8299,11 @@ export class SoldatEngine {
     const waypoints = this.map.waypoints;
     if (!waypoints || waypoints.length === 0) return 0;
     for (let i = 0; i < waypoints.length; i++) {
+      const wp = waypoints[i];
+      if (wp.active === false) continue;
       const wpIdx = i + 1;
       if (currWaypoint === wpIdx) continue;
-      if (dist(x, y, waypoints[i].x, waypoints[i].y) < radius) {
+      if (dist(x, y, wp.x, wp.y) < radius) {
         return wpIdx;
       }
     }
@@ -8240,7 +8445,7 @@ export class SoldatEngine {
 
         if (k > 0) {
           const wpK = waypoints[k - 1];
-          if (wpK && (pathNum === wpK.pathNum || (b.currentWaypoint ?? 0) === 0)) {
+          if (wpK && wpK.active !== false && (pathNum === wpK.pathNum || (b.currentWaypoint ?? 0) === 0)) {
             b.currentWaypoint = k;
           }
         }
@@ -8248,23 +8453,26 @@ export class SoldatEngine {
         const curIdx = b.currentWaypoint ?? 0;
         if (curIdx > 0 && curIdx <= waypoints.length) {
           const curWp = waypoints[curIdx - 1];
-          if (b.oldWaypoint !== curIdx && curWp.connections.length > 0) {
-            const pickId = curWp.connections[Math.floor(Math.random() * curWp.connections.length)];
-            const nextIdx =
-              pickId >= 1 && pickId <= waypoints.length && waypoints[pickId - 1]
-                ? pickId
-                : Math.max(1, waypoints.findIndex((w) => w.id === pickId) + 1);
-            b.nextWaypoint = nextIdx;
-            const nwp = waypoints[nextIdx - 1];
-            if (nwp) {
-              const shoulderY = bot.y - (bot.prone ? 10 : bot.crouching ? 20 : 25);
-              bot.aimAngle = Math.atan2(nwp.y - shoulderY, nwp.x - bot.x);
-              bot.facing = Math.cos(bot.aimAngle) >= 0 ? 1 : -1;
+          if (!curWp || curWp.active === false) {
+            b.currentWaypoint = 0;
+          } else {
+            if (b.oldWaypoint !== curIdx && curWp.connections.length > 0) {
+              const pickId = curWp.connections[Math.floor(Math.random() * curWp.connections.length)];
+              const nextIdx =
+                pickId >= 1 && pickId <= waypoints.length && waypoints[pickId - 1]
+                  ? pickId
+                  : Math.max(1, waypoints.findIndex((w) => w.id === pickId) + 1);
+              b.nextWaypoint = nextIdx;
+              const nwp = waypoints[nextIdx - 1];
+              if (nwp && nwp.active !== false) {
+                const shoulderY = bot.y - (bot.prone ? 10 : bot.crouching ? 20 : 25);
+                bot.aimAngle = Math.atan2(nwp.y - shoulderY, nwp.x - bot.x);
+                bot.facing = Math.cos(bot.aimAngle) >= 0 ? 1 : -1;
+              }
             }
-          }
 
-          const nwp = waypoints[Math.min(waypoints.length - 1, Math.max(0, (b.nextWaypoint ?? 1) - 1))];
-          if (nwp) {
+            const nwp = waypoints[Math.min(waypoints.length - 1, Math.max(0, (b.nextWaypoint ?? 1) - 1))];
+            if (nwp && nwp.active !== false) {
             out.left = nwp.left;
             out.right = nwp.right;
             out.up = nwp.up;
@@ -8354,12 +8562,13 @@ export class SoldatEngine {
           ) {
             out.prone = true;
           }
+          }
         }
       }
     } else if (target) {
       const curIdx = b.currentWaypoint ?? 0;
       const curWp = curIdx > 0 ? waypoints[curIdx - 1] : undefined;
-      if (curWp && (curWp.action ?? 0) === 0) {
+      if (curWp && curWp.active !== false && (curWp.action ?? 0) === 0) {
         b.currentWaypoint = 0;
       }
 
@@ -8643,10 +8852,12 @@ export class SoldatEngine {
       mapName: this.map.name,
       realistic: this.config.realistic,
       survival: this.config.survival,
+      advanceMode: Boolean(this.config.advanceMode),
       friendlyFire: this.config.friendlyFire,
       stationaryGunsEnabled: this.config.stationaryGunsEnabled,
       survivalRound: this.survivalRound,
       timeLeftSec: Math.ceil(this.timeLeftTicks / TICK_RATE),
+      timeLimitSec: this.config.timeLimitSec,
       scoreLimit: this.config.scoreLimit,
       alphaScore: this.alphaScore,
       bravoScore: this.bravoScore,
@@ -8703,6 +8914,17 @@ export class SoldatEngine {
       },
       htfTimerSec: Math.ceil(this.htfTimer / TICK_RATE),
       sniperLine: this.svSniperLine && this.uiSniperLine,
+      spectating: this.isSpectating(),
+      spectateTargetId: this.spectateTargetId,
+      spectateTargetName: this.isSpectating()
+        ? (this.getSpectateFollowTarget()?.name ?? '-')
+        : undefined,
+      spectatePanned: Math.abs(this.spectatePanX) > 2 || Math.abs(this.spectatePanY) > 2,
+      radioEnabled: this.config.radioEnabled !== false,
+      radioAvailable: this.isRadioAvailable(),
+      radioMenuOpen: this.radioMenuOpen && this.isRadioAvailable(),
+      radioMenuStep1: this.radioMenuStep1,
+      radioCooldownSec: this.radioCooldown,
       wmChecksum: createWMChecksum(this.config.realistic),
       scoreboard: sorted.map((p) => ({
         id: p.id,
@@ -8959,13 +9181,88 @@ export class SoldatEngine {
     if (me.kills > 0) me.kills--;
   }
 
-  public pushChat(author: string, team: TeamId, text: string, isSystem = false): void {
+  public isRadioModeAllowed(): boolean {
+    return (
+      this.config.mode === 'ctf' ||
+      this.config.mode === 'inf' ||
+      this.config.mode === 'htf'
+    );
+  }
+
+  public isRadioAvailable(): boolean {
+    return (
+      this.config.radioEnabled !== false &&
+      !this.isSpectating() &&
+      this.isRadioModeAllowed() &&
+      this.getMyPlayer() !== null
+    );
+  }
+
+  public toggleRadioMenu(): boolean {
+    if (!this.isRadioAvailable()) {
+      this.closeRadioMenu();
+      return false;
+    }
+    this.radioMenuOpen = !this.radioMenuOpen;
+    this.radioMenuStep1 = 0;
+    this.emitHud();
+    return this.radioMenuOpen;
+  }
+
+  public closeRadioMenu(): void {
+    if (!this.radioMenuOpen && this.radioMenuStep1 === 0) return;
+    this.radioMenuOpen = false;
+    this.radioMenuStep1 = 0;
+    this.emitHud();
+  }
+
+  /**
+   * Exact client/ControlGame.pas:651-680 two-step Radio Menu selection (1..3 -> 1..3).
+   */
+  public selectRadioOption(choice: 1 | 2 | 3): boolean {
+    if (!this.isRadioAvailable() || !this.radioMenuOpen) return false;
+    if (this.radioMenuStep1 === 0) {
+      this.radioMenuStep1 = choice;
+      this.emitHud();
+      return true;
+    }
+    const labels = getRadioMenuLabels();
+    const catKeys = ['EFC', 'FFC', 'ES'] as const;
+    const dirKeys = ['U', 'M', 'D'] as const;
+    const cat = catKeys[this.radioMenuStep1 - 1];
+    const dir = dirKeys[choice - 1];
+    const menu1Text = labels[`Menu1${cat}` as keyof typeof labels];
+    const menu2Text = labels[`Menu2${cat}${dir}` as keyof typeof labels];
+    const radioId = this.radioMenuStep1 * 10 + choice;
+    this.radioMenuOpen = false;
+    this.radioMenuStep1 = 0;
+    return this.sendRadioCommand(radioId, `${menu1Text} ${menu2Text}`);
+  }
+
+  /**
+   * Exact shared/network/NetworkClientMessages.pas:139-141 & NetworkUtils.pas:86-106.
+   */
+  public sendRadioCommand(radioId: number, text: string): boolean {
+    if (!this.isRadioAvailable()) return false;
+    const me = this.getMyPlayer();
+    if (!me) return false;
+    this.pushChat(me.name, me.team, text.trim(), false, true);
+    if (this.radioCooldown <= 0) {
+      this.radioCooldown = 3;
+      sound.playRadio(radioId);
+    }
+    this.emitHud();
+    return true;
+  }
+
+  public pushChat(author: string, team: TeamId, text: string, isSystem = false, isRadio = false): void {
     this.chatMessages.push({
       id: this.nextId++,
       author,
       team,
       text,
       isSystem,
+      isRadio,
       timestamp: performance.now(),
     });
     const chatCap = Math.max(0, Math.min(50, this.config.chatLength ?? 6));
@@ -9188,14 +9485,16 @@ export class SoldatEngine {
         if ((tId === 3 || tId === 4) && this.config.mode !== 'tm') break;
         for (const t of findTargets(arg)) {
           t.team = tId;
-          t.shirtColor =
-            tId === 1
-              ? TEAM_SHIRT_ALPHA
-              : tId === 2
-                ? TEAM_SHIRT_BRAVO
-                : tId === 3
-                  ? TEAM_SHIRT_CHARLIE
-                  : TEAM_SHIRT_DELTA;
+          if (this.config.teamColors !== false) {
+            t.shirtColor =
+              tId === 1
+                ? TEAM_SHIRT_ALPHA
+                : tId === 2
+                  ? TEAM_SHIRT_BRAVO
+                  : tId === 3
+                    ? TEAM_SHIRT_CHARLIE
+                    : TEAM_SHIRT_DELTA;
+          }
           if (t.id === this.myPlayerId) this.config.playerTeam = tId;
           this.placeAtSpawn(t);
         }
@@ -9205,7 +9504,21 @@ export class SoldatEngine {
         const idx = parseInt(arg, 10);
         const modes = ['dm', 'pm', 'tm', 'ctf', 'rambo', 'inf', 'htf'] as const;
         if (idx >= 0 && idx < modes.length) {
-          this.startMatch({ mode: modes[idx] });
+          const nextMode = modes[idx];
+          const defaultLimits: Record<GameMode, number> = {
+            dm: 30,
+            pm: 30,
+            tm: 60,
+            ctf: 10,
+            rambo: 30,
+            inf: 90,
+            htf: 80,
+          };
+          const savedLimit = this.config.modeScoreLimits?.[nextMode];
+          this.startMatch({
+            mode: nextMode,
+            scoreLimit: savedLimit !== undefined ? savedLimit : defaultLimits[nextMode],
+          });
         }
         break;
       }
@@ -9268,11 +9581,26 @@ export class SoldatEngine {
       case 'sv_sniperline':
         if (arg === '0' || arg === '1') {
           this.svSniperLine = arg === '1';
+          this.config.sniperLine = this.svSniperLine;
         }
         break;
       case 'ui_sniperline':
         if (arg === '0' || arg === '1') {
           this.uiSniperLine = arg === '1';
+          this.config.uiSniperLine = this.uiSniperLine;
+        }
+        break;
+      case 'sv_radio':
+        if (arg === '0' || arg === '1') {
+          this.config.radioEnabled = arg === '1';
+          if (!this.config.radioEnabled) this.closeRadioMenu();
+          this.emitHud();
+        }
+        break;
+      case 'r_animations':
+        if (arg === '0' || arg === '1') {
+          this.config.animations = arg === '1';
+          this.emitHud();
         }
         break;
       case 'sv_dm_limit':
@@ -9318,16 +9646,39 @@ export class SoldatEngine {
         const t = parseInt(arg, 10);
         if (me && (t === 0 || t === 1 || t === 2 || t === 3 || t === 4)) {
           const teamVal = t as TeamId;
+          const isTeamMode =
+            this.config.mode === 'tm' ||
+            this.config.mode === 'ctf' ||
+            this.config.mode === 'inf' ||
+            this.config.mode === 'htf';
+          if (this.config.balanceTeams && isTeamMode && teamVal !== 0 && teamVal !== me.team) {
+            const validTeams = this.config.mode === 'tm' ? [1, 2, 3, 4] : [1, 2];
+            const includeBots = Boolean(this.config.botBalance);
+            // Exact Sprites.pas:3895-3912: TeamsCount includes active non-spectator players (incl. self)
+            const countTeam = (vt: number) =>
+              this.players.filter((pl) => pl.team === vt && (includeBots || !pl.isBot)).length;
+            const targetCount = countTeam(teamVal);
+            if (me.team === 0) {
+              const minCount = Math.min(...validTeams.map((vt) => countTeam(vt)));
+              if (targetCount > minCount) {
+                this.pushChat('SERVER', 0, 'Team is full', true);
+                break;
+              }
+            } else if (targetCount >= countTeam(me.team)) {
+              this.pushChat('SERVER', 0, 'Team is full', true);
+              break;
+            }
+          }
           this.config.playerTeam = teamVal;
           me.team = teamVal;
           me.shirtColor =
-            teamVal === 1
+            this.config.teamColors !== false && teamVal === 1
               ? TEAM_SHIRT_ALPHA
-              : teamVal === 2
+              : this.config.teamColors !== false && teamVal === 2
                 ? TEAM_SHIRT_BRAVO
-                : teamVal === 3
+                : this.config.teamColors !== false && teamVal === 3
                   ? TEAM_SHIRT_CHARLIE
-                  : teamVal === 4
+                  : this.config.teamColors !== false && teamVal === 4
                     ? TEAM_SHIRT_DELTA
                     : this.config.shirtColor;
           this.placeAtSpawn(me);

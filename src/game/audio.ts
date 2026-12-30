@@ -609,6 +609,28 @@ class SoundEngine {
     if (attenuation <= 0) return;
     this.playCustom(['piss'], Math.min(1, attenuation) * 0.6);
   }
+
+  /**
+   * Exact shared/network/NetworkUtils.pas:96-106 & client/Sound.pas:373-381
+   * radio/efcup.wav .. radio/esdown.wav
+   */
+  public playRadio(radioId: number): void {
+    const map: Record<number, string> = {
+      11: 'efcup',
+      12: 'efcmid',
+      13: 'efcdown',
+      21: 'ffcup',
+      22: 'ffcmid',
+      23: 'ffcdown',
+      31: 'esup',
+      32: 'esmid',
+      33: 'esdown',
+    };
+    const key = map[radioId];
+    if (key) {
+      this.playCustom([key, `radio/${key}`], 0.85);
+    }
+  }
 }
 
 export const sound = new SoundEngine();

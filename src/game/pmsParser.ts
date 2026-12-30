@@ -415,9 +415,26 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
             if (targetId > 0) connections.push(targetId);
           }
           off += 112;
-          if (active && Number.isFinite(wx) && Number.isFinite(wy) && Math.abs(wx) < 2000000 && Math.abs(wy) < 2000000) {
-            rawWaypoints.push({ id, x: wx, y: wy, left, right, up, down, jet, pathNum, action, connections });
-          }
+          const wpValid =
+            active &&
+            Number.isFinite(wx) &&
+            Number.isFinite(wy) &&
+            Math.abs(wx) < 2000000 &&
+            Math.abs(wy) < 2000000;
+          rawWaypoints.push({
+            id: wpValid ? id : w + 1,
+            active: wpValid,
+            x: wpValid ? wx : 0,
+            y: wpValid ? wy : 0,
+            left,
+            right,
+            up,
+            down,
+            jet,
+            pathNum,
+            action,
+            connections: wpValid ? connections : [],
+          });
         }
       }
     }

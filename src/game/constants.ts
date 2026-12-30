@@ -243,6 +243,23 @@ export const TEAM_COLORS = {
   4: { primary: '#31df31', light: '#74ff74', dark: '#166d16', name: 'DELTA' },
 } as const;
 
+// Exact opensoldat/base/shared/txt/radiomenu-default.ini [OPTIONS] & InterfaceGraphics.pas:1798
+export const RADIO_GAME_MODES = ['ctf', 'inf', 'htf'] as const;
+export const DEFAULT_RADIO_MENU = {
+  Menu1EFC: 'Enemy flagger',
+  Menu2EFCU: 'up!',
+  Menu2EFCM: 'middle!',
+  Menu2EFCD: 'down!',
+  Menu1FFC: 'Friendly flagger',
+  Menu2FFCU: 'up!',
+  Menu2FFCM: 'middle!',
+  Menu2FFCD: 'down!',
+  Menu1ES: 'Enemy spotted',
+  Menu2ESU: 'up!',
+  Menu2ESM: 'middle!',
+  Menu2ESD: 'down!',
+} as const;
+
 export const DEFAULT_CONFIG = {
   playerName: 'Major',
   mode: 'ctf' as const,
@@ -269,8 +286,8 @@ export const DEFAULT_CONFIG = {
   minimapAlpha: 90,
   statusAlpha: 78,
   forceBg: false,
-  forceBgColor1: '#ff0000',
-  forceBgColor2: '#ff0000',
+  forceBgColor1: '#0000ff',
+  forceBgColor2: '#0000ff',
   showKillFeed: true,
   showPlayerIndicator: true,
   cameraZoom: 0,
@@ -319,4 +336,17 @@ export const DEFAULT_CONFIG = {
   showChat: true,
   chatLength: 6,
   killFeedLength: 15,
+  survivalClearWeapons: false,
+  teamColors: true,
+  minimapLocations: true,
+  bonusColors: true,
+  renderBackground: true,
+  textureFilter: 2 as const,
+  renderUi: true,
+  kitsCollide: false,
+  balanceTeams: false,
+  botBalance: false,
+  spectatorMode: false,
+  animations: true,
+  radioEnabled: true,
 };
