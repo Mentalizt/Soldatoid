@@ -449,7 +449,6 @@ const INI_SECTION_MAP: Record<string, WeaponId> = {
   'ruger 77': 'ruger',
   'm79': 'm79',
   'barret m82a1': 'barrett',
-  'barrett m82a1': 'barrett',
   'fn minimi': 'm249',
   'xm214 minigun': 'minigun',
   'ussocom': 'colt',
@@ -469,6 +468,10 @@ const SPEED_SCALE = 1.0;
 export function parseWeaponsIni(text: string): Partial<Record<WeaponId, Partial<WeaponDef>>> {
   const result: Partial<Record<WeaponId, Partial<WeaponDef>>> = {};
   let currentId: WeaponId | null = null;
+  let inInfoSection = false;
+  let hasInfoSection = false;
+  let infoName = '';
+  let infoVersion = '';
 
   for (const rawLine of text.split(/\r?\n/)) {
     const line = stripInlineComment(rawLine);
@@ -476,7 +479,24 @@ export function parseWeaponsIni(text: string): Partial<Record<WeaponId, Partial<
 
     if (line.startsWith('[') && line.endsWith(']')) {
       const section = line.slice(1, -1).trim().toLowerCase();
-      currentId = INI_SECTION_MAP[section] ?? null;
+      if (section === 'info') {
+        inInfoSection = true;
+        hasInfoSection = true;
+        currentId = null;
+      } else {
+        inInfoSection = false;
+        currentId = INI_SECTION_MAP[section] ?? null;
+      }
+      continue;
+    }
+
+    if (inInfoSection) {
+      const eqIdx = line.indexOf('=');
+      if (eqIdx === -1) continue;
+      const key = line.slice(0, eqIdx).trim().toLowerCase();
+      const valStr = line.slice(eqIdx + 1).trim();
+      if (key === 'name') infoName = valStr;
+      else if (key === 'version') infoVersion = valStr;
       continue;
     }
 
@@ -552,6 +572,17 @@ export function parseWeaponsIni(text: string): Partial<Record<WeaponId, Partial<
         break;
     }
     result[currentId] = patch;
+  }
+
+  // SharedConfig.pas:264-271 strictly requires [Info] section with non-empty Name and Version
+  if (!hasInfoSection) {
+    throw new Error('Section "[Info]" not found');
+  }
+  if (!infoName) {
+    throw new Error('Value "Name" not found');
+  }
+  if (!infoVersion) {
+    throw new Error('Value "Version" not found');
   }
 
   return result;
@@ -935,20 +966,28 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
       return { applied: mapsListOrder.length > 0 };
     }
     case 'weaponsIni': {
-      const text = decodeIniText(rec.data);
-      const parsed = parseWeaponsIni(text);
-      if (Object.keys(parsed).length === 0) return { applied: false };
-      setWeaponIniOverrides(parsed, undefined);
-      hasWeaponsIni = true;
-      return { applied: true };
+      try {
+        const text = decodeIniText(rec.data);
+        const parsed = parseWeaponsIni(text);
+        if (Object.keys(parsed).length === 0) return { applied: false };
+        setWeaponIniOverrides(parsed, undefined);
+        hasWeaponsIni = true;
+        return { applied: true };
+      } catch {
+        return { applied: false };
+      }
     }
     case 'weaponsRealisticIni': {
-      const text = decodeIniText(rec.data);
-      const parsed = parseWeaponsIni(text);
-      if (Object.keys(parsed).length === 0) return { applied: false };
-      setWeaponIniOverrides(undefined, parsed);
-      hasWeaponsRealisticIni = true;
-      return { applied: true };
+      try {
+        const text = decodeIniText(rec.data);
+        const parsed = parseWeaponsIni(text);
+        if (Object.keys(parsed).length === 0) return { applied: false };
+        setWeaponIniOverrides(undefined, parsed);
+        hasWeaponsRealisticIni = true;
+        return { applied: true };
+      } catch {
+        return { applied: false };
+      }
     }
     case 'modIni': {
       const text = decodeIniText(rec.data);

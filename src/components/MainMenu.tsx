@@ -1030,7 +1030,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   )}
                   {renderToggleCell(
                     'Advance Mode',
-                    'Start with secondary weapon; unlock primary after kills',
+                    'Unlock primary weapons on kills and lose them on deaths',
                     Boolean(config.advanceMode),
                     () => onChange({ advanceMode: !config.advanceMode }),
                     'bg-[#6b4d1d] border-[#f4c76c] text-[#ffe8a3]'

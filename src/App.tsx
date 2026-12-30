@@ -16,6 +16,7 @@ import { InputState, SoldatEngine } from './game/engine';
 import { MAPS, pickPreferredMapForMode } from './game/maps';
 import { renderGame } from './game/renderer';
 import type { GameConfig, HudSnapshot, WeaponId } from './game/types';
+import { PRIMARY_WEAPON_IDS } from './game/weapons';
 
 const STORAGE_KEY = 'opensoldat_web_config_v1';
 
@@ -597,7 +598,14 @@ export const App: React.FC = () => {
           primaryId={config.primaryWeapon}
           secondaryId={config.secondaryWeapon}
           realistic={config.realistic}
-          disabledWeapons={config.disabledWeapons}
+          disabledWeapons={
+            hud.phase !== 'menu' && hud.advanceMode
+              ? [
+                  ...(config.disabledWeapons ?? []),
+                  ...PRIMARY_WEAPON_IDS.filter((w) => !(hud.player.advanceWeapons ?? []).includes(w)),
+                ]
+              : config.disabledWeapons
+          }
           onConfirm={handleConfirmWeapons}
           onClose={() => engineRef.current?.toggleWeaponMenu(false)}
         />

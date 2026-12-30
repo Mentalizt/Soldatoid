@@ -283,6 +283,7 @@ export interface Player {
   activeSlot: 'primary' | 'secondary';
   selectedPrimaryId: WeaponId;
   selectedSecondaryId: WeaponId;
+  advanceWeapons?: WeaponId[];
   grenades: number;
   maxGrenades: number;
   hasClusters: boolean;
@@ -625,6 +626,7 @@ export interface GameConfig {
   botCount: number;
   realistic: boolean;
   survival: boolean;
+  advanceMode?: boolean;
   friendlyFire: boolean;
   bonusFrequency?: number;
   stationaryGunsEnabled: boolean;
@@ -732,6 +734,7 @@ export interface HudSnapshot {
     fireCooldownRatio?: number;
     primaryId: WeaponId;
     secondaryId: WeaponId;
+    advanceWeapons?: WeaponId[];
     bonus: BonusKind;
     bonusTimer: number;
     carryingFlag: TeamId | 0;

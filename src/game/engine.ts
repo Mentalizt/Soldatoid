@@ -1353,7 +1353,10 @@ export class SoldatEngine {
       if (this.survivalResetTimer <= 0) {
         this.survivalRound++;
         this.bullets = [];
-        this.droppedWeapons = [];
+        // Exact Cvar.pas:1050 & Sprites.pas:3520: sv_survivalmode_clearweapons defaults to False
+        if ((this.config as { survivalClearWeapons?: boolean }).survivalClearWeapons) {
+          this.droppedWeapons = [];
+        }
         for (const flag of this.flags) {
           flag.carrierId = null;
           flag.x = flag.homeX;
@@ -1862,7 +1865,7 @@ export class SoldatEngine {
         onDeadly: (polyType) => {
           if (!p.alive) return;
           const amount = polyType === 'bloodyDeadly' ? 450 + p.health : 50 + p.health;
-          this.applyDamage(p, amount, p.id, 'knife', 'head', physState.x, physState.y - 10, true);
+          this.applyDamage(p, amount, p.id, 'knife', 'head', physState.x, physState.y - 10, false);
         },
         onHurt: (amount, isLava, pos, polyType) => {
           if (!p.alive) return;
@@ -2606,6 +2609,7 @@ export class SoldatEngine {
         timeout: MELEE_TIMEOUT,
         maxTimeout: MELEE_TIMEOUT,
         bounces: 0,
+        noCollision: punchDef.noCollision ?? 0,
         trail: [{ x: sx, y: sy }],
       });
       sound.playShoot('knife', this.getAttenuation(p.x, p.y));
@@ -2750,11 +2754,24 @@ export class SoldatEngine {
       }
     }
 
-    // Control.pas:827-843: SPAS-12 pumps out red shell at SHOTGUN frame 24 from Skeleton.Pos[15]
+    // Control.pas:827-843: SPAS-12 pumps out red shell (sparkStyle 51) at SHOTGUN frame 24
     if (curEff === 'spas12' && p.bodyAnimId === ANIM_ID.SHOTGUN && (p.bodyAnimFrame ?? 1) === 24) {
       const p15 = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: p.y - 18 + Math.sin(p.aimAngle) * 8 };
-      const svx = p.vx * 0.65 - p.facing * (0.9 + Math.random() * 0.8);
-      const svy = p.vy * 0.65 - (2.2 + Math.random() * 1.1);
+      const p16 = p.skeleton?.pos[16] ?? { x: p.x, y: p.y - 18 };
+      let hdx = p15.x - p16.x;
+      let hdy = p15.y - p16.y;
+      const hLen = Math.hypot(hdx, hdy);
+      if (hLen > 1e-4) {
+        hdx /= hLen;
+        hdy /= hLen;
+      } else {
+        hdx = Math.cos(p.aimAngle);
+        hdy = Math.sin(p.aimAngle);
+      }
+      const bxScaled = hdx * curDef.speed;
+      const byScaled = hdy * curDef.speed;
+      const svx = p.facing * 0.025 * byScaled + p.vx;
+      const svy = -p.facing * 0.025 * svx + p.vy;
       this.particles.push({
         x: p15.x + 2 - p.facing * 0.015 * svx,
         y: p15.y - 2 - p.facing * 0.015 * svy,
@@ -2777,16 +2794,29 @@ export class SoldatEngine {
       p.bodyAnimFrame = 25;
     }
 
-    // Control.pas:845-862 & Control.pas:2029-2036 Body reload ClipOut shell/clip ejection + ClipIn / SlideBack transitions
+    // Control.pas:845-862 & Sprites.pas:1018-1046: M79 shell & clip drops at ClipOutTime
     const { clipOutTime, clipInTime } = this.getClipTimes(curDef);
     if (curSlot.reloadTimer > 0 && curSlot.reloadTimer === clipOutTime) {
-      const clipOrigin = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: p.y - 18 + Math.sin(p.aimAngle) * 8 };
+      const p15 = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: p.y - 18 + Math.sin(p.aimAngle) * 8 };
       if (curEff === 'm79') {
-        const mvx = p.vx * 0.65 - p.facing * (0.6 + Math.random() * 0.7);
-        const mvy = p.vy * 0.65 - (1.8 + Math.random() * 0.9);
+        const p16 = p.skeleton?.pos[16] ?? { x: p.x, y: p.y - 18 };
+        let hdx = p15.x - p16.x;
+        let hdy = p15.y - p16.y;
+        const hLen = Math.hypot(hdx, hdy);
+        if (hLen > 1e-4) {
+          hdx /= hLen;
+          hdy /= hLen;
+        } else {
+          hdx = Math.cos(p.aimAngle);
+          hdy = Math.sin(p.aimAngle);
+        }
+        const bxScaled = hdx * curDef.speed;
+        const byScaled = hdy * curDef.speed;
+        const mvx = p.facing * 0.08 * byScaled + p.vx;
+        const mvy = -p.facing * 0.08 * mvx + p.vy;
         this.particles.push({
-          x: clipOrigin.x + 2 - p.facing * 0.015 * mvx,
-          y: clipOrigin.y - 2 - p.facing * 0.015 * mvy,
+          x: p15.x + 2 - p.facing * 0.015 * mvx,
+          y: p15.y - 2 - p.facing * 0.015 * mvy,
           vx: mvx,
           vy: mvy,
           size: 2.8,
@@ -2812,15 +2842,38 @@ export class SoldatEngine {
         curEff === 'm249' ||
         curEff === 'colt'
       ) {
-        const clipCount = curEff === 'eagle' ? 2 : 1;
-        for (let ci = 0; ci < clipCount; ci++) {
-          const cvx = p.vx * 0.65 - p.facing * (0.4 + Math.random() * 0.8);
-          const cvy = p.vy * 0.65 - (0.8 + Math.random() * 0.8);
+        const clipStyle =
+          curEff === 'eagle' ? 18 :
+          curEff === 'mp5' ? 11 :
+          curEff === 'ak74' ? 9 :
+          curEff === 'steyr' ? 19 :
+          curEff === 'barrett' ? 20 :
+          curEff === 'm249' ? 10 : 23;
+        this.particles.push({
+          x: p15.x,
+          y: p15.y + 6,
+          vx: p.vx,
+          vy: p.vy - 0.001,
+          size: 2.6,
+          color: '#2e3338',
+          alpha: 1,
+          life: 0,
+          maxLife: 255,
+          gravity: GRAVITY * SPARK_GRAVITY_MULT,
+          drag: SPARK_EDAMPING,
+          kind: 'clip',
+          sparkStyle: clipStyle,
+          weaponId: curEff,
+          bounces: 0,
+          rot: Math.random() * Math.PI,
+          vrot: (Math.random() - 0.5) * 0.3,
+        });
+        if (curEff === 'eagle') {
           this.particles.push({
-            x: clipOrigin.x + 2 - p.facing * 0.015 * cvx + (ci === 1 ? -p.facing * 3 : 0),
-            y: clipOrigin.y - 2 - p.facing * 0.015 * cvy,
-            vx: cvx,
-            vy: cvy,
+            x: p15.x - 2,
+            y: p15.y + 7,
+            vx: p.vx + 0.3,
+            vy: p.vy - 0.003,
             size: 2.6,
             color: '#2e3338',
             alpha: 1,
@@ -2829,13 +2882,7 @@ export class SoldatEngine {
             gravity: GRAVITY * SPARK_GRAVITY_MULT,
             drag: SPARK_EDAMPING,
             kind: 'clip',
-            sparkStyle:
-              curEff === 'eagle' ? 18 :
-              curEff === 'mp5' ? 11 :
-              curEff === 'ak74' ? 9 :
-              curEff === 'steyr' ? 19 :
-              curEff === 'barrett' ? 20 :
-              curEff === 'm249' ? 10 : 23,
+            sparkStyle: 18,
             weaponId: curEff,
             bounces: 0,
             rot: Math.random() * Math.PI,
@@ -3504,25 +3551,67 @@ export class SoldatEngine {
       p.vy -= baseVy * ky;
     }
 
-    // Eject shell casing from Skeleton.Pos[15] (Sprites.pas:4298-4299; SPAS-12 ejects at SHOTGUN frame 24)
-    if (
-      def.id !== 'spas12' &&
-      def.bulletStyle !== 'law' &&
-      def.bulletStyle !== 'm79' &&
-      def.bulletStyle !== 'knife' &&
-      def.bulletStyle !== 'punch' &&
-      def.bulletStyle !== 'flame' &&
-      def.bulletStyle !== 'arrow' &&
-      def.bulletStyle !== 'flamearrow'
-    ) {
-      const shellOrigin = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: shoulderY + Math.sin(p.aimAngle) * 8 };
-      const svx = -p.facing * (1.2 + Math.random() * 1.4);
-      const svy = -2.6 - Math.random() * 1.6;
+    // Eject shell casing from Skeleton.Pos[15] (Sprites.pas:4301-4545)
+    const shellOrigin = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: shoulderY + Math.sin(p.aimAngle) * 8 };
+    let shellVx = p.vx + p.facing * aimY * (Math.random() * 0.5 + 0.8);
+    let shellVy = p.vy - p.facing * aimX * (Math.random() * 0.5 + 0.8);
+    let shellAx = shellOrigin.x + 2 - p.facing * 0.015 * baseVx;
+    let shellAy = shellOrigin.y - 2 - p.facing * 0.015 * baseVy;
+    let shellCol = false;
+    {
+      const candCount = queryPolyIndicesAABB(this.map.polys, shellAx, shellAy, shellAx, shellAy, GRENADE_CAND_SCRATCH);
+      for (let ci = 0; ci < candCount; ci++) {
+        const poly = this.map.polys[GRENADE_CAND_SCRATCH[ci]];
+        if (
+          poly.type === 'onlyBullets' ||
+          poly.type === 'onlyPlayers' ||
+          poly.type === 'background' ||
+          poly.type === 'alphaPlayers' ||
+          poly.type === 'bravoPlayers' ||
+          poly.type === 'yellowPlayers' ||
+          poly.type === 'greenPlayers' ||
+          poly.type === 'flaggerCollides' ||
+          poly.type === 'nonFlaggerCollides' ||
+          poly.type === 'nonFlaggerCollides23' ||
+          poly.type === 'backgroundWall' ||
+          poly.type === 'backgroundTransition'
+        ) {
+          continue;
+        }
+        if (pointInPoly(shellAx, shellAy, poly.points)) {
+          shellCol = true;
+          break;
+        }
+      }
+    }
+    if ((this.config.maxParticles ?? 557) < MAX_SPARKS - 10 && Math.floor(Math.random() * 2) === 0) {
+      shellCol = true;
+    }
+
+    const shellStyle =
+      def.id === 'colt' ? 65 :
+      def.id === 'eagle' ? 66 :
+      def.id === 'mp5' ? 67 :
+      def.id === 'ak74' ? 68 :
+      def.id === 'steyr' ? 69 :
+      def.id === 'ruger' ? 70 :
+      def.id === 'barrett' ? 71 :
+      def.id === 'm249' ? 72 :
+      def.id === 'minigun' ? 73 : 0;
+
+    if (shellStyle > 0 && !shellCol) {
+      if (def.id === 'mp5' || def.id === 'colt') {
+        shellAx = shellOrigin.x + 2 - 0.2 * baseVx;
+        shellAy = shellOrigin.y - 2 - 0.2 * baseVy;
+      } else if (def.id === 'eagle') {
+        shellAx = shellOrigin.x + 3 - 0.17 * baseVx;
+        shellAy = shellOrigin.y - 2 - 0.15 * baseVy;
+      }
       this.particles.push({
-        x: shellOrigin.x + 2 - p.facing * 0.015 * svx,
-        y: shellOrigin.y - 2 - p.facing * 0.015 * svy,
-        vx: svx,
-        vy: svy,
+        x: shellAx,
+        y: shellAy,
+        vx: shellVx,
+        vy: shellVy,
         size: def.id === 'barrett' ? 3.2 : 2.5,
         color: '#e0b84c',
         alpha: 1,
@@ -3531,11 +3620,37 @@ export class SoldatEngine {
         gravity: GRAVITY * SPARK_GRAVITY_MULT,
         drag: SPARK_EDAMPING,
         kind: 'shell',
+        sparkStyle: shellStyle,
         weaponId: def.id,
         bounces: 0,
         rot: Math.random() * Math.PI,
         vrot: (Math.random() - 0.5) * 0.45,
       });
+      if (def.id === 'eagle') {
+        shellAx = shellOrigin.x - 3 - 0.25 * baseVx;
+        shellAy = shellOrigin.y - 3 - 0.3 * baseVy;
+        shellVx = p.vx + p.facing * aimY * (Math.random() * 0.5 + 0.8);
+        shellVy = p.vy - p.facing * aimX * (Math.random() * 0.5 + 0.8);
+        this.particles.push({
+          x: shellAx,
+          y: shellAy,
+          vx: shellVx,
+          vy: shellVy,
+          size: 2.5,
+          color: '#e0b84c',
+          alpha: 1,
+          life: 0,
+          maxLife: 255,
+          gravity: GRAVITY * SPARK_GRAVITY_MULT,
+          drag: SPARK_EDAMPING,
+          kind: 'shell',
+          sparkStyle: 66,
+          weaponId: def.id,
+          bounces: 0,
+          rot: Math.random() * Math.PI,
+          vrot: (Math.random() - 0.5) * 0.45,
+        });
+      }
     }
 
     // Exact Sprites.pas:4571-4576: muzzle smoke spark (Style 35 lilsmoke, Life 10)
@@ -4765,7 +4880,7 @@ export class SoldatEngine {
               if (b.style === 'm79' || b.style === 'flamearrow' || b.style === 'law') {
                 const fragDef = getWeaponDef('fragnade', this.config.realistic);
                 detonatedIds.add(b.id);
-                this.explode(b.x, b.y, FRAGGRENADE_EXPLOSION_RADIUS, fragDef.hitMultiply, b.ownerId, 'fragnade', false, detonatedIds, undefined, undefined, b.vx, b.vy);
+                this.explode(b.x, b.y, FRAGGRENADE_EXPLOSION_RADIUS, fragDef.hitMultiply, b.ownerId, b.weaponId, false, detonatedIds, undefined, undefined, b.vx, b.vy, 'fragnade');
               } else if (b.style === 'm2') {
                 const fragDef = getWeaponDef('fragnade', this.config.realistic);
                 detonatedIds.add(b.id);
@@ -4851,7 +4966,7 @@ export class SoldatEngine {
         if (b.style === 'm79' || b.style === 'flamearrow' || b.style === 'law') {
           const fragDef = getWeaponDef('fragnade', this.config.realistic);
           detonatedIds.add(b.id);
-          this.explode(b.x, b.y, FRAGGRENADE_EXPLOSION_RADIUS, fragDef.hitMultiply, b.ownerId, 'fragnade', false, detonatedIds, undefined, undefined, b.vx, b.vy);
+          this.explode(b.x, b.y, FRAGGRENADE_EXPLOSION_RADIUS, fragDef.hitMultiply, b.ownerId, b.weaponId, false, detonatedIds, undefined, undefined, b.vx, b.vy, 'fragnade');
         } else if (b.style === 'cluster' || b.style === 'm2') {
           const fragDef = getWeaponDef('fragnade', this.config.realistic);
           detonatedIds.add(b.id);
@@ -4909,16 +5024,18 @@ export class SoldatEngine {
     spriteHitId?: number,
     hitPartId?: number,
     bvX = 0,
-    bvY = 0
+    bvY = 0,
+    explKindOverride?: 'fragnade' | 'm79' | 'cluster' | 'm2'
   ): void {
     const explKind =
-      weaponId === 'm79' || weaponId === 'law' || weaponId === 'bow2'
+      explKindOverride ??
+      (weaponId === 'm79' || weaponId === 'law' || weaponId === 'bow2'
         ? 'm79'
         : weaponId === 'm2'
           ? 'm2'
           : isCluster || weaponId === 'cluster'
             ? 'cluster'
-            : 'fragnade';
+            : 'fragnade');
     const explDistRatio = dist(this.camera.x, this.camera.y, x, y) / SOUND_MAXDIST;
     sound.playExplosion(this.getAttenuation(x, y), explKind);
     if (explDistRatio > 0.5) {
@@ -5059,7 +5176,7 @@ export class SoldatEngine {
 
     // Exact OpenSoldat ExplosionHit formula (Bullets.pas:2472-2556)
     const owner = this.players.find((pl) => pl.id === ownerId);
-    const explDef = getWeaponDef(isCluster || weaponId === 'fragnade' ? 'fragnade' : 'm79', this.config.realistic);
+    const explDef = getWeaponDef(isCluster || explKind === 'fragnade' ? 'fragnade' : 'm79', this.config.realistic);
     const srcDef = getWeaponDef(weaponId, this.config.realistic);
     const noCol = srcDef.noCollision ?? 0;
     for (const p of this.players) {
@@ -5110,12 +5227,13 @@ export class SoldatEngine {
           const dmg = (1 / (d + 1)) * baseHitMult * hitboxMod;
           // Exact Bullets.pas:2549-2550: never force brutal death by distance alone; passes Where=1 ('legs') so explosions never knock off helmets
           this.applyDamage(p, dmg, ownerId, weaponId, 'legs', closestPart.x, closestPart.y, false, ix, iy);
-          if (p.id === ownerId || this.config.friendlyFire || !owner || !sameTeam) {
-            const vSlot = this.getActiveSlot(p);
-            const vDef = getWeaponDef(vSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : vSlot.id, this.config.realistic);
-            if (vDef.bink > 0) {
-              p.binkAccum = calculateBink(p.binkAccum, vDef.bink);
-            }
+        }
+        // Exact Bullets.pas:2553-2556: CanHitSpray -> HitSpray executes regardless of CeaseFireCounter
+        if (p.id === ownerId || this.config.friendlyFire || !owner || !sameTeam) {
+          const vSlot = this.getActiveSlot(p);
+          const vDef = getWeaponDef(vSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : vSlot.id, this.config.realistic);
+          if (vDef.bink > 0) {
+            p.binkAccum = calculateBink(p.binkAccum, vDef.bink);
           }
         }
       }
@@ -5142,14 +5260,17 @@ export class SoldatEngine {
         }
       }
       if (partHit) {
-        const effDist = weaponId === 'm79' || weaponId === 'law' || weaponId === 'bow2' ? Math.max(s2, 20.0000001) : s2;
+        const effDist = explKind === 'm79' ? Math.max(s2, 20.0000001) : s2;
         const hitMod = isCluster ? 0.5 : 1.0;
-        const deadDmg = (1 / (effDist + 1)) * (isCluster ? explDef.hitMultiply : hitMultiply) * hitMod;
-        r.health = (r.health ?? 0) - deadDmg;
+        const baseDeadDmg = (1 / (effDist + 1)) * (isCluster ? explDef.hitMultiply : hitMultiply) * hitMod;
+        const deadDmg = owner?.bonus === 'berserker' ? 4 * baseDeadDmg : baseDeadDmg;
+        r.health = Math.max(BRUTAL_DEATH_HEALTH, (r.health ?? 0) - deadDmg);
         if (weaponId === 'fragnade' && Math.floor(Math.random() * 12) === 0) {
           r.onFire = 4;
         } else if (weaponId === 'm79' && Math.floor(Math.random() * 8) === 0) {
           r.onFire = 2;
+        } else if (weaponId === 'bow2' && Math.floor(Math.random() * 4) === 0) {
+          r.onFire = 1;
         } else if (weaponId === 'cluster' && Math.floor(Math.random() * 3) === 0) {
           r.onFire = 3;
         }
@@ -6760,7 +6881,11 @@ export class SoldatEngine {
         const p = closestPlayer;
         const heldSlot = this.getActiveSlot(p);
         const effHeldId: WeaponId = heldSlot.id === 'knife' && !p.hasKnife ? 'noweapon' : heldSlot.id;
-        if (effHeldId === 'noweapon' && (p.bodyAnimId ?? ANIM_ID.STAND) !== ANIM_ID.CHANGE) {
+        if (
+          effHeldId === 'noweapon' &&
+          (p.bodyAnimId ?? ANIM_ID.STAND) !== ANIM_ID.CHANGE &&
+          !(p.isBot && p.bot.favPrimary === 'noweapon')
+        ) {
           if (w.weaponId === 'knife' && p.secondary.id === 'knife' && !p.hasKnife) {
             p.hasKnife = true;
             p.secondary.fireTimer = getWeaponDef('knife', this.config.realistic).fireInterval;
@@ -8057,7 +8182,7 @@ export class SoldatEngine {
       const attacker = this.players.find((pl) => pl.id === b.pissedOff);
       if (!attacker || !attacker.alive || (isTeam && !this.config.friendlyFire && attacker.team === bot.team)) {
         b.pissedOff = 0;
-      } else if (target && isTeam && this.config.friendlyFire && attacker.team === bot.team && target.team !== bot.team) {
+      } else if (target && isTeam && this.config.friendlyFire && target.team !== bot.team) {
         b.pissedOff = 0;
       } else {
         const spX = attacker.skeleton?.pos[12]?.x ?? attacker.x;
@@ -9094,7 +9219,6 @@ export class SoldatEngine {
           this.startMatch({ survival: arg === '1' });
         }
         break;
-      case 'advance':
       case 'sv_advancemode':
         if (arg === '0' || arg === '1') {
           this.startMatch({ advanceMode: arg === '1' });
@@ -9105,11 +9229,10 @@ export class SoldatEngine {
           this.config.friendlyFire = arg === '1';
         }
         break;
-      case 'respawntime':
       case 'sv_respawntime': {
-        const s = parseInt(arg, 10);
-        if (!Number.isNaN(s) && s >= 0 && s <= 60) {
-          this.config.respawnTimeSec = s;
+        const ticks = parseInt(arg, 10);
+        if (!Number.isNaN(ticks) && ticks >= 0 && ticks <= 9999) {
+          this.config.respawnTimeSec = ticks / TICK_RATE;
         }
         break;
       }

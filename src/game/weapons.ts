@@ -314,7 +314,7 @@ export const SECONDARY_WEAPON_IDS: WeaponId[] = [
 export function getWeaponKillName(id: WeaponId, realistic = false): string {
   if (id === 'colt') return 'USSOCOM';
   if (id === 'fragnade') return 'Grenade';
-  if (id === 'clusternade' || id === 'cluster') return 'Cluster Grenades';
+  if (id === 'cluster') return 'Cluster Grenades';
   if (id === 'noweapon') return getWeaponDef('noweapon', realistic).name;
   if (id === 'm2') return 'Stationary gun';
   return getWeaponDef(id, realistic).name;

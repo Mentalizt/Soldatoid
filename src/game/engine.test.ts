@@ -96,14 +96,17 @@ import {
   SOUND_MAXDIST,
   SPRITE_DAMPING,
   STAT_RADIUS,
+  SURVIVAL_RESPAWNTIME,
   TEAM_COLORS,
   TEAM_SHIRT_ALPHA,
   TEAM_SHIRT_BRAVO,
   TEAM_SHIRT_CHARLIE,
   TEAM_SHIRT_DELTA,
+  TICK_RATE,
   TOUCHDOWN_RADIUS,
   CAMSPEED,
   WEAPON_NOCOLLISION_ENEMY,
+  WEAPON_NOCOLLISION_EXP_ENEMY,
   WEAPON_NOCOLLISION_SELF,
 } from './constants';
 import { SoldatEngine, type InputState } from './engine';
@@ -392,9 +395,9 @@ test('parsePoaFile, parseBotFile, and parseWeaponsIni parse authentic formats', 
   assert.throws(() => parseBotFile('Name=NoSection\n', 'NoSection.bot'), /Section "\[Bot\]" not found/);
   assert.throws(() => parseBotFile('[BOT]\nName=PartialBot\n', 'Partial.bot'), /not found/);
 
-  // SharedConfig.pas:281, 286, 297 - weapons.ini Damage -> HitMultiply, BulletStyle (3=shotgun), NoCollision
+  // SharedConfig.pas:264-271, 281, 286, 297 - weapons.ini requires [Info] (Name, Version), Damage -> HitMultiply, BulletStyle (3=shotgun), NoCollision
   const ini = parseWeaponsIni(
-    `[Spas-12]\nDamage=1.22\nAmmo=8\nReloadTime=160\nBulletStyle=3\nNoCollision=${WEAPON_NOCOLLISION_ENEMY}\n[Punch]\nDamage=330\n`
+    `[Info]\nName=TestMod\nVersion=1.0\n[Spas-12]\nDamage=1.22\nAmmo=8\nReloadTime=160\nBulletStyle=3\nNoCollision=${WEAPON_NOCOLLISION_ENEMY}\n[Punch]\nDamage=330\n`
   );
   assert.equal(ini.spas12?.hitMultiply, 1.22);
   assert.equal(ini.spas12?.ammo, 8);
@@ -402,6 +405,9 @@ test('parsePoaFile, parseBotFile, and parseWeaponsIni parse authentic formats', 
   assert.equal(ini.spas12?.bulletStyle, 'shotgun');
   assert.equal(ini.spas12?.noCollision, WEAPON_NOCOLLISION_ENEMY);
   assert.equal(ini.noweapon?.hitMultiply, 330);
+  assert.throws(() => parseWeaponsIni('[AK-74]\nAmmo=30\n'), /Section "\[Info\]" not found/);
+  assert.throws(() => parseWeaponsIni('[Info]\nVersion=1.0\n[AK-74]\nAmmo=30\n'), /Value "Name" not found/);
+  assert.throws(() => parseWeaponsIni('[Info]\nName=TestMod\n[AK-74]\nAmmo=30\n'), /Value "Version" not found/);
 });
 
 test('geometry raycast and circle collision honor OpenSoldat polygon types', () => {
@@ -632,6 +638,7 @@ test('SoldatEngine enforces OpenSoldat 1:1 jump physics, Speed*HitMultiply bulle
     mode: 'dm',
     primaryWeapon: 'spas12',
     botCount: 1,
+    bulletTime: false,
   });
 
   const me = engine.getMyPlayer()!;
@@ -2974,7 +2981,7 @@ test('full audit parity: Thing poly 23 & ownerTeam, jetColor defaults, Rambo bow
   assert.equal(checkThingMapCollision(sk, false, 1, 50, 55, 0, [poly23], bg0, 1), false, 'Thing with ownerTeam must skip poly 23 via TeamCollides');
 
   // 2. weapons.ini zero values are not clamped up to 1
-  const iniZero = parseWeaponsIni('[HK MP5]\nAmmo=0\nReloadTime=0\nSpeed=0\n');
+  const iniZero = parseWeaponsIni('[Info]\nName=Test\nVersion=1.0\n[HK MP5]\nAmmo=0\nReloadTime=0\nSpeed=0\n');
   assert.equal(iniZero.mp5?.ammo, 0);
   assert.equal(iniZero.mp5?.reloadTime, 0);
   assert.equal(iniZero.mp5?.speed, 0);
@@ -3597,7 +3604,7 @@ test('OpenSoldat GitHub sync: WeatherEffects velocities, ServerLoop bonus cadenc
 
 test('OpenSoldat final parity pass: BuildWeapons inheritance, FireInterval=0, PMS teams 3/4 & steps, CheckOutOfBounds respawn, and WeaponNameByNum', () => {
   // 1. SharedConfig.pas:282 allows FireInterval=0
-  const iniZero = parseWeaponsIni('[AK-74]\nFireInterval=0\n[Grenade]\nDamage=2222\n[Combat Knife]\nSpeed=9\n');
+  const iniZero = parseWeaponsIni('[Info]\nName=Test\nVersion=1.0\n[AK-74]\nFireInterval=0\n[Grenade]\nDamage=2222\n[Combat Knife]\nSpeed=9\n');
   assert.equal(iniZero.ak74?.fireInterval, 0, 'FireInterval=0 must not be clamped to 1');
 
   // 2. Weapons.pas:1272-1325 BuildWeapons inheritance
@@ -3616,7 +3623,7 @@ test('OpenSoldat final parity pass: BuildWeapons inheritance, FireInterval=0, PM
   // 3. Sprites.pas:1831-1837 WeaponNameByNum killfeed strings
   assert.equal(getWeaponKillName('colt'), 'USSOCOM');
   assert.equal(getWeaponKillName('fragnade'), 'Grenade');
-  assert.equal(getWeaponKillName('clusternade'), 'Cluster Grenades');
+  assert.equal(getWeaponKillName('clusternade'), 'Frag Grenade');
   assert.equal(getWeaponKillName('cluster'), 'Cluster Grenades');
   assert.equal(getWeaponKillName('noweapon'), 'Hands');
   assert.equal(getWeaponKillName('m2'), 'Stationary gun');
@@ -3673,8 +3680,6 @@ test('OpenSoldat final parity pass: BuildWeapons inheritance, FireInterval=0, PM
     flagSpawns: {},
     pickups: [],
     sectorBound: 600,
-    offsetX: 0,
-    offsetY: 0,
   };
   registerCustomMap(arena);
   const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'oob_respawn_map', mode: 'dm', botCount: 0 }, () => {});
@@ -5707,20 +5712,20 @@ test('soldatt.7z data formats: .po objects, .poa scientific notation, .bot & wea
   assert.equal(poa!.loop, true);
   assert.ok(Math.abs(poa!.frames[0][0].x - (-3 * 1.5129) / 1.1) < 1e-5);
 
-  // weapons.ini supports both [Barret M82A1] and [Barrett M82A1]
-  const w1 = parseWeaponsIni('[Barret M82A1]\nDamage=5.5\nAmmo=12\n');
-  const w2 = parseWeaponsIni('[Barrett M82A1]\nDamage=6.0\nAmmo=10\n');
+  // weapons.ini matches exact Gun.IniName [Barret M82A1] only (SharedConfig.pas:277, Weapons.pas:311)
+  const w1 = parseWeaponsIni('[Info]\nName=Test\nVersion=1.0\n[Barret M82A1]\nDamage=5.5\nAmmo=12\n');
+  const w2 = parseWeaponsIni('[Info]\nName=Test\nVersion=1.0\n[Barrett M82A1]\nDamage=6.0\nAmmo=10\n');
   assert.equal(w1.barrett?.hitMultiply, 5.5);
   assert.equal(w1.barrett?.ammo, 12);
-  assert.equal(w2.barrett?.hitMultiply, 6.0);
-  assert.equal(w2.barrett?.ammo, 10);
+  assert.equal(w2.barrett, undefined);
 
-  // .bot accepts SharedConfig.pas keys + Barrett/M72 LAW aliases
+  // .bot accepts SharedConfig.pas keys with exact WeaponNameToNum Guns[i].Name values
   const bot1 = parseBotFile(makeBotIni({ name: 'Sniper', favWeapon: 'Barrett M82A1', secWeapon: '0' }), 'Sniper.bot');
-  const bot2 = parseBotFile(makeBotIni({ name: 'Test', favWeapon: 'M72 LAW', chatSeeEnemy: 'Hey' }), 'Test.bot');
+  const bot2 = parseBotFile(makeBotIni({ name: 'Test', favWeapon: 'LAW', chatSeeEnemy: 'Hey' }), 'Test.bot');
   assert.equal(bot1.favPrimary, 'barrett');
   assert.equal(bot2.favPrimary, 'law');
   assert.equal(bot2.chatSeeEnemy, 'Hey');
+  assert.throws(() => parseBotFile(makeBotIni({ name: 'Legacy', favWeapon: 'M72 LAW' }), 'Legacy.bot'), /Unknown Favourite_Weapon/);
 });
 
 test('end-to-end .smod ZIP import: path boundaries, custom-interfaces, mod.ini UI scale, mapslist filename order, ANSI decode, byte dedup, and error handling', async () => {
@@ -5863,13 +5868,13 @@ test('end-to-end .smod ZIP import: path boundaries, custom-interfaces, mod.ini U
     zip.file('maps/dm_Arena.pms', makePms('Arena Title'));
     zip.file('maps/corrupt.pms', new Uint8Array([1, 2, 3, 4]));
     zip.file('configs/mapslist.txt', '// comment\r\ndm_Arena.pms\r\nctf_Ash\r\n');
-    zip.file('configs/weapons.ini', '[AK-74] ; rifle override\nDamage=3.25 # dmg\nAmmo=42 // rounds\n');
-    zip.file('configs/weapons_realistic.ini', '[Barret M82A1] # sniper\nDamage=9.5\nAmmo=7 ; mag\n');
+    zip.file('configs/weapons.ini', '[Info]\nName=TestMod\nVersion=1.0\n[AK-74] ; rifle override\nDamage=3.25 # dmg\nAmmo=42 // rounds\n');
+    zip.file('configs/weapons_realistic.ini', '[Info]\nName=TestReal\nVersion=1.0\n[Barret M82A1] # sniper\nDamage=9.5\nAmmo=7 ; mag\n');
     zip.file('configs/bots/Jorg.bot', new Uint8Array([
       ...new TextEncoder().encode('[BOT]\nName='),
       0x4a, 0xf6, 0x72, 0x67,
       ...new TextEncoder().encode(
-        '\nColor1=$001020FF\nColor2=$00304050\nSkin_Color=$00E6B478\nHair_Color=$00112233\nHair=0\nHeadgear=1\nChain=0\nFavourite_Weapon=M72 LAW\nSecondary_Weapon=0\nAccuracy=20\nShoot_Dead=0\nGrenade_Frequency=20\nOnStartUse=0\nChat_Frequency=0\nCamping=0\n'
+        '\nColor1=$001020FF\nColor2=$00304050\nSkin_Color=$00E6B478\nHair_Color=$00112233\nHair=0\nHeadgear=1\nChain=0\nFavourite_Weapon=LAW\nSecondary_Weapon=0\nAccuracy=20\nShoot_Dead=0\nGrenade_Frequency=20\nOnStartUse=0\nChat_Frequency=0\nCamping=0\n'
       ),
     ]));
     zip.file('anims/stand.poa', '1\n1.0\n2.0\n3.0\nENDFILE\n');
@@ -6396,7 +6401,6 @@ test('OpenSoldat offline menu parity: mapRotation, disabledWeapons, bonus pickup
         survival: true,
         playerTeam: 1,
         botCount: 1,
-        selectedBots: ['AlphaBot'],
         infRedAward: 45,
       },
       () => {}
@@ -6521,7 +6525,7 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     pEng.pushChat('A', 0, '3');
     assert.equal(pEng.chatMessages.length, 2, 'chatLength must cap stored chat messages');
 
-    // 5. Advance Mode spawns with secondary only, unlocks primary after advanceAmount kills, and /advance 0 disables it
+    // 5. Advance Mode spawns with secondary only, unlocks primary after advanceAmount kills, and /sv_advancemode 0 disables it
     const advEng = new SoldatEngine(
       {
         ...DEFAULT_CONFIG,
@@ -6618,8 +6622,8 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     assert.equal(advMe.kills, 2);
     assert.equal(advMe.primary.id, 'ak74', 'Primary weapon unlocks once kills reach advanceAmount');
 
-    advEng.sendChatOrCommand('/advance 0');
-    assert.equal(advEng.config.advanceMode, false, '/advance 0 must disable advanceMode');
+    advEng.sendChatOrCommand('/sv_advancemode 0');
+    assert.equal(advEng.config.advanceMode, false, '/sv_advancemode 0 must disable advanceMode');
     assert.equal(advEng.getMyPlayer()!.primary.id, 'ak74', 'Disabling advanceMode must spawn with primary equipped');
 
     // 6. maxParticles cap & explosionEffect ear-ringing gate & distantBattle toggle
@@ -6753,18 +6757,22 @@ test('OpenSoldat Cvar.pas defaults, Bot AI parity, and indexed TGA + smod edge t
   assert.equal(DEFAULT_CONFIG.chatLength, 6);
   assert.equal(DEFAULT_CONFIG.smoothEdges, false);
 
-  // 2. botParser WEAPON_NAME_MAP supports missing OpenSoldat bot weapon names
+  // 2. botParser WEAPON_NAME_MAP matches exact OpenSoldat Guns[i].Name values only
   const parsedBow = parseBotFile(
-    makeBotIni({ name: 'BowBot', favWeapon: 'Rambo Bow', secWeapon: '0', accuracy: 40, onStartUse: 1 }),
+    makeBotIni({ name: 'BowBot', favWeapon: 'Bow', secWeapon: '0', accuracy: 40, onStartUse: 1 }),
     'BowBot.bot'
   );
   assert.equal(parsedBow.favPrimary, 'bow');
   assert.equal(parsedBow.onStartUse, 1);
 
-  assert.equal(parseBotFile(makeBotIni({ name: 'FlameBot', favWeapon: 'Flamed Arrows' }), 'FlameBot.bot').favPrimary, 'bow2');
+  assert.equal(parseBotFile(makeBotIni({ name: 'FlameBot', favWeapon: 'Flame Bow' }), 'FlameBot.bot').favPrimary, 'bow2');
   assert.equal(parseBotFile(makeBotIni({ name: 'PyroBot', favWeapon: 'Flamer' }), 'PyroBot.bot').favPrimary, 'flamer');
-  assert.equal(parseBotFile(makeBotIni({ name: 'M2Bot', favWeapon: 'Stationary Gun' }), 'M2Bot.bot').favPrimary, 'm2');
+  assert.equal(parseBotFile(makeBotIni({ name: 'M2Bot', favWeapon: 'M2 MG' }), 'M2Bot.bot').favPrimary, 'm2');
   assert.equal(parseBotFile(makeBotIni({ name: 'UnarmedBot', favWeapon: 'Hands' }), 'UnarmedBot.bot').favPrimary, 'noweapon');
+  assert.throws(() => parseBotFile(makeBotIni({ name: 'OldBowBot', favWeapon: 'Rambo Bow' }), 'OldBowBot.bot'), /Unknown Favourite_Weapon/);
+  assert.throws(() => parseBotFile(makeBotIni({ name: 'OldFlameBot', favWeapon: 'Flamed Arrows' }), 'OldFlameBot.bot'), /Unknown Favourite_Weapon/);
+  assert.throws(() => parseBotFile(makeBotIni({ name: 'OldM2Bot', favWeapon: 'Stationary Gun' }), 'OldM2Bot.bot'), /Unknown Favourite_Weapon/);
+  assert.throws(() => parseBotFile(makeBotIni({ name: 'OldBarrettBot', favWeapon: 'Barret M82A1' }), 'OldBarrettBot.bot'), /Unknown Favourite_Weapon/);
 
   clearCustomMaps();
   const arena = makeFlatTestMap('cvar_bot_smod_test');
@@ -7151,4 +7159,302 @@ test('computeMoveStickInput jumps first when jetReady=false and engages jetpack 
   assert.equal(afterDelay.isUpSector, true);
   assert.equal(afterDelay.jet, true, 'must engage jetpack once 0.5s hold delay expires');
   assert.equal(afterDelay.up, false, 'up must turn false when jetpack engages to preserve horizontal thrust');
+});
+
+test('Survival round reset preserves dropped weapons by default (sv_survivalmode_clearweapons=False)', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('surv_clear_test');
+  registerCustomMap(map);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'surv_clear_test', mode: 'dm', survival: true, botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'ak74', secondaryWeapon: 'colt' });
+  eng.droppedWeapons.push({
+    id: 9999,
+    weaponId: 'barrett',
+    x: 400,
+    y: 450,
+    vx: 0,
+    vy: 0,
+    ammo: 10,
+    rot: 0,
+    life: 600,
+    staticType: true,
+    collideCount: 0,
+  });
+  eng.survivalResetTimer = 1;
+  eng.step(makeEmptyInput());
+  assert.equal(eng.survivalRound, 2);
+  assert.equal(eng.droppedWeapons.length, 1, 'droppedWeapons must stay across survival rounds when survivalClearWeapons is false');
+
+  clearCustomMaps();
+});
+
+test('Melee buttstock (noweapon) bullet inherits punchDef.noCollision', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('melee_nocol_test');
+  registerCustomMap(map);
+
+  setWeaponIniOverrides({
+    noweapon: { noCollision: WEAPON_NOCOLLISION_EXP_ENEMY },
+  });
+  try {
+    const eng = new SoldatEngine(
+      { ...DEFAULT_CONFIG, mapId: 'melee_nocol_test', mode: 'dm', botCount: 0 },
+      () => {}
+    );
+    eng.startMatch({ primaryWeapon: 'ak74', secondaryWeapon: 'noweapon' });
+    const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+    me.hasKnife = false;
+    me.activeSlot = 'secondary';
+    me.secondary = { id: 'noweapon', ammo: 0, maxAmmo: 0, fireTimer: 0, reloadTimer: 0, reloadMax: 0, startUpTimer: 0 };
+
+    const inp = makeEmptyInput();
+    inp.fire = true;
+    inp.fireJustPressed = true;
+    for (let i = 0; i < 12; i++) {
+      eng.step(i === 0 ? inp : makeEmptyInput());
+      const punch = eng.bullets.find((b) => b.style === 'punch');
+      if (punch) {
+        assert.equal(punch.noCollision, WEAPON_NOCOLLISION_EXP_ENEMY);
+        break;
+      }
+    }
+  } finally {
+    clearWeaponIniOverrides();
+    clearCustomMaps();
+  }
+});
+
+test('Reload clip drops (eagle dual clip, m79) and spas12 shell pump match OpenSoldat', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('reload_clips_test');
+  registerCustomMap(map);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'reload_clips_test', mode: 'dm', botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'ak74', secondaryWeapon: 'eagle' });
+  const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+  me.activeSlot = 'secondary';
+  me.secondary.ammo = 0;
+  const eagleDef = getWeaponDef('eagle', false);
+  const { clipOutTime } = (eng as unknown as { getClipTimes: (d: typeof eagleDef) => { clipOutTime: number; clipInTime: number } }).getClipTimes(eagleDef);
+  me.secondary.reloadTimer = clipOutTime + 1;
+  me.secondary.reloadMax = eagleDef.reloadTime;
+  me.skeleton!.pos[15].x = 300;
+  me.skeleton!.pos[15].y = 400;
+
+  eng.particles = [];
+  eng.step(makeEmptyInput());
+  const eagleClips = eng.particles.filter((pt) => pt.kind === 'clip' && pt.sparkStyle === 18);
+  assert.equal(eagleClips.length, 2, 'eagle reload at clipOutTime must drop 2 clips with sparkStyle 18');
+
+  // SPAS-12 pump shell at SHOTGUN frame 24
+  me.primary = { id: 'spas12', ammo: 6, maxAmmo: 7, fireTimer: 1, reloadTimer: 0, reloadMax: 0, startUpTimer: 0 };
+  me.activeSlot = 'primary';
+  me.bodyAnimId = ANIM_ID.SHOTGUN;
+  me.bodyAnimFrame = 23;
+  me.bodyAnimCount = 1;
+  eng.particles = [];
+  eng.step(makeEmptyInput());
+  assert.equal(eng.particles.some((pt) => pt.kind === 'shell' && pt.sparkStyle === 51), true, 'spas12 pump must spawn sparkStyle 51');
+
+  // M79 reload shell at clipOutTime
+  me.primary = { id: 'm79', ammo: 0, maxAmmo: 1, fireTimer: 0, reloadTimer: 0, reloadMax: 0, startUpTimer: 0 };
+  const m79Def = getWeaponDef('m79', false);
+  const m79ClipTimes = (eng as unknown as { getClipTimes: (d: typeof m79Def) => { clipOutTime: number; clipInTime: number } }).getClipTimes(m79Def);
+  me.primary.reloadTimer = m79ClipTimes.clipOutTime + 1;
+  me.primary.reloadMax = m79Def.reloadTime;
+  eng.particles = [];
+  eng.step(makeEmptyInput());
+  assert.equal(eng.particles.some((pt) => pt.kind === 'shell' && pt.sparkStyle === 52), true, 'm79 reload must spawn sparkStyle 52');
+
+  clearCustomMaps();
+});
+
+test('Shell casing ejection assigns sparkStyle 65..73, doubles eagle shells, and skips inside solid polys', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('shell_eject_test');
+  registerCustomMap(map);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'shell_eject_test', mode: 'dm', botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'ak74', secondaryWeapon: 'eagle' });
+  const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+  me.invulnTimer = 0;
+  me.activeSlot = 'primary';
+  eng.particles = [];
+
+  const fireInp = makeEmptyInput();
+  fireInp.fire = true;
+  fireInp.fireJustPressed = true;
+  eng.step(fireInp);
+  const akShell = eng.particles.find((pt) => pt.kind === 'shell');
+  assert.ok(akShell, 'ak74 fire must eject shell casing');
+  assert.equal(akShell!.sparkStyle, 68, 'ak74 shell must use sparkStyle 68');
+
+  // Switch to eagle and verify 2 shells with sparkStyle 66
+  me.activeSlot = 'secondary';
+  me.secondary.fireTimer = 0;
+  me.bodyAnimId = ANIM_ID.STAND;
+  eng.particles = [];
+  eng.step(fireInp);
+  const eagleShells = eng.particles.filter((pt) => pt.kind === 'shell' && pt.sparkStyle === 66);
+  assert.equal(eagleShells.length, 2, 'eagle fire must eject 2 shells with sparkStyle 66');
+
+  clearCustomMaps();
+});
+
+test('Timed-out m79 grenade uses fragnade explosion profile while preserving m79 weaponId', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('m79_timeout_test');
+  registerCustomMap(map);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'm79_timeout_test', mode: 'dm', botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'm79', secondaryWeapon: 'colt' });
+  const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+  me.x = 400;
+  me.y = 400;
+  me.invulnTimer = 0;
+  eng.particles = [];
+
+  eng.bullets.push({
+    id: 5001,
+    style: 'm79',
+    weaponId: 'm79',
+    ownerId: me.id,
+    ownerTeam: me.team,
+    x: 400,
+    y: 400,
+    startX: 400,
+    startY: 400,
+    vx: 0,
+    vy: 0,
+    hitMultiply: 1550,
+    modHead: 1.5,
+    modChest: 1.2,
+    modLegs: 1.0,
+    push: 0.04,
+    bink: 0,
+    baseSpeed: 10.7,
+    drag: 1,
+    timeout: 1,
+    maxTimeout: 100,
+    bounces: 0,
+    trail: [],
+  });
+
+  eng.step(makeEmptyInput());
+  const flash = eng.particles.find((pt) => pt.kind === 'flash');
+  assert.ok(flash, 'timed-out m79 must produce explosion flash');
+  assert.equal(flash!.sparkStyle, 17, 'timed-out m79 must use fragnade flashStyle 17 instead of m79 flashStyle 12');
+
+  clearCustomMaps();
+});
+
+test('ExplosionHit applies HitSpray bink even when victim invulnTimer > 0', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('exp_bink_test');
+  registerCustomMap(map);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'exp_bink_test', mode: 'dm', botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'barrett', secondaryWeapon: 'colt' });
+  const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+  me.x = 400;
+  me.y = 400;
+  me.skeleton = createGostekSkeleton(me.x, me.y, me.facing);
+  me.invulnTimer = 100;
+  me.binkAccum = 0;
+
+  eng.bullets.push({
+    id: 5002,
+    style: 'fragnade',
+    weaponId: 'fragnade',
+    ownerId: 999,
+    ownerTeam: 2,
+    x: 405,
+    y: 400,
+    startX: 405,
+    startY: 400,
+    vx: 0,
+    vy: 0,
+    hitMultiply: 1550,
+    modHead: 1,
+    modChest: 1,
+    modLegs: 1,
+    push: 0,
+    bink: 0,
+    baseSpeed: 0,
+    drag: 1,
+    timeout: 1,
+    maxTimeout: 100,
+    bounces: 0,
+    trail: [],
+  });
+
+  eng.step(makeEmptyInput());
+  assert.ok(me.binkAccum > 0, 'explosion near invulnerable player must still apply HitSpray binkAccum');
+
+  clearCustomMaps();
+});
+
+test('AI pissedOff clears on visible enemy target under friendlyFire regardless of attacker team', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('ai_pissed_test');
+  registerCustomMap(map);
+
+  setLoadedBotsForTest([parseBotFile(makeBotIni({ name: 'TestBot', favourite: 'AK-74', secondary: 'USSOCOM', accuracy: 5 }))]);
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'ai_pissed_test', mode: 'tm', playerTeam: 1, friendlyFire: true, botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'ak74', secondaryWeapon: 'colt' });
+  const me = eng.players.find((p) => p.id === eng.myPlayerId)!;
+  me.x = 100;
+  me.y = 450;
+  me.skeleton = createGostekSkeleton(me.x, me.y, me.facing);
+
+  const botAlpha = eng.spawnBot(0, 1)!;
+  botAlpha.x = 380;
+  botAlpha.y = 450;
+  botAlpha.skeleton = createGostekSkeleton(botAlpha.x, botAlpha.y, botAlpha.facing);
+  const enemyBravo = eng.spawnBot(0, 2)!;
+  enemyBravo.x = 420;
+  enemyBravo.y = 450;
+  enemyBravo.skeleton = createGostekSkeleton(enemyBravo.x, enemyBravo.y, enemyBravo.facing);
+  botAlpha.bot.pissedOff = enemyBravo.id;
+
+  eng.step(makeEmptyInput());
+  assert.equal(botAlpha.bot.pissedOff, 0, 'pissedOff must clear when friendlyFire=true and visible enemy target exists');
+
+  clearCustomMaps();
+});
+
+test('/sv_respawntime parses ticks in range 0..9999 instead of capping at 60 seconds', () => {
+  clearCustomMaps();
+  const map = makeFlatTestMap('cmd_respawn_test');
+  registerCustomMap(map);
+
+  const eng = new SoldatEngine(
+    { ...DEFAULT_CONFIG, mapId: 'cmd_respawn_test', mode: 'dm', botCount: 0 },
+    () => {}
+  );
+  eng.startMatch({ primaryWeapon: 'ak74', secondaryWeapon: 'colt' });
+  eng.sendChatOrCommand('/sv_respawntime 300');
+  assert.equal(eng.config.respawnTimeSec, 300 / TICK_RATE, '/sv_respawntime 300 must equal 5 seconds (300 ticks)');
+  assert.ok(SURVIVAL_RESPAWNTIME > 0);
+
+  clearCustomMaps();
 });

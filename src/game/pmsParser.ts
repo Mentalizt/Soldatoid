@@ -125,9 +125,6 @@ export function parsePmsFile(buffer: ArrayBuffer, fileName: string): PmsParseRes
   // 1. Header & PMS_OPTIONS (88 bytes)
   const version = view.getInt32(off, true);
   off += 4;
-  if (version < 9 || version > 15) {
-    throw new Error(`Unsupported .PMS format version (${version}). Expected version 11.`);
-  }
 
   const mapNameRec = readShortString(view, off, 38);
   off = mapNameRec.next;

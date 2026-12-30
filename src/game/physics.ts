@@ -690,8 +690,7 @@ function getFrameFromPoa(poaName: string, currFrame: number): Vec2[] | null {
 }
 
 /**
- * Computes exact Gostek joint positions [1..20] from .poa animations if loaded,
- * or authentic OpenSoldat-proportioned procedural animation poses matching
+ * Computes exact Gostek joint positions [1..20] from loaded .poa animations matching
  * BodyY = 8 (stand), 9 (crouch), 14 - CurrFrame / -2 (prone), 4 / 8 (getUp).
  */
 export function updateGostekJoints(

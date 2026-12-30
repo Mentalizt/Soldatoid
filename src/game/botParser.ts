@@ -75,7 +75,7 @@ function magicColorToHex(raw: string, sectionName: string): string {
   throw new Error(`Value "${sectionName}" is not a number`);
 }
 
-// Exact OpenSoldat Guns[i].Name values matched by WeaponNameToNum (shared/Weapons.pas:1419-1432)
+// Exact OpenSoldat Guns[i].Name values matched by WeaponNameToNum (shared/Weapons.pas:1419-1432).
 const WEAPON_NAME_MAP: Record<string, WeaponId> = {
   'desert eagles': 'eagle',
   'hk mp5': 'mp5',
@@ -85,18 +85,16 @@ const WEAPON_NAME_MAP: Record<string, WeaponId> = {
   'ruger 77': 'ruger',
   'm79': 'm79',
   'barrett m82a1': 'barrett',
-  'barret m82a1': 'barrett',
   'fn minimi': 'm249',
   'xm214 minigun': 'minigun',
   'ussocom': 'colt',
   'combat knife': 'knife',
   'chainsaw': 'chainsaw',
   'law': 'law',
-  'm72 law': 'law',
-  'rambo bow': 'bow',
-  'flamed arrows': 'bow2',
+  'bow': 'bow',
+  'flame bow': 'bow2',
   'flamer': 'flamer',
-  'stationary gun': 'm2',
+  'm2 mg': 'm2',
   'hands': 'noweapon',
 };
 
