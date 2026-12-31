@@ -1,4 +1,4 @@
-import { getLoadedBots, getRadioMenuLabels } from './assetPack';
+import { getLoadedBots } from './assetPack';
 import { sound } from './audio';
 import {
   AFTER_EXPLOSION_RADIUS,
@@ -255,9 +255,6 @@ export class SoldatEngine {
   public killFeed: KillFeedEntry[] = [];
   public chatMessages: ChatMessage[] = [];
   public bigMessage: BigMessage | null = null;
-  public radioMenuOpen = false;
-  public radioMenuStep1: 0 | 1 | 2 | 3 = 0;
-  public radioCooldown = 0;
 
   public camera = { x: 1200, y: 550, zoom: 1.05, actualZoom: 0 };
   public prevCamera = { x: 1200, y: 550, zoom: 1.05, actualZoom: 0 };
@@ -636,9 +633,6 @@ export class SoldatEngine {
     this.killFeed = [];
     this.chatMessages = [];
     this.bigMessage = null;
-    this.radioMenuOpen = false;
-    this.radioMenuStep1 = 0;
-    this.radioCooldown = 0;
     this.alphaScore = 0;
     this.bravoScore = 0;
     this.charlieScore = 0;
@@ -1314,9 +1308,13 @@ export class SoldatEngine {
       ? createParachuteSkeleton(p.skeleton?.pos[12]?.x ?? p.x, p.skeleton?.pos[12]?.y ?? p.y - 19.5)
       : undefined;
 
-    // Exact Sprites.pas:3782-3787: SFX_SPAWN for other sprites + single spark 25 (life=33)
-    if (this.phase === 'playing' && p.id !== this.myPlayerId) {
-      sound.playSpawn(this.getAttenuation(p.x, p.y));
+    // Exact Sprites.pas:3542-3543 & 3782-3787: SFX_WERMUSIC for local respawn, SFX_SPAWN for others
+    if (this.phase === 'playing') {
+      if (p.id === this.myPlayerId) {
+        sound.playRespawnMusic();
+      } else {
+        sound.playSpawn(this.getAttenuation(p.x, p.y));
+      }
     }
     this.particles.push({
       x: p.x,
@@ -1498,6 +1496,15 @@ export class SoldatEngine {
         this.timeLeftTicks = 0;
         this.endMatch();
         return;
+      }
+      // Exact UpdateFrame.pas:270-307 SFX_SIGNAL countdown ticks
+      if (
+        (this.timeLeftTicks < 601 && this.timeLeftTicks % 60 === 0) ||
+        (this.timeLeftTicks >= 601 && this.timeLeftTicks < 3601 && this.timeLeftTicks % 600 === 0) ||
+        (this.timeLeftTicks >= 3601 && this.timeLeftTicks < 18001 && this.timeLeftTicks % 3600 === 0) ||
+        (this.timeLeftTicks >= 18001 && this.timeLeftTicks % 18000 === 0)
+      ) {
+        sound.playSignal();
       }
     }
 
@@ -1773,14 +1780,6 @@ export class SoldatEngine {
     this.updateWeather();
     this.updateCursorText(input);
     this.updateCamera(input);
-
-    // Exact ClientGame.pas:356-358: Radio Cooldown decrements once per second while sv_radio is enabled
-    if (this.ticks % TICK_RATE === 0 && this.radioCooldown > 0 && this.config.radioEnabled !== false) {
-      this.radioCooldown = Math.max(0, this.radioCooldown - 1);
-    }
-    if (this.radioMenuOpen && !this.isRadioAvailable()) {
-      this.closeRadioMenu();
-    }
 
     // Prune old killfeed & chat entries (Cvar.pas:852,854 range 0..50)
     const now = performance.now();
@@ -2863,17 +2862,27 @@ export class SoldatEngine {
         const dy = Math.abs(aimWorldY - p.y);
         let coef = p.aimDistCoef ?? DEFAULTAIMDIST;
         if (dx >= 640 / 1.035 || dy >= 480 / 1.035) {
+          if (coef === DEFAULTAIMDIST) {
+            sound.playScope();
+          }
           if (p.bodyAnimId === ANIM_ID.PRONE && coef > SNIPERAIMDIST) {
             coef = Math.max(SNIPERAIMDIST, Math.round((coef - AIMDISTINCR) * 100) / 100);
+            if (this.ticks % 27 === 0) sound.playScopeRun();
           } else if (p.bodyAnimId === ANIM_ID.AIM && coef > CROUCHAIMDIST) {
             coef = Math.max(CROUCHAIMDIST, Math.round((coef - 2 * AIMDISTINCR) * 100) / 100);
+            if (this.ticks % 27 === 0) sound.playScopeRun();
           }
         }
         if (dx < 640 / 1.5 && dy < 480 / 1.5 && coef < DEFAULTAIMDIST) {
           coef = Math.min(DEFAULTAIMDIST, Math.round((coef + AIMDISTINCR) * 100) / 100);
+          if (coef === DEFAULTAIMDIST) sound.playScope();
+          if (this.ticks % 27 === 0) sound.playScopeRun();
         }
         p.aimDistCoef = coef;
       } else {
+        if ((p.aimDistCoef ?? DEFAULTAIMDIST) !== DEFAULTAIMDIST) {
+          sound.playScopeBack();
+        }
         p.aimDistCoef = DEFAULTAIMDIST;
       }
     } else {
@@ -6369,10 +6378,9 @@ export class SoldatEngine {
             if (p.id === this.myPlayerId) this.showBigMessage('Predator Mode!', undefined, BONUS_MESSAGE_COLOR, CAPTUREMESSAGEWAIT);
             break;
           case 'flamegod':
-            // Exact Things.pas:1716-1719, 2041-2073: moves previous primary weapon into secondary, equips FLAMER in slot 1
-            if (p.primary.id !== 'flamer') {
-              p.secondary = { ...p.primary };
-            }
+            // Exact Things.pas:1716-1719, 2041-2073 & Sprites.pas:3262-3265:
+            // copies currently active Weapon into SecondaryWeapon, equips FLAMER in slot 1
+            p.secondary = { ...this.getActiveSlot(p) };
             p.bonus = 'flamegod';
             p.bonusTimer = FLAMERBONUSTIME;
             p.primary = this.makeSlot('flamer');
@@ -7901,13 +7909,15 @@ export class SoldatEngine {
             : gameHeightHalf + (input.mouseY - vh / 2) / baseScale;
           const aimCoef = me.aimDistCoef ?? DEFAULTAIMDIST;
           const zoomFactor = Math.exp(actualZoom);
+          const aimShiftScale = this.touchMode || input.twinAimActive ? 0.5 : 1;
           const shiftX =
+            aimShiftScale *
             zoomFactor *
             (((mx - gameWidthHalf) / aimCoef) *
               ((2 * 640) / gameWidth -
                 1 +
                 ((gameWidth - 640) / gameWidth) * ((DEFAULTAIMDIST - aimCoef) / 6.8)));
-          const shiftY = zoomFactor * ((my - gameHeightHalf) / aimCoef);
+          const shiftY = aimShiftScale * zoomFactor * ((my - gameHeightHalf) / aimCoef);
           x = this.camera.x + (me.x - this.camera.x) * CAMSPEED + shiftX;
           y = this.camera.y + (me.y - this.camera.y) * CAMSPEED + shiftY;
         }
@@ -8844,6 +8854,12 @@ export class SoldatEngine {
 
     const alphaFlag = this.flags.find((f) => f.team === 1);
     const bravoFlag = this.flags.find((f) => f.team === 2);
+    const disabledSet = new Set(this.config.disabledWeapons ?? []);
+    const advanceReq = Math.max(1, this.config.advanceAmount ?? 2);
+    const advanceWeapons =
+      !this.config.advanceMode || (me && me.kills >= advanceReq)
+        ? PRIMARY_WEAPON_IDS.filter((w) => !disabledSet.has(w))
+        : [];
 
     return {
       phase: this.phase,
@@ -8894,6 +8910,7 @@ export class SoldatEngine {
         fireCooldownRatio: wDef.fireInterval > 0 ? Math.max(0, Math.min(1, slot.fireTimer / wDef.fireInterval)) : 0,
         primaryId: me?.selectedPrimaryId ?? this.config.primaryWeapon,
         secondaryId: me?.selectedSecondaryId ?? this.config.secondaryWeapon,
+        advanceWeapons,
         bonus: me?.bonus ?? 'none',
         bonusTimer: me ? Math.ceil(me.bonusTimer / TICK_RATE) : 0,
         carryingFlag: me?.carryingFlag ?? 0,
@@ -8920,11 +8937,6 @@ export class SoldatEngine {
         ? (this.getSpectateFollowTarget()?.name ?? '-')
         : undefined,
       spectatePanned: Math.abs(this.spectatePanX) > 2 || Math.abs(this.spectatePanY) > 2,
-      radioEnabled: this.config.radioEnabled !== false,
-      radioAvailable: this.isRadioAvailable(),
-      radioMenuOpen: this.radioMenuOpen && this.isRadioAvailable(),
-      radioMenuStep1: this.radioMenuStep1,
-      radioCooldownSec: this.radioCooldown,
       wmChecksum: createWMChecksum(this.config.realistic),
       scoreboard: sorted.map((p) => ({
         id: p.id,
@@ -9181,88 +9193,13 @@ export class SoldatEngine {
     if (me.kills > 0) me.kills--;
   }
 
-  public isRadioModeAllowed(): boolean {
-    return (
-      this.config.mode === 'ctf' ||
-      this.config.mode === 'inf' ||
-      this.config.mode === 'htf'
-    );
-  }
-
-  public isRadioAvailable(): boolean {
-    return (
-      this.config.radioEnabled !== false &&
-      !this.isSpectating() &&
-      this.isRadioModeAllowed() &&
-      this.getMyPlayer() !== null
-    );
-  }
-
-  public toggleRadioMenu(): boolean {
-    if (!this.isRadioAvailable()) {
-      this.closeRadioMenu();
-      return false;
-    }
-    this.radioMenuOpen = !this.radioMenuOpen;
-    this.radioMenuStep1 = 0;
-    this.emitHud();
-    return this.radioMenuOpen;
-  }
-
-  public closeRadioMenu(): void {
-    if (!this.radioMenuOpen && this.radioMenuStep1 === 0) return;
-    this.radioMenuOpen = false;
-    this.radioMenuStep1 = 0;
-    this.emitHud();
-  }
-
-  /**
-   * Exact client/ControlGame.pas:651-680 two-step Radio Menu selection (1..3 -> 1..3).
-   */
-  public selectRadioOption(choice: 1 | 2 | 3): boolean {
-    if (!this.isRadioAvailable() || !this.radioMenuOpen) return false;
-    if (this.radioMenuStep1 === 0) {
-      this.radioMenuStep1 = choice;
-      this.emitHud();
-      return true;
-    }
-    const labels = getRadioMenuLabels();
-    const catKeys = ['EFC', 'FFC', 'ES'] as const;
-    const dirKeys = ['U', 'M', 'D'] as const;
-    const cat = catKeys[this.radioMenuStep1 - 1];
-    const dir = dirKeys[choice - 1];
-    const menu1Text = labels[`Menu1${cat}` as keyof typeof labels];
-    const menu2Text = labels[`Menu2${cat}${dir}` as keyof typeof labels];
-    const radioId = this.radioMenuStep1 * 10 + choice;
-    this.radioMenuOpen = false;
-    this.radioMenuStep1 = 0;
-    return this.sendRadioCommand(radioId, `${menu1Text} ${menu2Text}`);
-  }
-
-  /**
-   * Exact shared/network/NetworkClientMessages.pas:139-141 & NetworkUtils.pas:86-106.
-   */
-  public sendRadioCommand(radioId: number, text: string): boolean {
-    if (!this.isRadioAvailable()) return false;
-    const me = this.getMyPlayer();
-    if (!me) return false;
-    this.pushChat(me.name, me.team, text.trim(), false, true);
-    if (this.radioCooldown <= 0) {
-      this.radioCooldown = 3;
-      sound.playRadio(radioId);
-    }
-    this.emitHud();
-    return true;
-  }
-
-  public pushChat(author: string, team: TeamId, text: string, isSystem = false, isRadio = false): void {
+  public pushChat(author: string, team: TeamId, text: string, isSystem = false): void {
     this.chatMessages.push({
       id: this.nextId++,
       author,
       team,
       text,
       isSystem,
-      isRadio,
       timestamp: performance.now(),
     });
     const chatCap = Math.max(0, Math.min(50, this.config.chatLength ?? 6));
@@ -9588,13 +9525,6 @@ export class SoldatEngine {
         if (arg === '0' || arg === '1') {
           this.uiSniperLine = arg === '1';
           this.config.uiSniperLine = this.uiSniperLine;
-        }
-        break;
-      case 'sv_radio':
-        if (arg === '0' || arg === '1') {
-          this.config.radioEnabled = arg === '1';
-          if (!this.config.radioEnabled) this.closeRadioMenu();
-          this.emitHud();
         }
         break;
       case 'r_animations':

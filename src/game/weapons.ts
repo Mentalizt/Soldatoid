@@ -320,8 +320,42 @@ export function getWeaponKillName(id: WeaponId, realistic = false): string {
   return getWeaponDef(id, realistic).name;
 }
 
+// Exact OpenSoldat WeaponNumExternalToInternal mapping for txt/weaponnames.txt (Client.pas:379-380, Weapons.pas:81-108, 1478-1489)
+const WEAPON_NAMES_TXT_ORDER: WeaponId[] = [
+  'colt',     // 0  -> COLT_NUM = 0
+  'eagle',    // 1  -> EAGLE_NUM = 1
+  'mp5',      // 2  -> MP5_NUM = 2
+  'ak74',     // 3  -> AK74_NUM = 3
+  'steyr',    // 4  -> STEYRAUG_NUM = 4
+  'spas12',   // 5  -> SPAS12_NUM = 5
+  'ruger',    // 6  -> RUGER77_NUM = 6
+  'm79',      // 7  -> M79_NUM = 7
+  'barrett',  // 8  -> BARRETT_NUM = 8
+  'm249',     // 9  -> M249_NUM = 9
+  'minigun',  // 10 -> MINIGUN_NUM = 10
+  'flamer',   // 11 -> FLAMER_NUM = 14
+  'bow',      // 12 -> BOW_NUM = 15
+  'bow2',     // 13 -> BOW2_NUM = 16
+  'knife',    // 14 -> KNIFE_NUM = 11
+  'chainsaw', // 15 -> CHAINSAW_NUM = 12
+  'law',      // 16 -> LAW_NUM = 13
+];
+
+export function parseWeaponNamesTxt(text: string): Partial<Record<WeaponId, string>> {
+  const result: Partial<Record<WeaponId, string>> = {};
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (let i = 0; i < WEAPON_NAMES_TXT_ORDER.length && i < lines.length; i++) {
+    const name = lines[i].trim();
+    if (name) {
+      result[WEAPON_NAMES_TXT_ORDER[i]] = name;
+    }
+  }
+  return result;
+}
+
 let customNormalOverrides: Partial<Record<WeaponId, Partial<WeaponDef>>> = {};
 let customRealisticOverrides: Partial<Record<WeaponId, Partial<WeaponDef>>> = {};
+let customDisplayNames: Partial<Record<WeaponId, string>> = {};
 
 export function setWeaponIniOverrides(
   normal?: Partial<Record<WeaponId, Partial<WeaponDef>>>,
@@ -331,16 +365,27 @@ export function setWeaponIniOverrides(
   if (realistic) customRealisticOverrides = realistic;
 }
 
+export function setWeaponDisplayNames(names: Partial<Record<WeaponId, string>>): void {
+  customDisplayNames = { ...names };
+}
+
 export function clearWeaponIniOverrides(): void {
   customNormalOverrides = {};
   customRealisticOverrides = {};
+  customDisplayNames = {};
 }
 
 function getRawWeaponDef(id: WeaponId, realistic: boolean): WeaponDef {
   const base = BASE_NORMAL[id];
   const normalCustom = customNormalOverrides[id];
+  const displayName = customDisplayNames[id];
   if (!realistic) {
-    return normalCustom ? { ...base, ...normalCustom } : base;
+    if (!normalCustom && !displayName) return base;
+    return {
+      ...base,
+      ...(normalCustom ?? {}),
+      ...(displayName ? { name: displayName } : {}),
+    };
   }
 
   const realCustom = customRealisticOverrides[id];
@@ -349,6 +394,7 @@ function getRawWeaponDef(id: WeaponId, realistic: boolean): WeaponDef {
     ...(normalCustom ?? {}),
     ...(REALISTIC_OVERRIDES[id] ?? {}),
     ...(realCustom ?? {}),
+    ...(displayName ? { name: displayName } : {}),
   };
 }
 

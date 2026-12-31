@@ -59,7 +59,7 @@ class SoundEngine {
   }
 
   public registerCustomSound(stem: string, data: ArrayBuffer): void {
-    const key = stem.toLowerCase();
+    const key = stem.replace(/\\/g, '/').toLowerCase();
     this.rawSoundBytes.set(key, data.slice(0));
     this.decodedSounds.delete(key);
     if (this.ctx) {
@@ -610,26 +610,24 @@ class SoundEngine {
     this.playCustom(['piss'], Math.min(1, attenuation) * 0.6);
   }
 
-  /**
-   * Exact shared/network/NetworkUtils.pas:96-106 & client/Sound.pas:373-381
-   * radio/efcup.wav .. radio/esdown.wav
-   */
-  public playRadio(radioId: number): void {
-    const map: Record<number, string> = {
-      11: 'efcup',
-      12: 'efcmid',
-      13: 'efcdown',
-      21: 'ffcup',
-      22: 'ffcmid',
-      23: 'ffcdown',
-      31: 'esup',
-      32: 'esmid',
-      33: 'esdown',
-    };
-    const key = map[radioId];
-    if (key) {
-      this.playCustom([key, `radio/${key}`], 0.85);
-    }
+  public playRespawnMusic(): void {
+    this.playCustom(['wermusic'], 0.7);
+  }
+
+  public playScope(): void {
+    this.playCustom(['scope'], 0.6);
+  }
+
+  public playScopeRun(): void {
+    this.playCustom(['scoperun'], 0.5);
+  }
+
+  public playScopeBack(): void {
+    this.playCustom(['scopeback'], 0.6);
+  }
+
+  public playSignal(): void {
+    this.playCustom(['signal'], 0.7);
   }
 }
 

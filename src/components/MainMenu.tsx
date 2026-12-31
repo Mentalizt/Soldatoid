@@ -221,7 +221,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const currentInfBlueLimitSec = config.infBlueLimitSec ?? 5;
   const currentHtfPointsTimeSec = config.htfPointsTimeSec ?? 5;
   const currentSoundVolume = config.soundVolume ?? 50;
-  const currentMinimapAlpha = config.minimapAlpha ?? 90;
   const currentStatusAlpha = config.statusAlpha ?? 78;
   const currentCameraZoom = config.cameraZoom ?? 0;
   const currentForceBgColor1 = config.forceBgColor1 ?? '#0000ff';
@@ -1152,17 +1151,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     () => onChange({ spectatorMode: !config.spectatorMode }),
                     'bg-[#265eb3] border-[#7fb2ff] text-white'
                   )}
-                  {renderToggleCell(
-                    config.radioEnabled !== false &&
-                      config.mode !== 'ctf' &&
-                      config.mode !== 'inf' &&
-                      config.mode !== 'htf'
-                      ? 'Radio Chat (CTF/INF/HTF)'
-                      : 'Radio Chat',
-                    'Enables/disables radio chat menu (V key / mobile button) in CTF, INF, HTF',
-                    config.radioEnabled !== false,
-                    () => onChange({ radioEnabled: config.radioEnabled === false })
-                  )}
                 </div>
               </section>
 
@@ -1434,84 +1422,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1">
                   <div className="bg-[#080808] border border-white/15 px-2 py-1 flex flex-col justify-between gap-0.5">
                     <div className="flex items-center justify-between text-[11px] gap-1">
-                      <span className="text-[#ece8da] font-semibold truncate">
-                        {config.renderUi === false
-                          ? 'Minimap Alpha (UI Off)'
-                          : currentMinimapAlpha === 0
-                            ? 'Minimap Alpha (Hidden)'
-                            : 'Minimap Alpha'}
-                      </span>
-                      <span className="font-mono-hud tabular-nums text-[#ffe8a3]">{currentMinimapAlpha}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={currentMinimapAlpha}
-                      onChange={(e) => onChange({ minimapAlpha: Number(e.target.value) })}
-                      className="w-full accent-[#e07d2a] cursor-pointer h-5"
-                    />
-                  </div>
-
-                  <div className="bg-[#080808] border border-white/15 px-2 py-1 flex flex-col justify-between gap-0.5">
-                    <div className="flex items-center justify-between text-[11px] gap-1">
-                      <span className="text-[#ece8da] font-semibold truncate">Minimap X</span>
-                      <span className="font-mono-hud tabular-nums text-[#ffe8a3] flex items-center gap-1 shrink-0">
-                        {config.minimapPosX !== undefined ? config.minimapPosX : 'Auto'}
-                        {config.minimapPosX !== undefined && (
-                          <button
-                            type="button"
-                            onClick={() => onChange({ minimapPosX: undefined })}
-                            title="Reset minimap X"
-                            className="text-[9px] text-[#9aa898] hover:text-white cursor-pointer"
-                          >
-                            ×
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={640}
-                      step={5}
-                      value={config.minimapPosX ?? 285}
-                      onChange={(e) => onChange({ minimapPosX: Number(e.target.value) })}
-                      className="w-full accent-[#e07d2a] cursor-pointer h-5"
-                    />
-                  </div>
-
-                  <div className="bg-[#080808] border border-white/15 px-2 py-1 flex flex-col justify-between gap-0.5">
-                    <div className="flex items-center justify-between text-[11px] gap-1">
-                      <span className="text-[#ece8da] font-semibold truncate">Minimap Y</span>
-                      <span className="font-mono-hud tabular-nums text-[#ffe8a3] flex items-center gap-1 shrink-0">
-                        {config.minimapPosY !== undefined ? config.minimapPosY : 'Auto'}
-                        {config.minimapPosY !== undefined && (
-                          <button
-                            type="button"
-                            onClick={() => onChange({ minimapPosY: undefined })}
-                            title="Reset minimap Y"
-                            className="text-[9px] text-[#9aa898] hover:text-white cursor-pointer"
-                          >
-                            ×
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={480}
-                      step={5}
-                      value={config.minimapPosY ?? 5}
-                      onChange={(e) => onChange({ minimapPosY: Number(e.target.value) })}
-                      className="w-full accent-[#e07d2a] cursor-pointer h-5"
-                    />
-                  </div>
-
-                  <div className="bg-[#080808] border border-white/15 px-2 py-1 flex flex-col justify-between gap-0.5">
-                    <div className="flex items-center justify-between text-[11px] gap-1">
                       <span className="text-[#ece8da] font-semibold truncate">Camera Zoom</span>
                       <span className="font-mono-hud tabular-nums text-[#ffe8a3] shrink-0">
                         {currentCameraZoom === 0 ? 'Normal' : -currentCameraZoom > 0 ? `+${Math.round(-currentCameraZoom * 100)}%` : `${Math.round(-currentCameraZoom * 100)}%`}
@@ -1617,12 +1527,6 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     () => onChange({ showPlayerIndicator: config.showPlayerIndicator === false })
                   )}
                   {renderToggleCell(
-                    'Minimap Locations',
-                    'Enables/disables drawing player and object location indicators on minimap',
-                    config.minimapLocations !== false,
-                    () => onChange({ minimapLocations: config.minimapLocations === false })
-                  )}
-                  {renderToggleCell(
                     'Bonus Colors',
                     'Show bonus screen color overlay',
                     config.bonusColors !== false,
@@ -1654,7 +1558,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   )}
                   {renderToggleCell(
                     'Render UI',
-                    'Show canvas HUD overlays, minimap, and crosshair',
+                    'Show canvas HUD overlays and crosshair',
                     config.renderUi !== false,
                     () => onChange({ renderUi: config.renderUi === false })
                   )}

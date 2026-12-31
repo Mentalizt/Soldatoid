@@ -2,13 +2,12 @@ import JSZip from 'jszip';
 import { sound } from './audio';
 import { parseBotFile, type ParsedBotProfile } from './botParser';
 import { clearCustomMaps, MAPS, registerCustomMap, reorderMapsByList } from './maps';
-import { DEFAULT_RADIO_MENU } from './constants';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile, type PoaAnimation } from './poaParser';
 import { parsePoFile, type PoObject } from './poParser';
 import { decodeTgaToCanvas, type TgaColorKey } from './tgaDecoder';
 import type { MapDef, WeaponDef, WeaponId } from './types';
-import { clearWeaponIniOverrides, setWeaponIniOverrides } from './weapons';
+import { clearWeaponIniOverrides, parseWeaponNamesTxt, setWeaponDisplayNames, setWeaponIniOverrides } from './weapons';
 
 export interface AnimatedFrame {
   canvas: HTMLCanvasElement;
@@ -21,8 +20,6 @@ export interface AnimatedScenery {
   width: number;
   height: number;
 }
-
-export type RadioMenuLabels = Record<keyof typeof DEFAULT_RADIO_MENU, string>;
 
 export type AssetCategory =
   | 'map'
@@ -38,8 +35,8 @@ export type AssetCategory =
   | 'mapsList'
   | 'weaponsIni'
   | 'weaponsRealisticIni'
-  | 'modIni'
-  | 'radioMenuIni';
+  | 'weaponNames'
+  | 'modIni';
 
 interface StoredAssetRecord {
   path: string;
@@ -47,6 +44,7 @@ interface StoredAssetRecord {
   category: AssetCategory;
   data: ArrayBuffer;
   size: number;
+  order?: number;
 }
 
 export interface AssetPackSummary {
@@ -63,6 +61,7 @@ export interface AssetPackSummary {
   poCount: number;
   hasWeaponsIni: boolean;
   hasWeaponsRealisticIni: boolean;
+  hasWeaponNames: boolean;
   hasModIni: boolean;
   scaleOverrideCount: number;
   totalBytes: number;
@@ -94,6 +93,7 @@ const KNOWN_ROOT_DIRS = [
   'bots/',
   'maps/',
   'configs/',
+  'txt/',
 ];
 
 // Exact FF000000 (black) color-keyed assets from shared/gfx.inc.in
@@ -128,7 +128,6 @@ const TEXTURE_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const PATTERN_CACHE = new Map<string, CanvasPattern | null>();
 const SCENERY_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const SCENERY_ANIM_CACHE = new Map<string, AnimatedScenery>();
-let radioMenuLabels: RadioMenuLabels = { ...DEFAULT_RADIO_MENU };
 const WEAPON_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const GOSTEK_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
 const INTERFACE_GFX_CACHE = new Map<string, HTMLImageElement | HTMLCanvasElement>();
@@ -151,7 +150,9 @@ const IMAGE_RAW_PATH = new WeakMap<HTMLImageElement | HTMLCanvasElement, string>
 let mapsListOrder: string[] = [];
 let hasWeaponsIni = false;
 let hasWeaponsRealisticIni = false;
+let hasWeaponNames = false;
 let hasModIni = false;
+let nextImportOrder = 0;
 const ASSET_SIZES = new Map<string, number>();
 let totalBytes = 0;
 let listeners: Array<() => void> = [];
@@ -185,8 +186,8 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-async function dbPutMany(records: StoredAssetRecord[]): Promise<void> {
-  if (records.length === 0) return;
+async function dbPutMany(records: StoredAssetRecord[]): Promise<string | null> {
+  if (records.length === 0) return null;
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -197,8 +198,11 @@ async function dbPutMany(records: StoredAssetRecord[]): Promise<void> {
       tx.onerror = () => reject(tx.error);
     });
     db.close();
-  } catch {
-    // Quota errors ignored; session memory still works
+    return null;
+  } catch (err) {
+    const msg = `Storage save failed: ${err instanceof Error ? err.message : 'IndexedDB quota exceeded'}`;
+    console.warn('[AssetPack]', msg);
+    return msg;
   }
 }
 
@@ -284,8 +288,8 @@ function classifyPath(rawPath: string): AssetCategory | null {
   if (name === 'mapslist.txt') return 'mapsList';
   if (name === 'weapons_realistic.ini') return 'weaponsRealisticIni';
   if (name === 'weapons.ini') return 'weaponsIni';
+  if (name === 'weaponnames.txt' && hasDirSegment(norm, 'txt/')) return 'weaponNames';
   if (name === 'mod.ini') return 'modIni';
-  if (name === 'radiomenu-default.ini' || name === 'radiomenu.ini') return 'radioMenuIni';
 
   if (/\.(wav|ogg|mp3)$/.test(name)) return 'sound';
 
@@ -495,8 +499,9 @@ export function parseWeaponsIni(text: string): Partial<Record<WeaponId, Partial<
   let infoVersion = '';
 
   for (const rawLine of text.split(/\r?\n/)) {
-    const line = stripInlineComment(rawLine);
-    if (!line) continue;
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith(';')) continue;
+    const line = trimmed;
 
     if (line.startsWith('[') && line.endsWith(']')) {
       const section = line.slice(1, -1).trim().toLowerCase();
@@ -631,17 +636,6 @@ export function decodeIniText(buf: ArrayBuffer): string {
   }
 }
 
-function stripInlineComment(line: string): string {
-  const semi = line.indexOf(';');
-  const hash = line.indexOf('#');
-  const slash = line.indexOf('//');
-  let cut = line.length;
-  if (semi !== -1 && semi < cut) cut = semi;
-  if (hash !== -1 && hash < cut) cut = hash;
-  if (slash !== -1 && slash < cut) cut = slash;
-  return line.slice(0, cut).trim();
-}
-
 function getOrCreateModScaleMap(dir: string): Map<string, number> {
   const existing = SCALE_OVERRIDES_MODS.find((m) => m.dir === dir);
   if (existing) return existing.scales;
@@ -687,8 +681,8 @@ export function parseModIni(text: string): {
   let section = '';
 
   for (const rawLine of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    const line = stripInlineComment(rawLine);
-    if (!line) continue;
+    const line = rawLine.trim();
+    if (!line || line.startsWith(';')) continue;
     if (line.startsWith('[') && line.endsWith(']')) {
       section = line.slice(1, -1).trim().toLowerCase();
       continue;
@@ -853,7 +847,16 @@ export function getImageScaleForSprite(
   return getImageScale(relPath ?? fallbackPath, rawPath);
 }
 
-async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; map?: MapDef | null }> {
+function getSoundRelKey(relPath: string, fallbackStem: string): string {
+  if (relPath.startsWith('sfx/')) {
+    return stripExt(relPath.slice('sfx/'.length));
+  }
+  return fallbackStem;
+}
+
+async function applyRecord(
+  rec: StoredAssetRecord
+): Promise<{ applied: boolean; map?: MapDef | null; error?: string }> {
   const relPath = normalizeAssetRelPath(rec.path);
   const stemPath = stripExt(relPath);
   const stem = stripExt(rec.name).toLowerCase();
@@ -869,14 +872,17 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
         if (existingIdx >= 0) IMPORTED_MAPS[existingIdx] = meta;
         else IMPORTED_MAPS.push(meta);
         return { applied: true, map: res.map };
-      } catch {
-        return { applied: false };
+      } catch (err) {
+        return {
+          applied: false,
+          error: `${rec.name}: ${err instanceof Error ? err.message : 'Invalid .pms map'}`,
+        };
       }
     }
     case 'texture': {
       const colorKey = getColorKeyForPath(relPath, 'texture');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
-      if (!img) return { applied: false };
+      if (!img) return { applied: false, error: `${rec.name}: Failed to decode texture image` };
       // Never let lime-keyed textures/edges/* strips overwrite solid map textures in TEXTURE_CACHE
       if (!relPath.startsWith('textures/edges/')) {
         setCacheWithPngPriority(TEXTURE_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
@@ -899,7 +905,7 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
         }
       }
       const img = await loadImageWithKeying(rec.data, rec.name, 'lime');
-      if (!img) return { applied: false };
+      if (!img) return { applied: false, error: `${rec.name}: Failed to decode scenery image` };
       setCacheWithPngPriority(SCENERY_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
       setCacheWithPngPriority(SCENERY_CACHE, stem, img, isPng, stemPath);
       setPathImage(relPath, img, isPng, rec.path);
@@ -908,7 +914,7 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
     case 'weaponGfx': {
       const colorKey = getColorKeyForPath(relPath, 'weaponGfx');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
-      if (!img) return { applied: false };
+      if (!img) return { applied: false, error: `${rec.name}: Failed to decode weapon image` };
       setCacheWithPngPriority(WEAPON_GFX_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
       setCacheWithPngPriority(WEAPON_GFX_CACHE, stem, img, isPng, stemPath);
       setPathImage(relPath, img, isPng, rec.path);
@@ -917,7 +923,7 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
     case 'gostekGfx': {
       const colorKey = getColorKeyForPath(relPath, 'gostekGfx');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
-      if (!img) return { applied: false };
+      if (!img) return { applied: false, error: `${rec.name}: Failed to decode character image` };
       // Keep base gostek-gfx/ sprites separate from team2/ and ranny/ subdirectories
       const isBaseGostek = !stemPath.includes('/team2/') && !stemPath.includes('/ranny/');
       if (isBaseGostek) {
@@ -930,7 +936,7 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
     case 'interfaceGfx': {
       const colorKey = getColorKeyForPath(relPath, 'interfaceGfx');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
-      if (!img) return { applied: false };
+      if (!img) return { applied: false, error: `${rec.name}: Failed to decode interface image` };
       if (relPath.startsWith('sparks-gfx/')) {
         setCacheWithPngPriority(SPARKS_GFX_CACHE, stemPath.replace(/^sparks-gfx\//, ''), img, isPng, stemPath);
       } else if (relPath.startsWith('objects-gfx/') || relPath.startsWith('textures/objects/')) {
@@ -957,9 +963,10 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
       return { applied: true };
     }
     case 'sound': {
-      if (rec.data.byteLength === 0) return { applied: false };
-      sound.registerCustomSound(stem, rec.data);
-      SOUND_KEYS.add(stem);
+      if (rec.data.byteLength === 0) return { applied: false, error: `${rec.name}: Empty audio file` };
+      const sfxKey = getSoundRelKey(relPath, stem);
+      sound.registerCustomSound(sfxKey, rec.data);
+      SOUND_KEYS.add(sfxKey);
       return { applied: true };
     }
     case 'bot': {
@@ -970,21 +977,24 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
         if (idx >= 0) BOT_PROFILES[idx] = profile;
         else BOT_PROFILES.push(profile);
         return { applied: true };
-      } catch {
-        return { applied: false };
+      } catch (err) {
+        return {
+          applied: false,
+          error: `${rec.name}: ${err instanceof Error ? err.message : 'Invalid .bot file'}`,
+        };
       }
     }
     case 'poa': {
       const text = decodeIniText(rec.data);
       const anim = parsePoaFile(text, rec.name);
-      if (!anim) return { applied: false };
+      if (!anim) return { applied: false, error: `${rec.name}: Invalid .poa animation` };
       POA_CACHE.set(anim.name, anim);
       return { applied: true };
     }
     case 'po': {
       const text = decodeIniText(rec.data);
       const obj = parsePoFile(text, rec.name);
-      if (!obj) return { applied: false };
+      if (!obj) return { applied: false, error: `${rec.name}: Invalid .po object` };
       PO_CACHE.set(obj.name, obj);
       return { applied: true };
     }
@@ -1002,24 +1012,45 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
       try {
         const text = decodeIniText(rec.data);
         const parsed = parseWeaponsIni(text);
-        if (Object.keys(parsed).length === 0) return { applied: false };
+        if (Object.keys(parsed).length === 0) return { applied: false, error: `${rec.name}: No weapon overrides found` };
         setWeaponIniOverrides(parsed, undefined);
         hasWeaponsIni = true;
         return { applied: true };
-      } catch {
-        return { applied: false };
+      } catch (err) {
+        return {
+          applied: false,
+          error: `${rec.name}: ${err instanceof Error ? err.message : 'Invalid weapons.ini'}`,
+        };
       }
     }
     case 'weaponsRealisticIni': {
       try {
         const text = decodeIniText(rec.data);
         const parsed = parseWeaponsIni(text);
-        if (Object.keys(parsed).length === 0) return { applied: false };
+        if (Object.keys(parsed).length === 0) return { applied: false, error: `${rec.name}: No weapon overrides found` };
         setWeaponIniOverrides(undefined, parsed);
         hasWeaponsRealisticIni = true;
         return { applied: true };
-      } catch {
-        return { applied: false };
+      } catch (err) {
+        return {
+          applied: false,
+          error: `${rec.name}: ${err instanceof Error ? err.message : 'Invalid weapons_realistic.ini'}`,
+        };
+      }
+    }
+    case 'weaponNames': {
+      try {
+        const text = decodeIniText(rec.data);
+        const parsed = parseWeaponNamesTxt(text);
+        if (Object.keys(parsed).length === 0) return { applied: false, error: `${rec.name}: Empty weaponnames.txt` };
+        setWeaponDisplayNames(parsed);
+        hasWeaponNames = true;
+        return { applied: true };
+      } catch (err) {
+        return {
+          applied: false,
+          error: `${rec.name}: ${err instanceof Error ? err.message : 'Invalid weaponnames.txt'}`,
+        };
       }
     }
     case 'modIni': {
@@ -1027,12 +1058,8 @@ async function applyRecord(rec: StoredAssetRecord): Promise<{ applied: boolean; 
       registerModIniData(rec.path, text);
       return { applied: true };
     }
-    case 'radioMenuIni': {
-      const text = decodeIniText(rec.data);
-      const parsed = parseRadioMenuIni(text);
-      radioMenuLabels = { ...DEFAULT_RADIO_MENU, ...parsed };
-      return { applied: true };
-    }
+    default:
+      return { applied: false };
   }
 }
 
@@ -1077,7 +1104,19 @@ export function restoreAssetPack(
 
   restorePromise = (async () => {
     const rows = await dbGetAll();
-    rows.sort((a, b) => getEntryPriority(a.path) - getEntryPriority(b.path));
+    let maxOrder = -1;
+    for (const r of rows) {
+      if (typeof r.order === 'number' && r.order > maxOrder) maxOrder = r.order;
+    }
+    nextImportOrder = maxOrder + 1;
+    rows.sort((a, b) => {
+      const prioDiff = getEntryPriority(a.path) - getEntryPriority(b.path);
+      if (prioDiff !== 0) return prioDiff;
+      const ao = typeof a.order === 'number' ? a.order : -1;
+      const bo = typeof b.order === 'number' ? b.order : -1;
+      if (ao !== bo) return ao - bo;
+      return a.path.localeCompare(b.path);
+    });
     ASSET_SIZES.clear();
     totalBytes = 0;
     const total = rows.length;
@@ -1087,10 +1126,13 @@ export function restoreAssetPack(
     const batchSize = 20;
     for (let i = 0; i < total; i++) {
       const rec = rows[i];
+      if (!rec) continue;
       const res = await applyRecord(rec);
-      if (res.applied) {
+      if (res?.applied) {
         const normPath = rec.path.replace(/\\/g, '/').toLowerCase();
         recordAssetSize(normPath, rec.size);
+      } else if (res?.error) {
+        console.warn('[AssetPack]', res.error);
       }
       if (i + 1 === total || (i + 1) % batchSize === 0) {
         emitProgress({ done: i + 1, total, current: '' });
@@ -1118,9 +1160,10 @@ export function restoreAssetPack(
 export async function importGameFiles(
   fileList: FileList | File[],
   onProgress?: (p: ImportProgress) => void
-): Promise<{ imported: number; firstMapId?: string; skipped: number }> {
+): Promise<{ imported: number; firstMapId?: string; skipped: number; errors: string[] }> {
   const files = Array.from(fileList);
   const recordsToSave: StoredAssetRecord[] = [];
+  const errors: string[] = [];
   let imported = 0;
   let skipped = 0;
   let firstMapId: string | undefined;
@@ -1152,7 +1195,14 @@ export async function importGameFiles(
         zip.forEach((zipPath, entry) => {
           if (entry.dir) return;
           const cat = classifyPath(zipPath);
-          if (!cat) return;
+          if (!cat) {
+            const normZip = zipPath.replace(/\\/g, '/').toLowerCase();
+            const entryName = baseName(normZip);
+            if (entryName && !entryName.startsWith('.') && !hasDirSegment(normZip, '__macosx/')) {
+              skipped++;
+            }
+            return;
+          }
           entries.push({
             path: zipPath,
             name: baseName(zipPath),
@@ -1207,9 +1257,11 @@ export async function importGameFiles(
         category: cat,
         data,
         size: data.byteLength,
+        order: nextImportOrder++,
       };
       const res = await applyRecord(rec);
       if (!res.applied) {
+        if (res.error) errors.push(res.error);
         skipped++;
         continue;
       }
@@ -1223,7 +1275,8 @@ export async function importGameFiles(
       }
       recordAssetSize(normPath, rec.size);
       imported++;
-    } catch {
+    } catch (err) {
+      errors.push(`${entry.name}: ${err instanceof Error ? err.message : 'Failed to read file'}`);
       skipped++;
     }
   }
@@ -1237,11 +1290,12 @@ export async function importGameFiles(
   }
 
   if (recordsToSave.length > 0) {
-    await dbPutMany(recordsToSave);
+    const saveError = await dbPutMany(recordsToSave);
+    if (saveError) errors.push(saveError);
     notify();
   }
 
-  return { imported, firstMapId, skipped };
+  return { imported, firstMapId, skipped, errors };
 }
 
 export async function clearAssetPack(): Promise<void> {
@@ -1250,7 +1304,6 @@ export async function clearAssetPack(): Promise<void> {
   PATTERN_CACHE.clear();
   SCENERY_CACHE.clear();
   SCENERY_ANIM_CACHE.clear();
-  radioMenuLabels = { ...DEFAULT_RADIO_MENU };
   WEAPON_GFX_CACHE.clear();
   GOSTEK_GFX_CACHE.clear();
   INTERFACE_GFX_CACHE.clear();
@@ -1268,7 +1321,9 @@ export async function clearAssetPack(): Promise<void> {
   mapsListOrder = [];
   hasWeaponsIni = false;
   hasWeaponsRealisticIni = false;
+  hasWeaponNames = false;
   hasModIni = false;
+  nextImportOrder = 0;
   ASSET_SIZES.clear();
   totalBytes = 0;
   while (OBJECT_URLS.length > 0) {
@@ -1283,7 +1338,11 @@ export async function clearAssetPack(): Promise<void> {
 }
 
 export function getAssetSummary(): AssetPackSummary {
-  const uniqueTex = new Set<object>(TEXTURE_CACHE.values()).size;
+  const uniqueTexSet = new Set<object>(TEXTURE_CACHE.values());
+  for (const [k, v] of PATH_IMAGE_CACHE.entries()) {
+    if (k.startsWith('textures/edges/')) uniqueTexSet.add(v.img);
+  }
+  const uniqueTex = uniqueTexSet.size;
   const uniqueScenery = new Set<object>(SCENERY_CACHE.values()).size;
   const uniqueWep = new Set<object>(WEAPON_GFX_CACHE.values()).size;
   const uniqueGostekSet = new Set<object>();
@@ -1315,6 +1374,7 @@ export function getAssetSummary(): AssetPackSummary {
       PO_CACHE.size +
       (hasWeaponsIni ? 1 : 0) +
       (hasWeaponsRealisticIni ? 1 : 0) +
+      (hasWeaponNames ? 1 : 0) +
       (hasModIni ? 1 : 0),
     maps: [...IMPORTED_MAPS],
     textureCount: uniqueTex,
@@ -1328,6 +1388,7 @@ export function getAssetSummary(): AssetPackSummary {
     poCount: PO_CACHE.size,
     hasWeaponsIni,
     hasWeaponsRealisticIni,
+    hasWeaponNames,
     hasModIni,
     scaleOverrideCount,
     totalBytes,
@@ -1540,32 +1601,6 @@ export function pickAnimatedSceneryFrame(
     idx++;
   }
   return { frame: anim.frames[idx].canvas, frameIndex: idx };
-}
-
-export function parseRadioMenuIni(text: string): Partial<RadioMenuLabels> {
-  const out: Partial<RadioMenuLabels> = {};
-  let inOptions = false;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith(';') || line.startsWith('#')) continue;
-    if (line.startsWith('[') && line.endsWith(']')) {
-      inOptions = line.slice(1, -1).trim().toUpperCase() === 'OPTIONS';
-      continue;
-    }
-    if (!inOptions) continue;
-    const eq = line.indexOf('=');
-    if (eq <= 0) continue;
-    const k = line.slice(0, eq).trim() as keyof RadioMenuLabels;
-    const v = line.slice(eq + 1).trim();
-    if (k in DEFAULT_RADIO_MENU && v) {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
-export function getRadioMenuLabels(): RadioMenuLabels {
-  return radioMenuLabels;
 }
 
 export function setSceneryAnimationForTest(name: string, anim: AnimatedScenery | null): void {

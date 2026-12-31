@@ -229,6 +229,7 @@ export const KILL_MESSAGE_COLOR = '#ea3530'; // $FFEA3530
 export const DIE_MESSAGE_COLOR = '#c53025'; // $FFC53025
 export const CAPTURE_MESSAGE_COLOR = '#77d334'; // $FF77D334
 export const BONUS_MESSAGE_COLOR = '#ef3121'; // $FFEF3121
+export const DEFAULT_MESSAGE_COLOR = '#ccffaa'; // $EECCFFAA
 export const ALPHA_MESSAGE_COLOR = '#df3131'; // $FFDF3131
 export const BRAVO_MESSAGE_COLOR = '#3131df'; // $FF3131DF
 export const CHARLIE_MESSAGE_COLOR = '#dfdf31'; // $FFDFDF31
@@ -236,28 +237,11 @@ export const DELTA_MESSAGE_COLOR = '#31df31'; // $FF31DF31
 export const RETURN_MESSAGE_COLOR = '#71a331'; // $FF71A331
 
 export const TEAM_COLORS = {
-  0: { primary: '#d89b32', light: '#f4c76c', dark: '#7c5514', name: 'FFA' },
-  1: { primary: '#df3131', light: '#ff7070', dark: '#6d1616', name: 'ALPHA' },
-  2: { primary: '#3131df', light: '#74a8ff', dark: '#15346d', name: 'BRAVO' },
-  3: { primary: '#dfdf31', light: '#f4f470', dark: '#6d6d16', name: 'CHARLIE' },
-  4: { primary: '#31df31', light: '#74ff74', dark: '#166d16', name: 'DELTA' },
-} as const;
-
-// Exact opensoldat/base/shared/txt/radiomenu-default.ini [OPTIONS] & InterfaceGraphics.pas:1798
-export const RADIO_GAME_MODES = ['ctf', 'inf', 'htf'] as const;
-export const DEFAULT_RADIO_MENU = {
-  Menu1EFC: 'Enemy flagger',
-  Menu2EFCU: 'up!',
-  Menu2EFCM: 'middle!',
-  Menu2EFCD: 'down!',
-  Menu1FFC: 'Friendly flagger',
-  Menu2FFCU: 'up!',
-  Menu2FFCM: 'middle!',
-  Menu2FFCD: 'down!',
-  Menu1ES: 'Enemy spotted',
-  Menu2ESU: 'up!',
-  Menu2ESM: 'middle!',
-  Menu2ESD: 'down!',
+  0: { primary: DEFAULT_MESSAGE_COLOR, name: 'FFA' },
+  1: { primary: ALPHA_MESSAGE_COLOR, name: 'ALPHA' },
+  2: { primary: BRAVO_MESSAGE_COLOR, name: 'BRAVO' },
+  3: { primary: CHARLIE_MESSAGE_COLOR, name: 'CHARLIE' },
+  4: { primary: DELTA_MESSAGE_COLOR, name: 'DELTA' },
 } as const;
 
 export const DEFAULT_CONFIG = {
@@ -283,7 +267,6 @@ export const DEFAULT_CONFIG = {
   soundVolume: 50,
   explosionEffect: false,
   distantBattle: false,
-  minimapAlpha: 90,
   statusAlpha: 78,
   forceBg: false,
   forceBgColor1: '#0000ff',
@@ -338,7 +321,6 @@ export const DEFAULT_CONFIG = {
   killFeedLength: 15,
   survivalClearWeapons: false,
   teamColors: true,
-  minimapLocations: true,
   bonusColors: true,
   renderBackground: true,
   textureFilter: 2 as const,
@@ -348,5 +330,4 @@ export const DEFAULT_CONFIG = {
   botBalance: false,
   spectatorMode: false,
   animations: true,
-  radioEnabled: true,
 };

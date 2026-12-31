@@ -43,7 +43,6 @@ export const App: React.FC = () => {
   const configRef = useRef<GameConfig>(config);
   configRef.current = config;
   const prevSoundVolRef = useRef<number>((config.soundVolume ?? 50) > 0 ? (config.soundVolume ?? 50) : 50);
-  const prevMinimapAlphaRef = useRef<number>((config.minimapAlpha ?? 90) > 0 ? (config.minimapAlpha ?? 90) : 90);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [assetReady, setAssetReady] = useState(false);
   const [restoreProgress, setRestoreProgress] = useState<ImportProgress | null>(null);
@@ -186,8 +185,6 @@ export const App: React.FC = () => {
         e.preventDefault();
         if (commandMenuOpenRef.current) {
           setCommandMenuOpen(false);
-        } else if (eng.radioMenuOpen) {
-          eng.closeRadioMenu();
         } else if (eng.weaponMenuOpen) {
           eng.toggleWeaponMenu(false);
         } else if (eng.phase === 'playing') {
@@ -209,22 +206,6 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (code === 'KeyM' && eng.phase === 'playing') {
-        const cur = eng.config.minimapAlpha ?? 90;
-        const nextAlpha = cur > 0 ? 0 : prevMinimapAlphaRef.current;
-        if (cur > 0) prevMinimapAlphaRef.current = cur;
-        eng.setConfig({ minimapAlpha: nextAlpha });
-        const synced = { ...configRef.current, minimapAlpha: nextAlpha };
-        configRef.current = synced;
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(synced));
-        } catch {
-          // ignore
-        }
-        setConfig(synced);
-        return;
-      }
-
       if (eng.phase !== 'playing' || eng.chatOpen) return;
 
       if (eng.isSpectating()) {
@@ -238,19 +219,6 @@ export const App: React.FC = () => {
           eng.cycleSpectateTarget(1);
           return;
         }
-      }
-
-      if (code === 'KeyV' && !e.repeat && eng.isRadioAvailable()) {
-        e.preventDefault();
-        eng.toggleRadioMenu();
-        return;
-      }
-
-      if (eng.radioMenuOpen && (code === 'Digit1' || code === 'Digit2' || code === 'Digit3')) {
-        e.preventDefault();
-        const choice = (code === 'Digit1' ? 1 : code === 'Digit2' ? 2 : 3) as 1 | 2 | 3;
-        eng.selectRadioOption(choice);
-        return;
       }
 
       if (code === 'KeyT') {
@@ -660,8 +628,6 @@ export const App: React.FC = () => {
           onSelectSpectateTarget={(id) => engineRef.current?.setSpectateTarget(id)}
           onCycleSpectateTarget={(dir) => engineRef.current?.cycleSpectateTarget(dir)}
           onResetSpectatePan={() => engineRef.current?.resetSpectatePan()}
-          onSelectRadioOption={(choice) => engineRef.current?.selectRadioOption(choice)}
-          onCloseRadioMenu={() => engineRef.current?.closeRadioMenu()}
         />
       )}
 
@@ -670,9 +636,6 @@ export const App: React.FC = () => {
           inputRef={inputRef}
           onSmartUse={handleSmartUse}
           hasJetFuel={hud.player.jetFuel > 0}
-          radioAvailable={Boolean(hud.radioAvailable)}
-          radioOpen={Boolean(hud.radioMenuOpen)}
-          onToggleRadio={() => engineRef.current?.toggleRadioMenu()}
         />
       )}
 

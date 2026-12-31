@@ -171,12 +171,18 @@ export function renderGame(
 
   // Exact client/GameRendering.pas:1010-1058 draw order:
   // 1. Background polys (BACKPOLY: 24, 25)
+  if (map.polys !== lastRenderedPolys) {
+    SHADED_POLY_CACHE.clear();
+    lastRenderedPolys = map.polys;
+  }
   const mapTexImg = getTextureImage(map.textureName);
   const mapTexPattern = getTexturePattern(ctx, map.textureName);
   const edgeTexImg = engine.config.smoothEdges ? getEdgeTextureImage(map.textureName) : null;
+  const texFilter = engine.config.textureFilter ?? 2;
+  const seamWidth = Math.min(2, Math.max(0.15, 0.7 * invZoom));
   for (const poly of map.polys) {
     if (isBackgroundPolyType(poly.type) && isPolyInView(poly, viewL, viewR, viewT, viewB)) {
-      drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
+      drawPolygon(ctx, poly, mapTexPattern, mapTexImg, seamWidth, texFilter);
     }
   }
   if (edgeTexImg) {
@@ -184,13 +190,14 @@ export function renderGame(
   }
 
   // Exact GameRendering.pas:1001: if r_animations.Value then UpdateProps(TimeElapsed)
-  if (engine.config.animations !== false) {
+  const animationsEnabled = engine.config.animations !== false;
+  if (animationsEnabled) {
     lastSceneryAnimTimeSec = (engine.ticks + alpha) / TICK_RATE;
   }
 
   // 2. Background .PMS scenery (level 0, exact GameRendering.pas:1018 r_renderbackground)
   if (map.scenery && engine.config.renderBackground !== false) {
-    drawSceneryLayer(ctx, map.scenery, 0, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec);
+    drawSceneryLayer(ctx, map.scenery, 0, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec, animationsEnabled);
   }
 
   // Reusable player lookup map for realistic-mode visibility checks
@@ -541,13 +548,13 @@ export function renderGame(
 
   // 8. Middle .PMS scenery (level 1, exact GameRendering.pas:1040)
   if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 1, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec);
+    drawSceneryLayer(ctx, map.scenery, 1, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec, animationsEnabled);
   }
 
   // 9. Foreground polygons (all non-BACKPOLY including POLY_TYPE_DOESNT = 3, exact GameRendering.pas:1053)
   for (const poly of map.polys) {
     if (!isBackgroundPolyType(poly.type) && isPolyInView(poly, viewL, viewR, viewT, viewB)) {
-      drawPolygon(ctx, poly, mapTexPattern, mapTexImg);
+      drawPolygon(ctx, poly, mapTexPattern, mapTexImg, seamWidth, texFilter);
     }
   }
   if (edgeTexImg) {
@@ -557,7 +564,7 @@ export function renderGame(
 
   // 10. Foreground .PMS scenery (level 2, exact GameRendering.pas:1057)
   if (map.scenery) {
-    drawSceneryLayer(ctx, map.scenery, 2, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec);
+    drawSceneryLayer(ctx, map.scenery, 2, viewL, viewR, viewT, viewB, lastSceneryAnimTimeSec, animationsEnabled);
   }
 
   ctx.restore(); // exit world camera space
@@ -583,14 +590,19 @@ export function renderGame(
     }
   }
 
-  // Offscreen arrows for flags, Rambo bow, and teammates during team play (InterfaceGraphics.pas)
-  if (showUi && engine.phase === 'playing' && me && engine.config.showPlayerIndicator !== false) {
-    drawOffscreenIndicators(ctx, engine, width, height, me, camPose);
+  // Thin aim line from gun hand to aim target on both PC and mobile
+  if (showUi && engine.phase === 'playing' && !engine.weaponMenuOpen && me && me.alive) {
+    drawAimLine(ctx, me, camPose, width, height, mouseX, mouseY, engine.touchMode, alpha);
   }
 
-  // Minimap
-  if (showUi && engine.phase === 'playing' && (engine.config.minimapAlpha ?? 90) > 0) {
-    drawMinimap(ctx, engine, width, height);
+  // Player indicator above own head (InterfaceGraphics.pas:2383-2409 ui_playerindicator)
+  if (showUi && engine.phase === 'playing' && me && me.alive && !engine.isSpectating() && engine.config.showPlayerIndicator !== false) {
+    drawPlayerIndicator(ctx, me, camPose, width, height, engine.ticks, engine.config.survival, alpha);
+  }
+
+  // Offscreen teammate names (or all team names in spectator mode, InterfaceGraphics.pas:1894-1955)
+  if (showUi && engine.phase === 'playing') {
+    drawPlayerNames(ctx, engine, me, camPose, width, height, alpha);
   }
 
   // Custom dynamic OpenSoldat crosshair (desktop mouse only; touch uses directional world-space reticle)
@@ -618,6 +630,27 @@ export function renderGame(
 
 const SCENERY_TINT_CACHE = new Map<string, HTMLCanvasElement>();
 const POLY_AABB_CACHE = new WeakMap<MapPoly, { minX: number; minY: number; maxX: number; maxY: number }>();
+const CSS_RGBA_CACHE = new Map<string, [number, number, number, number]>();
+const TEXTURE_ALPHA_CACHE = new WeakMap<HTMLImageElement | HTMLCanvasElement, boolean>();
+interface BaryCanvasEntry {
+  canvas: HTMLCanvasElement;
+  patCtx: CanvasRenderingContext2D | null;
+  pat: CanvasPattern | null;
+}
+const BARY_CANVAS_CACHE = new Map<string, BaryCanvasEntry>();
+interface ShadedPolyEntry {
+  canvas: HTMLCanvasElement;
+  texImg: HTMLImageElement | HTMLCanvasElement;
+  texFilter: number;
+  isOpaque: boolean;
+  patMatrix: DOMMatrix;
+  patCtx: CanvasRenderingContext2D | null;
+  pat: CanvasPattern | null;
+}
+const SHADED_POLY_CACHE = new Map<MapPoly, ShadedPolyEntry>();
+const MAX_BARY_CACHE = 512;
+const MAX_SHADED_POLY_CACHE = 450;
+let lastRenderedPolys: MapPoly[] | null = null;
 const RENDER_PLAYER_BY_ID = new Map<number, Player>();
 let cachedSkyCtx: CanvasRenderingContext2D | null = null;
 let cachedSkyH = -1;
@@ -651,15 +684,9 @@ function getSkyGradient(
   return grad;
 }
 
-function isPolyInView(
-  poly: MapPoly,
-  viewL: number,
-  viewR: number,
-  viewT: number,
-  viewB: number
-): boolean {
+function getPolyAabb(poly: MapPoly): { minX: number; minY: number; maxX: number; maxY: number } | null {
   const pts = poly.points;
-  if (pts.length < 3) return false;
+  if (pts.length < 3) return null;
   let box = POLY_AABB_CACHE.get(poly);
   if (!box) {
     let minX = pts[0].x;
@@ -677,11 +704,25 @@ function isPolyInView(
     box = { minX, minY, maxX, maxY };
     POLY_AABB_CACHE.set(poly, box);
   }
+  return box;
+}
+
+function isPolyInView(
+  poly: MapPoly,
+  viewL: number,
+  viewR: number,
+  viewT: number,
+  viewB: number
+): boolean {
+  const box = getPolyAabb(poly);
+  if (!box) return false;
   return box.maxX >= viewL && box.minX <= viewR && box.maxY >= viewT && box.minY <= viewB;
 }
 
 export function clearRenderCaches(): void {
   SCENERY_TINT_CACHE.clear();
+  SHADED_POLY_CACHE.clear();
+  BARY_CANVAS_CACHE.clear();
   cachedSkyGrad = null;
 }
 
@@ -748,7 +789,8 @@ function drawSceneryLayer(
   viewR: number,
   viewT: number,
   viewB: number,
-  animTimeSec = 0
+  animTimeSec = 0,
+  animationsEnabled = true
 ): void {
   for (const item of scenery) {
     if (item.level !== level) continue;
@@ -756,7 +798,7 @@ function drawSceneryLayer(
     let img: HTMLImageElement | HTMLCanvasElement | null = null;
     let cacheKey = item.name;
     if (anim) {
-      const picked = pickAnimatedSceneryFrame(anim, animTimeSec, true);
+      const picked = pickAnimatedSceneryFrame(anim, animTimeSec, animationsEnabled);
       img = picked.frame;
       cacheKey = `${item.name}#f${picked.frameIndex}`;
     } else {
@@ -786,6 +828,327 @@ function drawSceneryLayer(
     ctx.drawImage(sprite, 0, 0, w, h);
     ctx.restore();
   }
+}
+
+const BARY_SPAN = 32;
+const BARY_PAD = 6;
+const BARY_DIM = BARY_SPAN + 1 + BARY_PAD * 2; // 45x45 canonical triangle + 18.75% margin
+
+function clampByte(v: number): number {
+  if (v <= 0) return 0;
+  if (v >= 255) return 255;
+  return Math.round(v);
+}
+
+export function parseCssRgba(css: string): [number, number, number, number] {
+  const cached = CSS_RGBA_CACHE.get(css);
+  if (cached) return cached;
+  let res: [number, number, number, number] = [255, 255, 255, 255];
+  const s = css.trim();
+  const m = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(s);
+  if (m) {
+    res = [
+      clampByte(Number(m[1])),
+      clampByte(Number(m[2])),
+      clampByte(Number(m[3])),
+      m[4] !== undefined ? clampByte(Number(m[4]) * 255) : 255,
+    ];
+  } else if (s.startsWith('#')) {
+    const hex = s.slice(1);
+    if (hex.length === 6) {
+      res = [
+        parseInt(hex.slice(0, 2), 16) || 0,
+        parseInt(hex.slice(2, 4), 16) || 0,
+        parseInt(hex.slice(4, 6), 16) || 0,
+        255,
+      ];
+    } else if (hex.length === 3) {
+      res = [
+        parseInt(hex[0] + hex[0], 16) || 0,
+        parseInt(hex[1] + hex[1], 16) || 0,
+        parseInt(hex[2] + hex[2], 16) || 0,
+        255,
+      ];
+    }
+  }
+  if (CSS_RGBA_CACHE.size >= 2048) CSS_RGBA_CACHE.clear();
+  CSS_RGBA_CACHE.set(css, res);
+  return res;
+}
+
+export function sampleBarycentricVertexColor(
+  c0: readonly [number, number, number, number],
+  c1: readonly [number, number, number, number],
+  c2: readonly [number, number, number, number],
+  u: number,
+  v: number
+): [number, number, number, number] {
+  const w0 = 1 - u - v;
+  return [
+    clampByte(w0 * c0[0] + u * c1[0] + v * c2[0]),
+    clampByte(w0 * c0[1] + u * c1[1] + v * c2[1]),
+    clampByte(w0 * c0[2] + u * c1[2] + v * c2[2]),
+    clampByte(w0 * c0[3] + u * c1[3] + v * c2[3]),
+  ];
+}
+
+function getBarycentricEntry(
+  c0: readonly [number, number, number, number],
+  c1: readonly [number, number, number, number],
+  c2: readonly [number, number, number, number],
+  mode: 'rgb' | 'alpha' | 'rgba'
+): BaryCanvasEntry | null {
+  if (typeof document === 'undefined') return null;
+  const key =
+    mode === 'alpha'
+      ? `a|${c0[3]}|${c1[3]}|${c2[3]}`
+      : mode === 'rgb'
+        ? `rgb|${c0[0]},${c0[1]},${c0[2]}|${c1[0]},${c1[1]},${c1[2]}|${c2[0]},${c2[1]},${c2[2]}`
+        : `rgba|${c0.join(',')}|${c1.join(',')}|${c2.join(',')}`;
+  const cached = BARY_CANVAS_CACHE.get(key);
+  if (cached) {
+    BARY_CANVAS_CACHE.delete(key);
+    BARY_CANVAS_CACHE.set(key, cached);
+    return cached;
+  }
+  if (BARY_CANVAS_CACHE.size >= MAX_BARY_CACHE) {
+    const oldest = BARY_CANVAS_CACHE.keys().next().value;
+    if (oldest !== undefined) BARY_CANVAS_CACHE.delete(oldest);
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = BARY_DIM;
+    canvas.height = BARY_DIM;
+    const octx = canvas.getContext('2d');
+    if (!octx) return null;
+    const imgData = octx.createImageData(BARY_DIM, BARY_DIM);
+    const data = imgData.data;
+    let idx = 0;
+    for (let py = 0; py < BARY_DIM; py++) {
+      const v = (py - BARY_PAD) / BARY_SPAN;
+      for (let px = 0; px < BARY_DIM; px++) {
+        const u = (px - BARY_PAD) / BARY_SPAN;
+        const w0 = 1 - u - v;
+        if (mode === 'alpha') {
+          data[idx++] = 255;
+          data[idx++] = 255;
+          data[idx++] = 255;
+          data[idx++] = clampByte(w0 * c0[3] + u * c1[3] + v * c2[3]);
+        } else if (mode === 'rgb') {
+          data[idx++] = clampByte(w0 * c0[0] + u * c1[0] + v * c2[0]);
+          data[idx++] = clampByte(w0 * c0[1] + u * c1[1] + v * c2[1]);
+          data[idx++] = clampByte(w0 * c0[2] + u * c1[2] + v * c2[2]);
+          data[idx++] = 255;
+        } else {
+          data[idx++] = clampByte(w0 * c0[0] + u * c1[0] + v * c2[0]);
+          data[idx++] = clampByte(w0 * c0[1] + u * c1[1] + v * c2[1]);
+          data[idx++] = clampByte(w0 * c0[2] + u * c1[2] + v * c2[2]);
+          data[idx++] = clampByte(w0 * c0[3] + u * c1[3] + v * c2[3]);
+        }
+      }
+    }
+    octx.putImageData(imgData, 0, 0);
+    const entry: BaryCanvasEntry = { canvas, patCtx: null, pat: null };
+    BARY_CANVAS_CACHE.set(key, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function computeBarycentricMatrix(pts: { x: number; y: number }[]): DOMMatrix | null {
+  if (typeof DOMMatrix === 'undefined' || pts.length < 3) return null;
+  const dx1 = pts[1].x - pts[0].x;
+  const dy1 = pts[1].y - pts[0].y;
+  const dx2 = pts[2].x - pts[0].x;
+  const dy2 = pts[2].y - pts[0].y;
+  const cross = dx1 * dy2 - dy1 * dx2;
+  if (!Number.isFinite(cross) || Math.abs(cross) < 1e-4) return null;
+
+  const a = dx1 / BARY_SPAN;
+  const b = dy1 / BARY_SPAN;
+  const c = dx2 / BARY_SPAN;
+  const d = dy2 / BARY_SPAN;
+  const offset = BARY_PAD + 0.5;
+  const e = pts[0].x - offset * (a + c);
+  const f = pts[0].y - offset * (b + d);
+  if (!Number.isFinite(e) || !Number.isFinite(f)) return null;
+  return new DOMMatrix([a, b, c, d, e, f]);
+}
+
+function textureHasAlpha(img: HTMLImageElement | HTMLCanvasElement): boolean {
+  const cached = TEXTURE_ALPHA_CACHE.get(img);
+  if (cached !== undefined) return cached;
+  let hasAlpha = false;
+  if (typeof document !== 'undefined') {
+    try {
+      const iw = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+      const ih = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+      const sw = Math.min(64, Math.max(1, iw));
+      const sh = Math.min(64, Math.max(1, ih));
+      const c = document.createElement('canvas');
+      c.width = sw;
+      c.height = sh;
+      const cctx = c.getContext('2d');
+      if (cctx) {
+        cctx.drawImage(img, 0, 0, sw, sh);
+        const px = cctx.getImageData(0, 0, sw, sh).data;
+        for (let i = 3; i < px.length; i += 4) {
+          if (px[i] < 252) {
+            hasAlpha = true;
+            break;
+          }
+        }
+      }
+    } catch {
+      hasAlpha = false;
+    }
+  }
+  TEXTURE_ALPHA_CACHE.set(img, hasAlpha);
+  return hasAlpha;
+}
+
+function getShadedPolyEntry(
+  poly: MapPoly,
+  texturePattern: CanvasPattern,
+  textureImg: HTMLImageElement | HTMLCanvasElement,
+  uvMatrix: DOMMatrix | null,
+  c0: readonly [number, number, number, number],
+  c1: readonly [number, number, number, number],
+  c2: readonly [number, number, number, number],
+  texFilter: number
+): ShadedPolyEntry | null {
+  if (typeof document === 'undefined' || typeof DOMMatrix === 'undefined') return null;
+  const existing = SHADED_POLY_CACHE.get(poly);
+  if (existing && existing.texImg === textureImg && existing.texFilter === texFilter) {
+    SHADED_POLY_CACHE.delete(poly);
+    SHADED_POLY_CACHE.set(poly, existing);
+    return existing;
+  }
+
+  const iw = textureImg instanceof HTMLImageElement ? textureImg.naturalWidth : textureImg.width;
+  const ih = textureImg instanceof HTMLImageElement ? textureImg.naturalHeight : textureImg.height;
+  if (iw <= 0 || ih <= 0) return null;
+
+  const box = getPolyAabb(poly);
+  if (!box) return null;
+  const w = box.maxX - box.minX;
+  const h = box.maxY - box.minY;
+  if (w <= 0.01 || h <= 0.01) return null;
+
+  const resScale = Math.min(1, 512 / Math.max(w, h));
+  const padWorld = 3 / resScale;
+  const padPx = 3;
+  const cw = Math.max(8, Math.ceil(w * resScale) + padPx * 2);
+  const ch = Math.max(8, Math.ceil(h * resScale) + padPx * 2);
+  const originX = box.minX - padWorld;
+  const originY = box.minY - padWorld;
+  const spanW = cw / resScale;
+  const spanH = ch / resScale;
+
+  if (SHADED_POLY_CACHE.size >= MAX_SHADED_POLY_CACHE) {
+    const oldest = SHADED_POLY_CACHE.keys().next().value;
+    if (oldest !== undefined) SHADED_POLY_CACHE.delete(oldest);
+  }
+
+  try {
+    const off = document.createElement('canvas');
+    off.width = cw;
+    off.height = ch;
+    const octx = off.getContext('2d');
+    if (!octx) return null;
+
+    octx.setTransform(resScale, 0, 0, resScale, padPx - box.minX * resScale, padPx - box.minY * resScale);
+    octx.imageSmoothingEnabled = texFilter !== 1;
+    if (typeof texturePattern.setTransform === 'function') {
+      texturePattern.setTransform(uvMatrix ?? undefined);
+    }
+    octx.fillStyle = texturePattern;
+    octx.fillRect(originX, originY, spanW, spanH);
+
+    const isUniformRgb =
+      c0[0] === c1[0] && c1[0] === c2[0] &&
+      c0[1] === c1[1] && c1[1] === c2[1] &&
+      c0[2] === c1[2] && c1[2] === c2[2];
+    const isWhiteRgb = isUniformRgb && c0[0] === 255 && c0[1] === 255 && c0[2] === 255;
+
+    if (!isWhiteRgb) {
+      octx.save();
+      octx.globalCompositeOperation = 'multiply';
+      octx.imageSmoothingEnabled = true;
+      if (isUniformRgb) {
+        octx.fillStyle = `rgb(${c0[0]}, ${c0[1]}, ${c0[2]})`;
+        octx.fillRect(originX, originY, spanW, spanH);
+      } else {
+        const baryRgb = getBarycentricEntry(c0, c1, c2, 'rgb');
+        const m = computeBarycentricMatrix(poly.points);
+        if (baryRgb && m) {
+          octx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
+          octx.drawImage(baryRgb.canvas, 0, 0);
+        } else {
+          octx.fillStyle = poly.fill;
+          octx.fillRect(originX, originY, spanW, spanH);
+        }
+      }
+      octx.restore();
+
+      if (textureHasAlpha(textureImg)) {
+        octx.save();
+        octx.globalCompositeOperation = 'destination-in';
+        octx.imageSmoothingEnabled = texFilter !== 1;
+        if (typeof texturePattern.setTransform === 'function') {
+          texturePattern.setTransform(uvMatrix ?? undefined);
+        }
+        octx.fillStyle = texturePattern;
+        octx.fillRect(originX, originY, spanW, spanH);
+        octx.restore();
+      }
+    }
+
+    const allOpaqueVerts = c0[3] >= 253 && c1[3] >= 253 && c2[3] >= 253;
+    if (!allOpaqueVerts) {
+      octx.save();
+      octx.globalCompositeOperation = 'destination-in';
+      octx.imageSmoothingEnabled = true;
+      const isUniformAlpha = c0[3] === c1[3] && c1[3] === c2[3];
+      if (isUniformAlpha) {
+        octx.fillStyle = `rgba(255, 255, 255, ${(c0[3] / 255).toFixed(4)})`;
+        octx.fillRect(originX, originY, spanW, spanH);
+      } else {
+        const baryAlpha = getBarycentricEntry(c0, c1, c2, 'alpha');
+        const m = computeBarycentricMatrix(poly.points);
+        if (baryAlpha && m) {
+          octx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
+          octx.drawImage(baryAlpha.canvas, 0, 0);
+        }
+      }
+      octx.restore();
+    }
+
+    const isOpaque = allOpaqueVerts && !textureHasAlpha(textureImg);
+    const invScale = 1 / resScale;
+    const entry: ShadedPolyEntry = {
+      canvas: off,
+      texImg: textureImg,
+      texFilter,
+      isOpaque,
+      patMatrix: new DOMMatrix([invScale, 0, 0, invScale, originX, originY]),
+      patCtx: null,
+      pat: null,
+    };
+    SHADED_POLY_CACHE.set(poly, entry);
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function sealPolygonSeam(ctx: CanvasRenderingContext2D, style: string | CanvasPattern, seamWidth: number): void {
+  if (seamWidth <= 0 || typeof ctx.stroke !== 'function') return;
+  ctx.strokeStyle = style;
+  ctx.lineWidth = seamWidth;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 }
 
 function computeUvMatrix(
@@ -827,11 +1190,19 @@ function drawPolygon(
   ctx: CanvasRenderingContext2D,
   poly: MapPoly,
   texturePattern?: CanvasPattern | null,
-  textureImg?: HTMLImageElement | HTMLCanvasElement | null
+  textureImg?: HTMLImageElement | HTMLCanvasElement | null,
+  seamWidth = 0,
+  texFilter = 2
 ): void {
   if (poly.hidden) return;
   const pts = poly.points;
   if (pts.length < 3) return;
+
+  const vc = poly.vertexColors && pts.length === 3 ? poly.vertexColors : null;
+  const c0 = vc ? parseCssRgba(vc[0]) : null;
+  const c1 = vc ? parseCssRgba(vc[1]) : null;
+  const c2 = vc ? parseCssRgba(vc[2]) : null;
+  if (c0 && c1 && c2 && c0[3] === 0 && c1[3] === 0 && c2[3] === 0) return;
 
   ctx.beginPath();
   ctx.moveTo(pts[0].x, pts[0].y);
@@ -841,37 +1212,115 @@ function drawPolygon(
   ctx.closePath();
 
   if (texturePattern) {
+    let uvMatrix: DOMMatrix | null = null;
     if (poly.uvs && pts.length === 3 && textureImg && typeof texturePattern.setTransform === 'function') {
       const tw = textureImg instanceof HTMLImageElement ? textureImg.naturalWidth : textureImg.width;
       const th = textureImg instanceof HTMLImageElement ? textureImg.naturalHeight : textureImg.height;
-      const m = computeUvMatrix(pts, poly.uvs, tw, th);
-      texturePattern.setTransform(m ?? undefined);
-    } else if (typeof texturePattern.setTransform === 'function') {
-      texturePattern.setTransform(undefined);
+      uvMatrix = computeUvMatrix(pts, poly.uvs, tw, th);
+    }
+
+    if (c0 && c1 && c2) {
+      const isWhiteRgb =
+        c0[0] === 255 && c0[1] === 255 && c0[2] === 255 &&
+        c1[0] === 255 && c1[1] === 255 && c1[2] === 255 &&
+        c2[0] === 255 && c2[1] === 255 && c2[2] === 255;
+      const isUniformAlpha = c0[3] === c1[3] && c1[3] === c2[3];
+      const allOpaque = c0[3] >= 253 && c1[3] >= 253 && c2[3] >= 253;
+
+      if (isWhiteRgb && isUniformAlpha) {
+        if (typeof texturePattern.setTransform === 'function') {
+          texturePattern.setTransform(uvMatrix ?? undefined);
+        }
+        if (allOpaque) {
+          ctx.fillStyle = texturePattern;
+          ctx.fill();
+          if (textureImg && !textureHasAlpha(textureImg)) {
+            sealPolygonSeam(ctx, texturePattern, seamWidth);
+          }
+        } else {
+          ctx.save();
+          ctx.globalAlpha *= c0[3] / 255;
+          ctx.fillStyle = texturePattern;
+          ctx.fill();
+          ctx.restore();
+        }
+        return;
+      }
+
+      if (textureImg) {
+        const entry = getShadedPolyEntry(poly, texturePattern, textureImg, uvMatrix, c0, c1, c2, texFilter);
+        if (entry) {
+          if (entry.patCtx !== ctx && typeof ctx.createPattern === 'function') {
+            entry.patCtx = ctx;
+            entry.pat = ctx.createPattern(entry.canvas, 'no-repeat');
+          }
+          if (entry.pat) {
+            if (typeof entry.pat.setTransform === 'function') {
+              entry.pat.setTransform(entry.patMatrix);
+            }
+            ctx.fillStyle = entry.pat;
+            ctx.fill();
+            if (entry.isOpaque) {
+              sealPolygonSeam(ctx, entry.pat, seamWidth);
+            }
+            return;
+          }
+        }
+      }
+    }
+
+    if (typeof texturePattern.setTransform === 'function') {
+      texturePattern.setTransform(uvMatrix ?? undefined);
     }
     ctx.fillStyle = texturePattern;
     ctx.fill();
-    if (poly.vertexColors && pts.length === 3) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'multiply';
-      const g = ctx.createLinearGradient(pts[0].x, pts[0].y, (pts[1].x + pts[2].x) * 0.5, (pts[1].y + pts[2].y) * 0.5);
-      g.addColorStop(0, poly.vertexColors[0]);
-      g.addColorStop(0.55, poly.vertexColors[1]);
-      g.addColorStop(1, poly.vertexColors[2]);
-      ctx.fillStyle = g;
-      ctx.fill();
-      ctx.restore();
+    if (!vc && (!textureImg || !textureHasAlpha(textureImg))) {
+      sealPolygonSeam(ctx, texturePattern, seamWidth);
     }
-  } else if (poly.vertexColors && pts.length === 3) {
-    const g = ctx.createLinearGradient(pts[0].x, pts[0].y, (pts[1].x + pts[2].x) * 0.5, (pts[1].y + pts[2].y) * 0.5);
-    g.addColorStop(0, poly.vertexColors[0]);
-    g.addColorStop(0.55, poly.vertexColors[1]);
-    g.addColorStop(1, poly.vertexColors[2]);
-    ctx.fillStyle = g;
+  } else if (c0 && c1 && c2) {
+    const isUniform =
+      c0[0] === c1[0] && c1[0] === c2[0] &&
+      c0[1] === c1[1] && c1[1] === c2[1] &&
+      c0[2] === c1[2] && c1[2] === c2[2] &&
+      c0[3] === c1[3] && c1[3] === c2[3];
+    const allOpaque = c0[3] >= 253 && c1[3] >= 253 && c2[3] >= 253;
+
+    if (!isUniform) {
+      const bary = getBarycentricEntry(c0, c1, c2, 'rgba');
+      const m = computeBarycentricMatrix(pts);
+      if (bary && m && typeof ctx.createPattern === 'function') {
+        if (bary.patCtx !== ctx) {
+          bary.patCtx = ctx;
+          bary.pat = ctx.createPattern(bary.canvas, 'no-repeat');
+        }
+        if (bary.pat) {
+          if (typeof bary.pat.setTransform === 'function') {
+            bary.pat.setTransform(m);
+          }
+          const prevSmooth = ctx.imageSmoothingEnabled;
+          if (!prevSmooth) ctx.imageSmoothingEnabled = true;
+          ctx.fillStyle = bary.pat;
+          ctx.fill();
+          if (allOpaque) {
+            sealPolygonSeam(ctx, bary.pat, seamWidth);
+          }
+          if (!prevSmooth) ctx.imageSmoothingEnabled = false;
+          return;
+        }
+      }
+    }
+
+    ctx.fillStyle = poly.fill;
     ctx.fill();
+    if (allOpaque) {
+      sealPolygonSeam(ctx, poly.fill, seamWidth);
+    }
   } else {
     ctx.fillStyle = poly.fill;
     ctx.fill();
+    if (parseCssRgba(poly.fill)[3] >= 253) {
+      sealPolygonSeam(ctx, poly.fill, seamWidth);
+    }
   }
 }
 
@@ -1973,20 +2422,6 @@ function drawSoldier(
     ctx.restore();
   }
 
-  // Teammate name above head in team modes (OpenSoldat never draws floating names on enemies)
-  if (!isMe && me && me.team !== 0 && p.team === me.team && p.bonus !== 'predator') {
-    const tc = TEAM_COLORS[p.team];
-    const labelX = sk?.pos[12] ? sk.pos[12].x : px;
-    const labelY = sk?.pos[12] ? sk.pos[12].y - 16 : py - 42;
-    ctx.globalAlpha = baseAlpha;
-    ctx.font = 'bold 10px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    ctx.fillText(p.name, labelX + 1, labelY + 1);
-    ctx.fillStyle = tc.light;
-    ctx.fillText(p.name, labelX, labelY);
-  }
-
   ctx.restore();
 }
 
@@ -2401,175 +2836,194 @@ export function drawBullet(
   }
 }
 
-function drawOffscreenIndicators(
+function getInterpolatedJoint(
+  p: Player,
+  jointIdx: number,
+  fallbackX: number,
+  fallbackY: number,
+  interpAlpha: number
+): { x: number; y: number } {
+  const cur = p.skeleton?.pos[jointIdx];
+  if (!cur) return { x: fallbackX, y: fallbackY };
+  const old = p.skeleton?.oldPos?.[jointIdx];
+  if (old && interpAlpha < 0.9999) {
+    return {
+      x: old.x + (cur.x - old.x) * interpAlpha,
+      y: old.y + (cur.y - old.y) * interpAlpha,
+    };
+  }
+  return cur;
+}
+
+// Exact InterfaceGraphics.pas:2383-2409 ui_playerindicator overhead arrow on local player
+function drawPlayerIndicator(
   ctx: CanvasRenderingContext2D,
-  engine: SoldatEngine,
+  me: Player,
+  camera: { x: number; y: number; zoom: number },
   width: number,
   height: number,
-  me: Player,
-  camera: { x: number; y: number; zoom: number } = engine.camera
+  ticks: number,
+  survival: boolean,
+  interpAlpha = 1
 ): void {
-  const pad = 28;
+  const arrowUi = getInterfaceSprite(['arrow']);
+  if (!arrowUi) return;
+  const aw = arrowUi instanceof HTMLImageElement ? arrowUi.naturalWidth : arrowUi.width;
+  const ah = arrowUi instanceof HTMLImageElement ? arrowUi.naturalHeight : arrowUi.height;
+  if (aw <= 0 || ah <= 0) return;
 
-  const targets: { x: number; y: number; color: string }[] = [];
-  if (
-    engine.config.mode === 'ctf' ||
-    engine.config.mode === 'inf' ||
-    engine.config.mode === 'pm' ||
-    engine.config.mode === 'htf'
-  ) {
-    for (const flag of engine.flags) {
-      targets.push({ x: flag.x, y: flag.y - 24, color: '#dcdc33' });
-    }
-  } else if (engine.config.mode === 'rambo') {
-    for (const pk of engine.pickups) {
-      if (pk.active && pk.kind === 'bow') {
-        targets.push({ x: pk.x, y: pk.y - 12, color: '#dcdc33' });
-      }
-    }
+  const headPos = getInterpolatedJoint(me, 12, me.x, me.y - 26, interpAlpha);
+  const uiScale = height / DEFAULT_HEIGHT;
+  const sc = computeSpriteScale(aw, ah, 'interface-gfx/arrow', false, false, arrowUi) * uiScale;
+  const dw = aw * sc;
+  const dh = ah * sc;
+
+  let x = (headPos.x - camera.x) * camera.zoom + width / 2 - dw * 0.5;
+  let y = (headPos.y - camera.y) * camera.zoom + height / 2 - dh * 0.5 - 15 * uiScale;
+
+  let alphaByte: number;
+  if (me.invulnTimer > 0 && !survival) {
+    alphaByte = Math.min(255, me.invulnTimer * 2 + 75);
+  } else {
+    alphaByte = 100;
+    y += 2 * Math.sin(5.1 * (ticks / TICK_RATE)) * uiScale;
   }
-  // InterfaceGraphics.pas:1928-1955: only teammates in team modes (never enemies)
-  if (me.team !== 0) {
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alphaByte / 255));
+  ctx.drawImage(arrowUi, x, y, dw, dh);
+  ctx.restore();
+}
+
+// Exact InterfaceGraphics.pas:1894-1955 RenderPlayerName / RenderPlayerNames
+function drawPlayerName(
+  ctx: CanvasRenderingContext2D,
+  p: Player,
+  refPos: { x: number; y: number },
+  camera: { x: number; y: number; zoom: number },
+  actualZoom: number,
+  width: number,
+  height: number,
+  onlyOffscreen: boolean,
+  interpAlpha: number
+): void {
+  const pos = getInterpolatedJoint(p, 7, p.x, p.y - 14, interpAlpha);
+  const uiScale = height / DEFAULT_HEIGHT;
+  const dyOffset = ((onlyOffscreen ? -10 : 5) + 15) / Math.max(1, actualZoom);
+  let sx = (pos.x - camera.x) * camera.zoom + width / 2;
+  let sy = (pos.y - camera.y) * camera.zoom + height / 2 + dyOffset * uiScale;
+
+  const isOffscreen = sx < 0 || sx > width || sy < 0 || sy > height;
+  if (onlyOffscreen && !isOffscreen) return;
+
+  ctx.save();
+  ctx.font = `bold ${Math.max(10, Math.round(10 * uiScale))}px monospace`;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  const metrics = ctx.measureText(p.name);
+  const w = metrics.width;
+  const h = Math.max(10, Math.round(11 * uiScale));
+
+  sx = Math.max(0, Math.min(width - w, sx - w / 2));
+  sy = Math.max(0, Math.min(height - h, sy - (onlyOffscreen ? 0 : h / 2)));
+
+  const dx = Math.max(Math.abs(refPos.x - pos.x), 1);
+  const dy = Math.max(Math.abs(refPos.y - pos.y), 1);
+  const alpha = Math.min(255, 50 + Math.round(100000 / (dx + dy / 2))) / 255;
+
+  const color =
+    p.carryingFlag !== 0 || p.carryingYellowFlag
+      ? '#dcdc33'
+      : !p.alive
+        ? '#983333'
+        : '#99df99';
+
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.fillText(p.name, sx + 1, sy + 1);
+  ctx.fillStyle = color;
+  ctx.fillText(p.name, sx, sy);
+  ctx.restore();
+}
+
+function drawPlayerNames(
+  ctx: CanvasRenderingContext2D,
+  engine: SoldatEngine,
+  me: Player | undefined,
+  camera: { x: number; y: number; zoom: number },
+  width: number,
+  height: number,
+  interpAlpha = 1
+): void {
+  const refPos = me ? getInterpolatedJoint(me, 7, me.x, me.y - 14, interpAlpha) : { x: camera.x, y: camera.y };
+  const actualZoom = engine.camera.actualZoom ?? 0;
+  if (engine.isSpectating()) {
     for (const p of engine.players) {
-      if (!p.alive || p.id === me.id || p.team !== me.team || p.bonus === 'predator') continue;
-      targets.push({ x: p.x, y: p.y - 18, color: '#99df99' });
+      if (p.team === 0) continue;
+      if (engine.config.realistic && (p.visible ?? 45) === 0) continue;
+      drawPlayerName(ctx, p, refPos, camera, actualZoom, width, height, false, interpAlpha);
     }
-  }
-
-  for (const t of targets) {
-    const sx = (t.x - camera.x) * camera.zoom + width / 2;
-    const sy = (t.y - camera.y) * camera.zoom + height / 2;
-    if (sx > 16 && sx < width - 16 && sy > 16 && sy < height - 16) continue;
-
-    const ang = Math.atan2(sy - height / 2, sx - width / 2);
-    const ix = Math.max(pad, Math.min(width - pad, sx));
-    const iy = Math.max(pad + 42, Math.min(height - pad - 56, sy));
-
-    const arrowUi = getInterfaceSprite(['arrow']);
-    if (!arrowUi) continue;
-    const tinted = tintSprite(arrowUi, `arrow_${t.color}`, t.color) ?? arrowUi;
-    const aw = arrowUi instanceof HTMLImageElement ? arrowUi.naturalWidth : arrowUi.width;
-    const ah = arrowUi instanceof HTMLImageElement ? arrowUi.naturalHeight : arrowUi.height;
-    if (aw <= 0 || ah <= 0) continue;
-    ctx.save();
-    ctx.translate(ix, iy);
-    ctx.rotate(ang);
-    const uiScale = height / DEFAULT_HEIGHT;
-    const sc = computeSpriteScale(aw, ah, 'interface-gfx/arrow', false, false, arrowUi) * uiScale;
-    ctx.drawImage(tinted, -aw * sc * 0.5, -ah * sc * 0.5, aw * sc, ah * sc);
-    ctx.restore();
+  } else if (me && me.team !== 0) {
+    for (const p of engine.players) {
+      if (p.id === me.id || p.team !== me.team) continue;
+      drawPlayerName(ctx, p, refPos, camera, actualZoom, width, height, true, interpAlpha);
+    }
   }
 }
 
-function drawMinimap(
+function drawAimLine(
   ctx: CanvasRenderingContext2D,
-  engine: SoldatEngine,
+  me: Player,
+  camera: { x: number; y: number; zoom: number },
   width: number,
-  height: number
+  height: number,
+  mouseX: number,
+  mouseY: number,
+  touchMode: boolean,
+  interpAlpha = 1
 ): void {
-  const isSmall = width < 640 || height < 480;
-  if (engine.map.width <= 0 || engine.map.height <= 0) return;
-  const minimapAlpha = Math.min(1, Math.max(0, (engine.config.minimapAlpha ?? 90) / 100));
-  if (minimapAlpha <= 0) return;
-  const mw = isSmall ? 104 : 176;
-  const mh = isSmall ? 46 : 80;
-  const useTopCenterAuto = isSmall || engine.touchMode;
-  const mx =
-    engine.config.minimapPosX !== undefined
-      ? Math.max(0, Math.min(width - mw, (engine.config.minimapPosX / 640) * width))
-      : useTopCenterAuto
-        ? Math.max(0, Math.min(width - mw, Math.round((width - mw) / 2)))
-        : width - mw - 14;
-  const my =
-    engine.config.minimapPosY !== undefined
-      ? Math.max(0, Math.min(height - mh, (engine.config.minimapPosY / 480) * height))
-      : useTopCenterAuto
-        ? width < 520
-          ? 34
-          : 4
-        : height - mh - 14;
-  const ox = Number.isFinite(engine.map.minX) ? (engine.map.minX ?? 0) : 0;
-  const oy = Number.isFinite(engine.map.minY) ? (engine.map.minY ?? 0) : 0;
-  const sx = mw / engine.map.width;
-  const sy = mh / engine.map.height;
+  const pos15 = getInterpolatedJoint(me, 15, me.x, me.y - (me.prone ? 10 : me.crouching ? 20 : 25), interpAlpha);
+  const aimX = Math.cos(me.aimAngle);
+  const aimY = Math.sin(me.aimAngle);
+  // Exact Sprites.pas:4057-4058 bullet spawn origin: Skeleton.Pos[15] - (aim * 4) - (0, 2)
+  const muzzleX = pos15.x - aimX * 4;
+  const muzzleY = pos15.y - aimY * 4 - 2;
+  const ox = (muzzleX - camera.x) * camera.zoom + width / 2;
+  const oy = (muzzleY - camera.y) * camera.zoom + height / 2;
+
+  let dx: number;
+  let dy: number;
+  let fullLen: number;
+  if (touchMode) {
+    const rayWorldLen = Math.min(340, Math.max(180, (Math.max(width, height) * 0.42) / Math.max(0.25, camera.zoom)));
+    fullLen = rayWorldLen * camera.zoom;
+    dx = aimX;
+    dy = aimY;
+  } else {
+    const rawDx = mouseX - ox;
+    const rawDy = mouseY - oy;
+    fullLen = Math.hypot(rawDx, rawDy);
+    if (fullLen < 1) return;
+    dx = rawDx / fullLen;
+    dy = rawDy / fullLen;
+  }
+
+  const startOffset = 28 * camera.zoom;
+  const endDist = fullLen / 3;
+  if (endDist <= startOffset + 4) return;
+
+  const sx = ox + dx * startOffset;
+  const sy = oy + dy * startOffset;
+  const tx = ox + dx * endDist;
+  const ty = oy + dy * endDist;
 
   ctx.save();
-  ctx.globalAlpha = minimapAlpha;
-  ctx.translate(mx, my);
-
-  ctx.fillStyle = 'rgba(10, 14, 18, 0.9)';
-  ctx.strokeStyle = 'rgba(148, 174, 148, 0.45)';
-  ctx.lineWidth = 1;
-  ctx.fillRect(0, 0, mw, mh);
-  ctx.strokeRect(0, 0, mw, mh);
-
-  // Terrain polys on minimap
-  for (const poly of engine.map.polys) {
-    if (isBackgroundPolyType(poly.type)) continue;
-    ctx.beginPath();
-    poly.points.forEach((pt, idx) => {
-      if (idx === 0) ctx.moveTo((pt.x - ox) * sx, (pt.y - oy) * sy);
-      else ctx.lineTo((pt.x - ox) * sx, (pt.y - oy) * sy);
-    });
-    ctx.closePath();
-    ctx.fillStyle =
-      poly.type === 'deadly' || poly.type === 'bloodyDeadly' || poly.type === 'lava'
-        ? '#cc3b22'
-        : 'rgba(116, 134, 120, 0.65)';
-    ctx.fill();
-  }
-
-  // Exact InterfaceGraphics.pas:2498: sv_minimap_locations gates flags, Rambo bow, and player dots on minimap
-  if (engine.config.minimapLocations !== false) {
-    // Flags on minimap (InterfaceGraphics.pas:2505-2525): only show home flag in CTF/INF and uncarried flag in HTF
-    const mMode = engine.config.mode;
-    for (const f of engine.flags) {
-      if (f.carrierId !== null) continue;
-      if ((mMode === 'ctf' || mMode === 'inf') && !f.atHome) continue;
-      ctx.fillStyle = f.team === 1 ? '#ff0000' : f.team === 2 ? '#1313ff' : '#ffff00';
-      ctx.fillRect((f.x - ox) * sx - 2.5, (f.y - oy) * sy - 2.5, 5, 5);
-    }
-
-    // Rambo bow on minimap (InterfaceGraphics.pas:2527-2532)
-    if (mMode === 'rambo') {
-      for (const pk of engine.pickups) {
-        if (pk.active && pk.kind === 'bow') {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect((pk.x - ox) * sx - 2, (pk.y - oy) * sy - 2, 4, 4);
-        }
-      }
-    }
-
-    // Players on minimap: InterfaceGraphics.pas:2536-2565 renders only self & teammates (all alive players when spectating)
-    const me = engine.getMyPlayer();
-    const isSpec = engine.isSpectating();
-    const specId = isSpec ? (engine.spectateTargetId ?? null) : null;
-    for (const p of engine.players) {
-      if (!p.alive) continue;
-      const isSelf = p.id === engine.myPlayerId;
-      const isTeammate = me && me.team !== 0 && p.team === me.team;
-      if (!isSpec && !isSelf && !isTeammate) continue;
-      const isFollowed = isSpec && specId !== null && p.id === specId;
-      ctx.fillStyle =
-        p.carryingFlag !== 0 || p.carryingYellowFlag
-          ? '#ffff00'
-          : isSelf || isFollowed
-            ? '#ffffff'
-            : p.team === 1
-              ? '#ff0000'
-              : p.team === 2
-                ? '#1313ff'
-                : p.team === 3
-                  ? '#ffff00'
-                  : p.team === 4
-                    ? '#00ff00'
-                    : '#99df99';
-      ctx.beginPath();
-      ctx.arc((p.x - ox) * sx, (p.y - oy) * sy, isSelf || isFollowed ? 3.2 : 2.1, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(tx, ty);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = 0.5;
+  ctx.stroke();
   ctx.restore();
 }
 

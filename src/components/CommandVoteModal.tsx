@@ -215,7 +215,7 @@ export const CommandVoteModal: React.FC<CommandVoteModalProps> = ({
                         <div className="min-w-0 flex items-center gap-2">
                           <span
                             className="w-2.5 h-2.5 shrink-0 inline-block"
-                            style={{ backgroundColor: TEAM_COLORS[p.team].light }}
+                            style={{ backgroundColor: TEAM_COLORS[p.team].primary }}
                           />
                           <span className="text-xs font-bold text-[#f2eee0] truncate">{p.name}</span>
                           <span className="text-[10px] font-mono-hud text-[#9aa898]">
@@ -250,7 +250,7 @@ export const CommandVoteModal: React.FC<CommandVoteModalProps> = ({
                     <div className="min-w-0 flex items-center gap-2">
                       <span
                         className="w-2.5 h-2.5 shrink-0 inline-block"
-                        style={{ backgroundColor: TEAM_COLORS[p.team].light }}
+                        style={{ backgroundColor: TEAM_COLORS[p.team].primary }}
                       />
                       <span className="text-xs font-bold text-[#f2eee0] truncate">
                         {p.name}

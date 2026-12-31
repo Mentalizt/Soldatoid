@@ -12,9 +12,6 @@ interface TouchControlsProps {
   inputRef: React.MutableRefObject<InputState>;
   onSmartUse: () => void;
   hasJetFuel?: boolean;
-  radioAvailable?: boolean;
-  radioOpen?: boolean;
-  onToggleRadio?: () => void;
 }
 
 // Main twin sticks: 96x96px base, 32x32px knob
@@ -34,9 +31,6 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   inputRef,
   onSmartUse,
   hasJetFuel = true,
-  radioAvailable = false,
-  radioOpen = false,
-  onToggleRadio,
 }) => {
   const hasJetFuelRef = useRef<boolean>(hasJetFuel);
   hasJetFuelRef.current = hasJetFuel;
@@ -450,49 +444,6 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           />
         </div>
       </div>
-
-      {/* RADIO TUŞU: Sol joystiğin sol altında, 32x32px yuvarlak, saydam (sv_radio, CTF/INF/HTF) */}
-      {radioAvailable && onToggleRadio && (
-        <button
-          type="button"
-          data-testid="radio-btn"
-          aria-pressed={radioOpen}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            onToggleRadio();
-          }}
-          className={round32Btn}
-          style={{
-            width: 32,
-            height: 32,
-            left: '8px',
-            bottom: '12px',
-            borderColor: radioOpen ? '#d2d205' : undefined,
-            color: radioOpen ? '#f4f470' : undefined,
-            backgroundColor: radioOpen ? 'rgba(210, 210, 5, 0.18)' : undefined,
-          }}
-          title="Radio"
-          aria-label="Radio Menu"
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="pointer-events-none select-none"
-          >
-            <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
-            <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
-            <circle cx="12" cy="12" r="2" />
-            <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
-            <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
-          </svg>
-        </button>
-      )}
 
       {/* ------------------------------------------------------------------ */}
       {/* SAĞ JOYSTICK: 96x96px, 32px sağdan, 48px alttan, knob 32x32px     */}

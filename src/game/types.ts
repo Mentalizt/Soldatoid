@@ -619,7 +619,6 @@ export interface ChatMessage {
   team: TeamId;
   text: string;
   isSystem?: boolean;
-  isRadio?: boolean;
   timestamp: number;
 }
 
@@ -646,7 +645,6 @@ export interface GameConfig {
   soundVolume?: number;
   explosionEffect?: boolean;
   distantBattle?: boolean;
-  minimapAlpha?: number;
   statusAlpha?: number;
   forceBg?: boolean;
   forceBgColor1?: string;
@@ -693,7 +691,6 @@ export interface GameConfig {
   killFeedLength?: number;
   survivalClearWeapons?: boolean;
   teamColors?: boolean;
-  minimapLocations?: boolean;
   bonusColors?: boolean;
   renderBackground?: boolean;
   textureFilter?: 1 | 2;
@@ -702,11 +699,8 @@ export interface GameConfig {
   balanceTeams?: boolean;
   botBalance?: boolean;
   uiSniperLine?: boolean;
-  minimapPosX?: number;
-  minimapPosY?: number;
   spectatorMode?: boolean;
   animations?: boolean;
-  radioEnabled?: boolean;
 }
 
 export type AppPhase = 'menu' | 'playing' | 'paused' | 'ended';
@@ -774,11 +768,6 @@ export interface HudSnapshot {
   spectateTargetId?: number | null;
   spectateTargetName?: string;
   spectatePanned?: boolean;
-  radioEnabled?: boolean;
-  radioAvailable?: boolean;
-  radioMenuOpen?: boolean;
-  radioMenuStep1?: 0 | 1 | 2 | 3;
-  radioCooldownSec?: number;
   wmChecksum: string;
   scoreboard: {
     id: number;

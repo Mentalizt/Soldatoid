@@ -61,13 +61,17 @@ export const GameFilesPanel: React.FC<GameFilesPanelProps> = ({
       setProgress(null);
       if (res.imported === 0) {
         setStatus({
-          text: 'No supported OpenSoldat files found.',
+          text: res.errors.length > 0 ? res.errors[0] : 'No supported OpenSoldat files found.',
           isError: true,
         });
         return;
       }
+      const errSuffix =
+        res.errors.length > 0
+          ? ` Errors (${res.errors.length}): ${res.errors[0]}`
+          : '';
       setStatus({
-        text: `${res.imported} file(s) imported${res.skipped > 0 ? ` (${res.skipped} skipped)` : ''}.`,
+        text: `${res.imported} file(s) imported${res.skipped > 0 ? ` (${res.skipped} skipped)` : ''}.${errSuffix}`,
         isError: false,
       });
       if (res.firstMapId) {

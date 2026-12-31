@@ -1,5 +1,5 @@
 import React from 'react';
-import { getInterfaceGunSprite, getInterfaceSprite, getRadioMenuLabels, onAssetPackChange } from '../game/assetPack';
+import { getInterfaceGunSprite, getInterfaceSprite, onAssetPackChange } from '../game/assetPack';
 import { TEAM_COLORS } from '../game/constants';
 import type { HudSnapshot, TeamId } from '../game/types';
 import { SpriteBar, SpriteIcon } from './SpriteIcon';
@@ -31,8 +31,6 @@ interface HudOverlayProps {
   onSelectSpectateTarget?: (id: number | null) => void;
   onCycleSpectateTarget?: (dir: 1 | -1) => void;
   onResetSpectatePan?: () => void;
-  onSelectRadioOption?: (choice: 1 | 2 | 3) => void;
-  onCloseRadioMenu?: () => void;
 }
 
 function formatTime(sec: number): string {
@@ -88,8 +86,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onSelectSpectateTarget,
   onCycleSpectateTarget,
   onResetSpectatePan,
-  onSelectRadioOption,
-  onCloseRadioMenu,
 }) => {
   const [draft, setDraft] = React.useState(chatInitialValue);
   const [, setAssetRev] = React.useState(0);
@@ -247,13 +243,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               >
                 {msg.isSystem ? (
                   <span style={{ color: '#e6ea82' }}>{msg.text}</span>
-                ) : msg.isRadio ? (
-                  <span style={{ color: '#8ad88a' }}>
-                    (RADIO) [{msg.author}] {msg.text}
-                  </span>
                 ) : (
                   <>
-                    <span className="font-bold mr-1" style={{ color: TEAM_COLORS[msg.team].light }}>
+                    <span className="font-bold mr-1" style={{ color: TEAM_COLORS[msg.team].primary }}>
                       {msg.author}:
                     </span>
                     <span>{msg.text}</span>
@@ -291,99 +283,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
         )}
       </div>
-
-      {/* Exact OpenSoldat Radio Menu (client/InterfaceGraphics.pas:1796-1845) */}
-      {hud.phase === 'playing' && hud.radioMenuOpen && hud.radioAvailable && (() => {
-        const labels = getRadioMenuLabels();
-        const step1 = hud.radioMenuStep1 ?? 0;
-        const catKey = step1 === 1 ? 'EFC' : step1 === 2 ? 'FFC' : step1 === 3 ? 'ES' : null;
-        const rowClass = (selected: boolean) =>
-          `w-full text-left px-1.5 py-0.5 text-[11px] font-mono-hud leading-tight cursor-pointer transition-colors ${
-            selected ? 'text-[#d2d205] bg-white/10' : 'text-[#c8c8c8] hover:bg-white/10 hover:text-white'
-          }`;
-        return (
-          <div
-            data-testid="radio-menu"
-            className="fixed left-2 top-[38%] -translate-y-1/2 z-30 flex items-start gap-1 pointer-events-auto"
-          >
-            <div
-              className="w-[156px] sm:w-[172px] p-1.5 border border-white/20 bg-black/70"
-              style={{ opacity: Math.min(1, Math.max(0.55, (statusAlpha / 100) * 0.95)) }}
-            >
-              <div className="flex items-center justify-between mb-1 px-1">
-                <span className="text-[11px] font-mono-hud font-bold text-white" style={textShadowStyle}>
-                  Radio:
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onCloseRadioMenu?.()}
-                  aria-label="Close radio menu"
-                  className="text-[11px] leading-none px-1 text-[#bbb] hover:text-white cursor-pointer"
-                >
-                  ×
-                </button>
-              </div>
-              <div className="flex flex-col gap-0.5">
-                <button
-                  type="button"
-                  className={rowClass(step1 === 1)}
-                  onClick={() => onSelectRadioOption?.(1)}
-                >
-                  1: {labels.Menu1EFC}
-                </button>
-                <button
-                  type="button"
-                  className={rowClass(step1 === 2)}
-                  onClick={() => onSelectRadioOption?.(2)}
-                >
-                  2: {labels.Menu1FFC}
-                </button>
-                <button
-                  type="button"
-                  className={rowClass(step1 === 3)}
-                  onClick={() => onSelectRadioOption?.(3)}
-                >
-                  3: {labels.Menu1ES}
-                </button>
-              </div>
-            </div>
-
-            {catKey && (
-              <div
-                className="w-[110px] sm:w-[126px] p-1.5 border border-white/20 bg-black/70"
-                style={{ opacity: Math.min(1, Math.max(0.55, (statusAlpha / 100) * 0.95)) }}
-              >
-                <div className="text-[10px] font-mono-hud text-[#999] mb-1 px-1">
-                  Location:
-                </div>
-                <div className="flex flex-col gap-0.5">
-                  <button
-                    type="button"
-                    className={rowClass(false)}
-                    onClick={() => onSelectRadioOption?.(1)}
-                  >
-                    1: {labels[`Menu2${catKey}U` as keyof typeof labels]}
-                  </button>
-                  <button
-                    type="button"
-                    className={rowClass(false)}
-                    onClick={() => onSelectRadioOption?.(2)}
-                  >
-                    2: {labels[`Menu2${catKey}M` as keyof typeof labels]}
-                  </button>
-                  <button
-                    type="button"
-                    className={rowClass(false)}
-                    onClick={() => onSelectRadioOption?.(3)}
-                  >
-                    3: {labels[`Menu2${catKey}D` as keyof typeof labels]}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        );
-      })()}
 
       {/* TOP-RIGHT: OpenSoldat TeamBox + Status (InterfaceGraphics.pas:1075-1168, 2888-2957) + Kill Console below */}
       {renderUi && (
@@ -459,7 +358,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   <div
                     key={ts.team}
                     className="text-xs sm:text-sm leading-none tabular-nums"
-                    style={{ color: TEAM_COLORS[ts.team].light }}
+                    style={{ color: TEAM_COLORS[ts.team].primary }}
                   >
                     {ts.score}
                   </div>
@@ -485,7 +384,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 >
                   <span
                     className={entry.isPlayerInvolved ? 'font-bold' : 'font-semibold'}
-                    style={{ color: TEAM_COLORS[entry.killerTeam].light }}
+                    style={{ color: TEAM_COLORS[entry.killerTeam].primary }}
                   >
                     {entry.killerName}
                   </span>
@@ -498,7 +397,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   )}
                   <span
                     className={entry.isPlayerInvolved ? 'font-bold' : 'font-semibold'}
-                    style={{ color: TEAM_COLORS[entry.victimTeam].light }}
+                    style={{ color: TEAM_COLORS[entry.victimTeam].primary }}
                   >
                     {entry.victimName}
                   </span>
@@ -948,7 +847,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     <tr
                       key={row.id}
                       className={`border-b border-white/5 ${row.isMe ? 'bg-white/10' : ''}`}
-                      style={{ color: TEAM_COLORS[row.team].light }}
+                      style={{ color: TEAM_COLORS[row.team].primary }}
                     >
                       <td className="py-1 px-3 font-bold">
                         <div className="flex items-center gap-1.5">
@@ -1014,7 +913,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       <tr
                         key={row.id}
                         className={`border-b border-white/5 ${row.isMe ? 'bg-white/10' : ''}`}
-                        style={{ color: TEAM_COLORS[row.team].light }}
+                        style={{ color: TEAM_COLORS[row.team].primary }}
                       >
                         <td className="py-0.5 px-2.5 font-bold">
                           <div className="flex items-center gap-1 min-w-0">
@@ -1114,7 +1013,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <div className="px-5 py-3 border-b border-white/15 text-center">
               <div
                 className="text-xl font-bold tracking-[0.12em] uppercase"
-                style={{ color: hud.winnerTeam ? TEAM_COLORS[hud.winnerTeam].light : '#f4c76c', ...textShadowStyle }}
+                style={{ color: hud.winnerTeam ? TEAM_COLORS[hud.winnerTeam].primary : TEAM_COLORS[0].primary, ...textShadowStyle }}
               >
                 {hud.winnerText}
               </div>
@@ -1138,7 +1037,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     <tr
                       key={row.id}
                       className={`border-b border-white/5 ${row.isMe ? 'bg-white/10' : ''}`}
-                      style={{ color: TEAM_COLORS[row.team].light }}
+                      style={{ color: TEAM_COLORS[row.team].primary }}
                     >
                       <td className="py-1 px-4 font-bold">{row.name}</td>
                       {showCaps && <td className="py-1 px-2 text-center font-bold">{row.captures}</td>}

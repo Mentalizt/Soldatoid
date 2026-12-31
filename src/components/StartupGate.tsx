@@ -34,7 +34,7 @@ export const StartupGate: React.FC<StartupGateProps> = ({
       setImportProgress(null);
       const nextSum = getAssetSummary();
       if (res.imported === 0) {
-        setErrorText('No valid .smod file found.');
+        setErrorText(res.errors.length > 0 ? res.errors[0] : 'No valid .smod file found.');
         return;
       }
       if (nextSum.maps.length === 0) {

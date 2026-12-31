@@ -33,7 +33,6 @@ import {
   importGameFiles,
   normalizeAssetRelPathForTest,
   parseModIni,
-  parseRadioMenuIni,
   parseWeaponsIni,
   pickAnimatedSceneryFrame,
   setLoadedBotsForTest,
@@ -43,7 +42,8 @@ import {
   type AnimatedScenery,
 } from './assetPack';
 import { sound } from './audio';
-import { getWeaponDef } from './weapons';
+import { getWeaponDef, parseWeaponNamesTxt } from './weapons';
+import { registerCustomMap, clearCustomMaps } from './maps';
 import { parseBotFile } from './botParser';
 import { GOSTEK_ID, GOSTEK_SPRITES } from './gostekData';
 import { parsePoaFile } from './poaParser';
@@ -65,6 +65,7 @@ import {
   CAPTURECTFMESSAGEWAIT,
   CAPTUREMESSAGEWAIT,
   DEFAULT_CONFIG,
+  DEFAULTAIMDIST,
   DEFAULT_HEALTH,
   DEFAULT_HEALTH_COOLDOWN,
   DEFAULT_IDLETIME,
@@ -134,7 +135,7 @@ import {
 } from './maps';
 import { parsePmsFile } from './pmsParser';
 import { parsePoaFile } from './poaParser';
-import { drawBullet, renderGame } from './renderer';
+import { drawBullet, parseCssRgba, renderGame, sampleBarycentricVertexColor } from './renderer';
 import { decodeTgaToCanvas } from './tgaDecoder';
 import type { MapDef } from './types';
 import {
@@ -2250,6 +2251,22 @@ test('OpenSoldat develop sync: PMS collider radius/1.7, unclamped bounciness, se
   assert.equal(me.bonus, 'none');
   assert.equal(me.primary.id, 'flamer', 'FlameGod expiry does not overwrite primary weapon slot');
 
+  // 6b. FlameGod while holding secondary slot preserves active secondary weapon in slot 2 (Things.pas:2060)
+  me.bonus = 'none';
+  me.bonusTimer = 0;
+  me.primary = { ...me.primary, id: 'barrett', ammo: 10, maxAmmo: 10 };
+  me.secondary = { ...me.secondary, id: 'colt', ammo: 14, maxAmmo: 14 };
+  me.activeSlot = 'secondary';
+  eng.pickups = [{ id: 11, kind: 'flamegod', x: me.x, y: me.y, spawnX: me.x, spawnY: me.y, active: true, respawnTimer: 0, bobOffset: 0 }];
+  eng.step(empty);
+  assert.equal(me.bonus, 'flamegod');
+  assert.equal(me.primary.id, 'flamer');
+  assert.equal(me.secondary.id, 'colt', 'FlameGod while holding secondary must copy active secondary slot');
+  assert.equal(me.activeSlot, 'primary');
+  eng.pickups = [];
+  me.bonusTimer = 0;
+  me.bonus = 'none';
+
   // 7. M2 stationary gun auto-mounts within STAT_RADIUS (15) and auto-dismounts when walking away
   eng.stationaryGuns = [{ id: 1, x: 700, y: 500, angle: 0, operatorId: null, fireTimer: 0, heat: 0, overheated: false, muzzleFlash: 0 }];
   me.x = 705;
@@ -3722,28 +3739,34 @@ test('touchMode centers camera when aim stick is idle, pans with right joystick 
   assert.ok(Math.abs(eng.camera.x - idleX) < 1e-6, 'touchMode idle camera X must ignore mouseX');
   assert.ok(Math.abs(eng.camera.y - idleY) < 1e-6, 'touchMode idle camera Y must ignore mouseY');
 
-  // Active right joystick: camera must pan in aim direction identically to desktop mouse
+  // Active right joystick: camera pans in aim direction at half of desktop mouse shift
   eng.camera.x = startCamX;
   eng.camera.y = startCamY;
   eng.step({ ...makeEmptyInput(), twinAimActive: true, twinAimX: 1, twinAimY: -1 });
   const pannedX = eng.camera.x;
   const pannedY = eng.camera.y;
-  assert.ok(pannedX > startCamX + 10, `expected camera X to pan right, got ${pannedX}`);
-  assert.ok(pannedY < startCamY - 10, `expected camera Y to pan up, got ${pannedY}`);
+  const baseFollowX = startCamX + (me.x - startCamX) * CAMSPEED;
+  const baseFollowY = startCamY + (me.y - startCamY) * CAMSPEED;
+  assert.ok(pannedX > baseFollowX + 5, `expected camera X to pan right, got ${pannedX}`);
+  assert.ok(pannedY < baseFollowY - 5, `expected camera Y to pan up, got ${pannedY}`);
 
-  // Compare with desktop mouse at exact right-top edge
+  // Compare with desktop mouse at exact right-top edge (touch aim shift must be 0.5x of desktop shift)
   const { vw } = eng.getViewportMetrics();
   eng.touchMode = false;
   eng.camera.x = startCamX;
   eng.camera.y = startCamY;
   eng.step({ ...makeEmptyInput(), mouseX: vw, mouseY: 0, twinAimActive: false });
+  const touchShiftX = pannedX - baseFollowX;
+  const touchShiftY = pannedY - baseFollowY;
+  const mouseShiftX = eng.camera.x - baseFollowX;
+  const mouseShiftY = eng.camera.y - baseFollowY;
   assert.ok(
-    Math.abs(eng.camera.x - pannedX) < 0.05,
-    `right joystick camera X pan must match mouse aim (stick=${pannedX}, mouse=${eng.camera.x})`
+    Math.abs(touchShiftX - mouseShiftX * 0.5) < 0.05,
+    `right joystick camera X shift must be half of mouse aim (stick=${touchShiftX}, mouseHalf=${mouseShiftX * 0.5})`
   );
   assert.ok(
-    Math.abs(eng.camera.y - pannedY) < 0.05,
-    `right joystick camera Y pan must match mouse aim (stick=${pannedY}, mouse=${eng.camera.y})`
+    Math.abs(touchShiftY - mouseShiftY * 0.5) < 0.05,
+    `right joystick camera Y shift must be half of mouse aim (stick=${touchShiftY}, mouseHalf=${mouseShiftY * 0.5})`
   );
 
   // Release right joystick: camera must smoothly return toward player
@@ -5013,7 +5036,8 @@ test('mod.ini cross-extension matching, BOM/UTF-16/inline comments, strict per-m
   const utf8Bom = new Uint8Array([
     0xef, 0xbb, 0xbf,
     ...new TextEncoder().encode(
-      '[SCALE] ; HD pack\r\n' +
+      '; HD pack\r\n' +
+      '[SCALE]\r\n' +
       './gostek-gfx/klata.bmp=2.5 ; chest\r\n' +
       'weapons-gfx/ak74.tga=2 # rifle\r\n' +
       'gostek-gfx=2 // folder fallback\r\n'
@@ -5871,8 +5895,8 @@ test('end-to-end .smod ZIP import: path boundaries, custom-interfaces, mod.ini U
     zip.file('maps/dm_Arena.pms', makePms('Arena Title'));
     zip.file('maps/corrupt.pms', new Uint8Array([1, 2, 3, 4]));
     zip.file('configs/mapslist.txt', '// comment\r\ndm_Arena.pms\r\nctf_Ash\r\n');
-    zip.file('configs/weapons.ini', '[Info]\nName=TestMod\nVersion=1.0\n[AK-74] ; rifle override\nDamage=3.25 # dmg\nAmmo=42 // rounds\n');
-    zip.file('configs/weapons_realistic.ini', '[Info]\nName=TestReal\nVersion=1.0\n[Barret M82A1] # sniper\nDamage=9.5\nAmmo=7 ; mag\n');
+    zip.file('configs/weapons.ini', '[Info]\nName=TestMod\nVersion=1.0\n[AK-74]\nDamage=3.25 # dmg\nAmmo=42 // rounds\n');
+    zip.file('configs/weapons_realistic.ini', '[Info]\nName=TestReal\nVersion=1.0\n[Barret M82A1]\nDamage=9.5\nAmmo=7 ; mag\n');
     zip.file('configs/bots/Jorg.bot', new Uint8Array([
       ...new TextEncoder().encode('[BOT]\nName='),
       0x4a, 0xf6, 0x72, 0x67,
@@ -5909,7 +5933,8 @@ test('end-to-end .smod ZIP import: path boundaries, custom-interfaces, mod.ini U
 
     const res = await importGameFiles([smodFile]);
     assert.equal(res.imported, 29, 'All 29 valid OpenSoldat entries in .smod must be imported');
-    assert.equal(res.skipped, 2, 'Corrupt .pms and empty .po must be skipped, not imported');
+    assert.equal(res.skipped, 3, 'Corrupt .pms, empty .po, and unsupported non-metadata entry must be skipped');
+    assert.ok(res.errors.some((e) => e.includes('corrupt.pms')), 'Failed .pms error must be reported in errors[]');
     assert.equal(res.firstMapId, 'pms_dm_arena_pms', 'firstMapId must follow mapslist.txt order');
 
     const sum = getAssetSummary();
@@ -6552,6 +6577,7 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     const advBot = advEng.players.find((p) => p.isBot)!;
     assert.equal(advMe.primary.id, 'noweapon', 'Advance Mode must start players without a primary weapon');
     assert.equal(advMe.activeSlot, 'secondary', 'Advance Mode must activate secondary weapon at spawn');
+    assert.deepEqual(advEng.getHudSnapshot().player.advanceWeapons, [], 'WeaponMenu primaries must stay locked before reaching advanceAmount kills');
 
     const empty = makeEmptyInput();
     advBot.alive = true;
@@ -6591,6 +6617,7 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     advEng.step(empty);
     assert.equal(advMe.kills, 1);
     assert.equal(advMe.primary.id, 'noweapon', 'Primary weapon stays locked below advanceAmount kills');
+    assert.deepEqual(advEng.getHudSnapshot().player.advanceWeapons, [], 'WeaponMenu primaries stay locked at 1/2 kills');
 
     advBot.alive = true;
     advBot.health = 10;
@@ -6629,6 +6656,7 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     advEng.step(empty);
     assert.equal(advMe.kills, 2);
     assert.equal(advMe.primary.id, 'ak74', 'Primary weapon unlocks once kills reach advanceAmount');
+    assert.ok((advEng.getHudSnapshot().player.advanceWeapons ?? []).includes('ak74'), 'WeaponMenu primaries must unlock once advanceAmount kills are reached');
 
     advEng.sendChatOrCommand('/sv_advancemode 0');
     assert.equal(advEng.config.advanceMode, false, '/sv_advancemode 0 must disable advanceMode');
@@ -6744,7 +6772,6 @@ test('OpenSoldat Cvar.pas defaults, Bot AI parity, and indexed TGA + smod edge t
   assert.equal(DEFAULT_CONFIG.soundVolume, 50);
   assert.equal(DEFAULT_CONFIG.explosionEffect, false);
   assert.equal(DEFAULT_CONFIG.distantBattle, false);
-  assert.equal(DEFAULT_CONFIG.minimapAlpha, 90);
   assert.equal(DEFAULT_CONFIG.statusAlpha, 78);
   assert.equal(DEFAULT_CONFIG.forceBgColor1, '#0000ff');
   assert.equal(DEFAULT_CONFIG.forceBgColor2, '#0000ff');
@@ -7592,7 +7619,6 @@ test('Util.pas ColorToHex 8-digit nibble shift, PMS inactive waypoint slot prese
 test('OpenSoldat menu Cvar.pas parity: defaults, teamColors, and 0=No Limit for timeLimitSec and scoreLimit', () => {
   assert.equal(DEFAULT_CONFIG.survivalClearWeapons, false);
   assert.equal(DEFAULT_CONFIG.teamColors, true);
-  assert.equal(DEFAULT_CONFIG.minimapLocations, true);
   assert.equal(DEFAULT_CONFIG.bonusColors, true);
   assert.equal(DEFAULT_CONFIG.renderBackground, true);
   assert.equal(DEFAULT_CONFIG.textureFilter, 2);
@@ -7825,74 +7851,16 @@ test('/sv_gamemode scoreLimits, ragdoll hair/chain, maxParticles=0 weather, kits
   clearCustomMaps();
 });
 
-test('minimap renders in touch/small viewports, honors minimapPosX/Y, and sniperline commands sync config', () => {
+test('sniperline commands sync config', () => {
   clearCustomMaps();
-  registerCustomMap(makeFlatTestMap('minimap_touch_test'));
+  registerCustomMap(makeFlatTestMap('sniperline_cmd_test'));
   const eng = new SoldatEngine({
     ...DEFAULT_CONFIG,
-    mapId: 'minimap_touch_test',
+    mapId: 'sniperline_cmd_test',
     mode: 'ctf',
-    minimapAlpha: 90,
     botCount: 0,
   }, () => {});
-  eng.touchMode = true;
   eng.startMatch();
-
-  const translations: Array<[number, number]> = [];
-  const strokeRects: Array<[number, number, number, number]> = [];
-  const noop = () => {};
-  const fakeCtx = {
-    save: noop,
-    restore: noop,
-    translate: (x: number, y: number) => translations.push([x, y]),
-    scale: noop,
-    rotate: noop,
-    beginPath: noop,
-    closePath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    fill: noop,
-    stroke: noop,
-    clip: noop,
-    rect: noop,
-    fillRect: noop,
-    strokeRect: (x: number, y: number, w: number, h: number) => strokeRects.push([x, y, w, h]),
-    drawImage: noop,
-    fillText: noop,
-    createLinearGradient: () => ({ addColorStop: noop }),
-    createPattern: () => null,
-    measureText: () => ({ width: 0 }),
-    setLineDash: noop,
-    imageSmoothingEnabled: true,
-    globalAlpha: 1,
-    fillStyle: '#000',
-    strokeStyle: '#000',
-    lineWidth: 1,
-    font: '12px sans-serif',
-    textAlign: 'left',
-    textBaseline: 'alphabetic',
-  } as unknown as CanvasRenderingContext2D;
-
-  // Landscape phone (844x390, touchMode=true): minimap must still render (top-center Auto)
-  renderGame(fakeCtx, eng, 844, 390, 422, 195, 1);
-  assert.ok(strokeRects.some(([, , w, h]) => w === 104 && h === 46), 'minimap must render in touch landscape');
-  assert.ok(
-    translations.some(([x, y]) => x === Math.round((844 - 104) / 2) && y === 4),
-    'Auto minimap on touch landscape must be positioned at top-center'
-  );
-
-  // Custom minimapPosX/Y must be honored even when isSmall is true
-  translations.length = 0;
-  strokeRects.length = 0;
-  eng.setConfig({ minimapPosX: 100, minimapPosY: 200 });
-  renderGame(fakeCtx, eng, 844, 390, 422, 195, 1);
-  const expectedX = Math.max(0, Math.min(844 - 104, (100 / 640) * 844));
-  const expectedY = Math.max(0, Math.min(390 - 46, (200 / 480) * 390));
-  assert.ok(
-    translations.some(([x, y]) => Math.abs(x - expectedX) < 1e-6 && Math.abs(y - expectedY) < 1e-6),
-    'minimapPosX/Y must be honored on small/touch viewports'
-  );
 
   // Console commands /sv_sniperline and /ui_sniperline must keep eng.config in sync
   eng.sendChatOrCommand('/sv_sniperline 1');
@@ -7963,7 +7931,7 @@ test('Spectator Mode skips local spawn, supports player picker, Auto action prio
   clearCustomMaps();
 });
 
-test('Animated scenery r_animations and radio menu sv_radio parity', () => {
+test('Animated scenery r_animations parity', () => {
   // 1. Animated scenery frame picking (client/MapGraphics.pas:892-904)
   const fakeCanvas0 = {} as HTMLCanvasElement;
   const fakeCanvas1 = {} as HTMLCanvasElement;
@@ -8002,80 +7970,456 @@ test('Animated scenery r_animations and radio menu sv_radio parity', () => {
   const pickDisabled = pickAnimatedSceneryFrame(anim, 0.45, false);
   assert.equal(pickDisabled.frameIndex, 0);
 
-  // 2. Radio menu INI parsing (radiomenu-default.ini)
-  const parsedIni = parseRadioMenuIni(`
-[OPTIONS]
-Menu1EFC=Custom Flagger
-Menu2EFCU=top!
-Menu2EFCM=mid!
-Menu2EFCD=bot!
-`);
-  assert.equal(parsedIni.Menu1EFC, 'Custom Flagger');
-  assert.equal(parsedIni.Menu2EFCU, 'top!');
-
-  // 3. Engine Radio commands (sv_radio, CTF/INF/HTF only, cooldown, and 2-step menu)
+  // /r_animations 0 console command disables scenery animation
   clearCustomMaps();
-  registerCustomMap(makeFlatTestMap('radio_test_map'));
-  const dmEng = new SoldatEngine({
-    ...DEFAULT_CONFIG,
-    mapId: 'radio_test_map',
-    mode: 'dm',
-  }, () => {});
-  dmEng.startMatch();
-  assert.equal(dmEng.isRadioAvailable(), false, 'DM mode must not allow radio chat (CTF/INF/HTF only)');
-
-  const ctfEng = new SoldatEngine({
-    ...DEFAULT_CONFIG,
-    mapId: 'radio_test_map',
-    mode: 'ctf',
-  }, () => {});
-  ctfEng.startMatch();
-  assert.equal(ctfEng.isRadioAvailable(), true, 'CTF mode must allow radio chat');
-
-  // Toggle radio menu open
-  assert.equal(ctfEng.radioMenuOpen, false);
-  ctfEng.toggleRadioMenu();
-  assert.equal(ctfEng.radioMenuOpen, true);
-  assert.equal(ctfEng.radioMenuStep1, 0);
-
-  // Select option 1 (EFC)
-  ctfEng.selectRadioOption(1);
-  assert.equal(ctfEng.radioMenuOpen, true);
-  assert.equal(ctfEng.radioMenuStep1, 1);
-
-  // Select location 2 (Middle) -> broadcasts radio message and triggers 3s cooldown
-  const soundPlayed: number[] = [];
-  const origPlayRadio = sound.playRadio.bind(sound);
-  sound.playRadio = (id: number) => { soundPlayed.push(id); };
+  registerCustomMap(makeFlatTestMap('anim_test_map'));
   try {
-    ctfEng.selectRadioOption(2);
-    assert.equal(ctfEng.radioMenuOpen, false);
-    assert.equal(ctfEng.radioMenuStep1, 0);
-    assert.equal(ctfEng.radioCooldown, 3, 'Radio cooldown must be set to 3 seconds');
-    assert.deepEqual(soundPlayed, [12], 'Radio sound 12 (EFCMID) must be triggered');
-
-    const lastMsg = ctfEng.chatMessages[ctfEng.chatMessages.length - 1];
-    assert.ok(lastMsg);
-    assert.equal(lastMsg.isRadio, true);
-    assert.equal(lastMsg.text, 'Enemy flagger middle!');
-
-    // Cooldown decrements after 60 ticks
-    for (let t = 0; t < 60; t++) {
-      ctfEng.step(makeEmptyInput());
-    }
-    assert.equal(ctfEng.radioCooldown, 2);
-
-    // /sv_radio 0 console command disables radio chat
-    ctfEng.sendChatOrCommand('/sv_radio 0');
-    assert.equal(ctfEng.config.radioEnabled, false);
-    assert.equal(ctfEng.isRadioAvailable(), false);
-
-    // /r_animations 0 console command disables scenery animation
-    ctfEng.sendChatOrCommand('/r_animations 0');
-    assert.equal(ctfEng.config.animations, false);
+    const eng = new SoldatEngine({
+      ...DEFAULT_CONFIG,
+      mapId: 'anim_test_map',
+      mode: 'ctf',
+    }, () => {});
+    eng.startMatch();
+    eng.sendChatOrCommand('/r_animations 0');
+    assert.equal(eng.config.animations, false);
   } finally {
-    sound.playRadio = origPlayRadio;
     clearCustomMaps();
   }
 });
+
+test('Map polygon 3-corner barycentric vertex shading, alpha fading, and opaque seam sealing', () => {
+  assert.deepEqual(parseCssRgba('rgb(12, 34, 56)'), [12, 34, 56, 255]);
+  assert.deepEqual(parseCssRgba('rgba(200, 100, 50, 0.50)'), [200, 100, 50, 128]);
+  assert.deepEqual(parseCssRgba('#1a2b3c'), [0x1a, 0x2b, 0x3c, 255]);
+
+  // Two neighboring triangles share vertices A and B in different vertex orderings:
+  // Tri 1 = (A, B, C), Tri 2 = (B, D, A). Midpoint along shared edge A-B must yield identical RGBA.
+  const cA = parseCssRgba('rgba(240, 120, 60, 1.00)');
+  const cB = parseCssRgba('rgba(40, 200, 180, 0.20)');
+  const cC = parseCssRgba('rgb(10, 20, 30)');
+  const cD = parseCssRgba('rgb(255, 255, 255)');
+
+  // Exact corner sampling
+  assert.deepEqual(sampleBarycentricVertexColor(cA, cB, cC, 0, 0), cA);
+  assert.deepEqual(sampleBarycentricVertexColor(cA, cB, cC, 1, 0), cB);
+  assert.deepEqual(sampleBarycentricVertexColor(cA, cB, cC, 0, 1), cC);
+
+  // Shared edge midpoint (A-B): in Tri 1 u=0.5, v=0; in Tri 2 (B, D, A) B is 0, A is v=1 -> u=0, v=0.5
+  const midTri1 = sampleBarycentricVertexColor(cA, cB, cC, 0.5, 0);
+  const midTri2 = sampleBarycentricVertexColor(cB, cD, cA, 0, 0.5);
+  assert.deepEqual(midTri1, midTri2);
+  assert.deepEqual(midTri1, [140, 160, 120, 153]);
+
+  // Render test with opaque vs alpha-fading polygons in headless mock canvas context
+  clearCustomMaps();
+  const baseMap = makeFlatTestMap('poly_seam_render_test');
+  const shadedMap: MapDef = {
+    ...baseMap,
+    polys: [
+      {
+        points: [
+          { x: 0, y: 400 },
+          { x: 200, y: 400 },
+          { x: 100, y: 500 },
+        ],
+        type: 'normal',
+        fill: 'rgb(120, 120, 120)',
+        vertexColors: ['rgb(200, 200, 200)', 'rgb(80, 80, 80)', 'rgb(40, 40, 40)'],
+      },
+      {
+        points: [
+          { x: 0, y: 360 },
+          { x: 200, y: 360 },
+          { x: 100, y: 400 },
+        ],
+        type: 'backgroundTransition',
+        fill: 'rgba(200, 200, 200, 0.33)',
+        vertexColors: ['rgba(200, 200, 200, 0.00)', 'rgba(200, 200, 200, 0.00)', 'rgb(200, 200, 200)'],
+      },
+    ],
+  };
+  registerCustomMap(shadedMap);
+  try {
+    const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'poly_seam_render_test', renderUi: false }, () => {});
+    eng.startMatch();
+    eng.camera.x = 100;
+    eng.camera.y = 410;
+    eng.camera.zoom = 1;
+    let fillCount = 0;
+    let strokeCount = 0;
+    const noop = () => {};
+    const mockCtx = {
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      rotate: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      closePath: noop,
+      fillRect: noop,
+      arc: noop,
+      fillText: noop,
+      measureText: () => ({ width: 20 }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      fill: () => { fillCount++; },
+      stroke: () => { strokeCount++; },
+      imageSmoothingEnabled: true,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineJoin: 'miter',
+      globalAlpha: 1,
+      font: '',
+      textAlign: 'left',
+    } as unknown as CanvasRenderingContext2D;
+
+    renderGame(mockCtx, eng, 800, 600, 400, 300, 1);
+    assert.ok(fillCount >= 2, 'Both opaque and alpha transition polys must render');
+    assert.equal(strokeCount, 1, 'Only the opaque polygon should emit a seam seal stroke (alpha transition polys must not double-stroke edges)');
+  } finally {
+    clearCustomMaps();
+  }
+});
+
+test('smod reading preserves indexed 32-bit TGA palette alpha and weapons.ini [Info] # or // values', () => {
+  // weapons.ini with # and // inside [Info] Name/Version must parse cleanly
+  const ini = parseWeaponsIni(
+    '[Info]\nName=#1 Mod // v2\nVersion=#2\n; comment\n[Desert Eagles]\nAmmo=8\n'
+  );
+  assert.equal(ini.eagle?.ammo, 8);
+
+  // Indexed 8-bit TGA with 32-bit RGBA palette must preserve real alpha and near-key pixels
+  const origDocument = (globalThis as unknown as { document?: unknown }).document;
+  const origImageData = (globalThis as unknown as { ImageData?: unknown }).ImageData;
+  let lastRgba: Uint8ClampedArray | null = null;
+  (globalThis as unknown as { ImageData: unknown }).ImageData = class {
+    data: Uint8ClampedArray;
+    constructor(data: Uint8ClampedArray) {
+      this.data = data;
+    }
+  };
+  (globalThis as unknown as { document: unknown }).document = {
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        putImageData: (img: { data: Uint8ClampedArray }) => {
+          lastRgba = new Uint8ClampedArray(img.data);
+        },
+      }),
+    }),
+  };
+  try {
+    // 2x1 uncompressed indexed TGA (imageType=1), 32-bit BGRA palette (colorMapDepth=32)
+    const tgaLime = new Uint8Array(18 + 8 + 2);
+    tgaLime[1] = 1; // colorMapType = 1
+    tgaLime[2] = 1; // imageType = 1
+    tgaLime[5] = 2; // colorMapLength = 2
+    tgaLime[7] = 32; // colorMapDepth = 32 (BGRA)
+    tgaLime[12] = 2;
+    tgaLime[14] = 1;
+    tgaLime[16] = 8; // 8-bit index
+    tgaLime[17] = 0x20;
+    // Entry 0: near-lime opaque (B=8,G=245,R=8,A=255) — must stay opaque because palette has real alpha
+    // Entry 1: pure lime opaque (B=0,G=255,R=0,A=255) — must become transparent
+    tgaLime.set([8, 245, 8, 255, 0, 255, 0, 255], 18);
+    tgaLime.set([0, 1], 26);
+    assert.ok(decodeTgaToCanvas(tgaLime.buffer, 'lime'));
+    assert.deepEqual(Array.from(lastRgba!), [8, 245, 8, 255, 0, 255, 0, 0]);
+
+    // Entry 0: dark semi-transparent (B=2,G=2,R=2,A=128) — must stay A=128 under black key
+    // Entry 1: pure black opaque (B=0,G=0,R=0,A=255) — must stay opaque because image already uses alpha
+    const tgaBlack = tgaLime.slice();
+    tgaBlack.set([2, 2, 2, 128, 0, 0, 0, 255], 18);
+    assert.ok(decodeTgaToCanvas(tgaBlack.buffer, 'black'));
+    assert.deepEqual(Array.from(lastRgba!), [2, 2, 2, 128, 0, 0, 0, 255]);
+  } finally {
+    (globalThis as unknown as { document?: unknown }).document = origDocument;
+    (globalThis as unknown as { ImageData?: unknown }).ImageData = origImageData;
+  }
+});
+
+test('smod fixes: weaponnames.txt mapping, TIniFile comment rules, sfx relative keys, and import error/order persistence', async () => {
+  // 1. parseWeaponNamesTxt follows Client.pas:379-380 & WeaponNumExternalToInternal
+  const namesTxt = [
+    'Custom Colt',
+    'Custom Deagle',
+    'Custom MP5',
+    'Custom AK',
+    'Custom Steyr',
+    'Custom Spas',
+    'Custom Ruger',
+    'Custom M79',
+    'Custom Barrett',
+    'Custom Minimi',
+    'Custom Minigun',
+    'Custom Flamer',
+    'Custom Bow',
+    'Custom FlameBow',
+    'Custom Knife',
+    'Custom Saw',
+    'Custom LAW',
+  ].join('\n');
+  const parsedNames = parseWeaponNamesTxt(namesTxt);
+  assert.equal(parsedNames.colt, 'Custom Colt');
+  assert.equal(parsedNames.flamer, 'Custom Flamer');
+  assert.equal(parsedNames.bow, 'Custom Bow');
+  assert.equal(parsedNames.bow2, 'Custom FlameBow');
+  assert.equal(parsedNames.knife, 'Custom Knife');
+  assert.equal(parsedNames.chainsaw, 'Custom Saw');
+  assert.equal(parsedNames.law, 'Custom LAW');
+  assert.equal(classifyAssetPathForTest('txt/weaponnames.txt'), 'weaponNames');
+  assert.equal(classifyAssetPathForTest('other/weaponnames.txt'), null);
+
+  // 2. parseModIni preserves # and // inside paths/values matching Pascal TIniFile
+  const modParsed = parseModIni('; comment\n[SCALE]\nweapons-gfx/a#1.png=2.5\nweapons-gfx/b//c.png=3\n');
+  assert.equal(modParsed.scales['weapons-gfx/a#1.png'], 2.5);
+  assert.equal(modParsed.scales['weapons-gfx/b//c.png'], 3);
+
+  // 3. Import order, distinct sfx/ subpath keys, weaponnames.txt override, and error reporting
+  const prevIdb = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
+  const savedRows: Array<{ path: string; order?: number }> = [];
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = {
+    open: () => {
+      const req: Record<string, unknown> = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          transaction: () => {
+            const tx: Record<string, unknown> = {
+              objectStore: () => ({
+                put: (r: { path: string; order?: number }) => {
+                  savedRows.push(r);
+                },
+                clear: () => {
+                  savedRows.length = 0;
+                  const r: Record<string, unknown> = {};
+                  queueMicrotask(() => (r.onsuccess as (() => void) | undefined)?.());
+                  return r;
+                },
+              }),
+            };
+            queueMicrotask(() => (tx.oncomplete as (() => void) | undefined)?.());
+            return tx;
+          },
+          close: () => {},
+        },
+      };
+      queueMicrotask(() => (req.onsuccess as (() => void) | undefined)?.());
+      return req;
+    },
+  };
+  try {
+    await clearAssetPack();
+    const baseZip = new JSZip();
+    baseZip.file('base/weapons.ini', '[Info]\nName=Base\nVersion=1.0\n[AK-74]\nAmmo=30\n');
+    baseZip.file('base/txt/weaponnames.txt', namesTxt);
+    baseZip.file('base/sfx/test.wav', new Uint8Array([1, 2, 3, 4]));
+    baseZip.file('base/sfx/radio/test.wav', new Uint8Array([5, 6, 7, 8]));
+    baseZip.file('base/configs/bots/bad.bot', 'broken bot');
+    baseZip.file('base/docs/readme.txt', 'unsupported');
+    const baseBytes = await baseZip.generateAsync({ type: 'uint8array' });
+    const baseFile = {
+      name: 'base.smod',
+      arrayBuffer: async () => baseBytes.buffer.slice(baseBytes.byteOffset, baseBytes.byteOffset + baseBytes.byteLength),
+    } as unknown as File;
+
+    const modZip = new JSZip();
+    // Alphabetically before "base/" to verify persisted order tracks import sequence
+    modZip.file('alpha_mod/weapons.ini', '[Info]\nName=AlphaMod\nVersion=1.0\n[AK-74]\nAmmo=55\n');
+    const modBytes = await modZip.generateAsync({ type: 'uint8array' });
+    const modFile = {
+      name: 'alpha_mod.smod',
+      arrayBuffer: async () => modBytes.buffer.slice(modBytes.byteOffset, modBytes.byteOffset + modBytes.byteLength),
+    } as unknown as File;
+
+    const r1 = await importGameFiles([baseFile]);
+    const r2 = await importGameFiles([modFile]);
+    assert.equal(r1.imported, 4);
+    assert.equal(r1.skipped, 2); // bad.bot + readme.txt
+    assert.equal(r1.errors.length, 1);
+    assert.ok(r1.errors[0].includes('bad.bot'));
+    assert.equal(r2.imported, 1);
+    assert.equal(getAssetSummary().soundCount, 2, 'sfx/test.wav and sfx/radio/test.wav must not collide');
+    assert.equal(getAssetSummary().hasWeaponNames, true);
+    assert.equal(getWeaponDef('ak74', false).name, 'Custom AK');
+    assert.equal(getWeaponDef('law', false).name, 'Custom LAW');
+    assert.equal(getWeaponDef('ak74', false).ammo, 55);
+
+    const baseIniRec = savedRows.find((r) => r.path === 'base/weapons.ini');
+    const modIniRec = savedRows.find((r) => r.path === 'alpha_mod/weapons.ini');
+    assert.ok(baseIniRec && modIniRec);
+    assert.ok(modIniRec!.order! > baseIniRec!.order!, 'Later imported mod must get higher persisted order than base');
+  } finally {
+    await clearAssetPack();
+    registerTestGostekFixtures();
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = prevIdb;
+  }
+});
+
+test('smod error reporting covers po/poa/images/quota, counts textures/edges, and wires active OpenSoldat sounds', async () => {
+  // 1. Corrupt .po, .poa, image and IndexedDB quota failure report into errors[]
+  const prevDoc = (globalThis as unknown as { document?: unknown }).document;
+  const prevImageData = (globalThis as unknown as { ImageData?: unknown }).ImageData;
+  const prevIdb = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
+  const prevUrl = (globalThis as unknown as { URL?: unknown }).URL;
+  const prevHtmlImg = (globalThis as unknown as { HTMLImageElement?: unknown }).HTMLImageElement;
+
+  const makeValidTga = () => {
+    const b = new Uint8Array(18 + 4);
+    b[2] = 2;
+    b[12] = 1;
+    b[14] = 1;
+    b[16] = 32;
+    b[17] = 0x20;
+    b.set([10, 20, 30, 255], 18);
+    return b;
+  };
+
+  (globalThis as unknown as { HTMLImageElement: unknown }).HTMLImageElement = class {};
+  (globalThis as unknown as { ImageData: unknown }).ImageData = class {
+    data: Uint8ClampedArray;
+    constructor(data: Uint8ClampedArray) {
+      this.data = data;
+    }
+  };
+  (globalThis as unknown as { document: unknown }).document = {
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        drawImage: () => {},
+        putImageData: () => {},
+      }),
+    }),
+  };
+  (globalThis as unknown as { URL: unknown }).URL = {
+    createObjectURL: () => 'blob:mock',
+    revokeObjectURL: () => {},
+  };
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = {
+    open: () => {
+      const req: Record<string, unknown> = {};
+      queueMicrotask(() => {
+        req.error = new Error('QuotaExceededError');
+        (req.onerror as (() => void) | undefined)?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    await clearAssetPack();
+    const zip = new JSZip();
+    zip.file('textures/edges/grass-edge.tga', makeValidTga());
+    zip.file('textures/bad.tga', new Uint8Array([0, 0, 0])); // truncated -> decode fails
+    zip.file('objects/empty.po', 'ENDFILE\n');
+    zip.file('anims/empty.poa', 'ENDFILE\n');
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const file = {
+      name: 'err_test.smod',
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    } as unknown as File;
+
+    const res = await importGameFiles([file]);
+    assert.equal(res.imported, 1);
+    assert.equal(res.skipped, 3);
+    assert.equal(getAssetSummary().textureCount, 1, 'textures/edges/* must be counted in textureCount');
+    assert.ok(res.errors.some((e) => e.includes('bad.tga')));
+    assert.ok(res.errors.some((e) => e.includes('empty.po')));
+    assert.ok(res.errors.some((e) => e.includes('empty.poa')));
+    assert.ok(res.errors.some((e) => e.includes('Storage save failed')));
+  } finally {
+    await clearAssetPack();
+    registerTestGostekFixtures();
+    (globalThis as unknown as { document?: unknown }).document = prevDoc;
+    (globalThis as unknown as { ImageData?: unknown }).ImageData = prevImageData;
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = prevIdb;
+    (globalThis as unknown as { URL?: unknown }).URL = prevUrl;
+    (globalThis as unknown as { HTMLImageElement?: unknown }).HTMLImageElement = prevHtmlImg;
+  }
+
+  // 2. Active OpenSoldat sounds are called in engine.ts
+  const calls: string[] = [];
+  const origWermusic = sound.playRespawnMusic.bind(sound);
+  const origSignal = sound.playSignal.bind(sound);
+  const origScope = sound.playScope.bind(sound);
+  const origScopeRun = sound.playScopeRun.bind(sound);
+  const origScopeBack = sound.playScopeBack.bind(sound);
+  sound.playRespawnMusic = () => { calls.push('wermusic'); };
+  sound.playSignal = () => { calls.push('signal'); };
+  sound.playScope = () => { calls.push('scope'); };
+  sound.playScopeRun = () => { calls.push('scoperun'); };
+  sound.playScopeBack = () => { calls.push('scopeback'); };
+  try {
+    registerCustomMap({
+      id: 'snd_test_map',
+      name: 'Sound Test',
+      subtitle: 'test',
+      modes: ['dm'],
+      width: 2000,
+      height: 1000,
+      minX: -1000,
+      minY: -500,
+      maxX: 1000,
+      maxY: 500,
+      theme: { skyTop: '#000', skyBottom: '#111', weather: 'none' },
+      polys: [
+        {
+          points: [{ x: -1000, y: 100 }, { x: 1000, y: 100 }, { x: 1000, y: 200 }],
+          normals: [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: 0, y: 1 }],
+          type: 'normal',
+          fill: '#444',
+        },
+      ],
+      spawns: [{ x: 0, y: 50, team: 0 }],
+      flagSpawns: {},
+      pickups: [],
+    });
+    const eng = new SoldatEngine(
+      { ...DEFAULT_CONFIG, mapId: 'snd_test_map', mode: 'dm', timeLimitSec: 11, botCount: 0, primaryWeapon: 'barrett' },
+      () => {}
+    );
+    eng.startMatch();
+    assert.ok(calls.includes('wermusic'), 'Local spawn during playing must trigger playRespawnMusic');
+
+    calls.length = 0;
+    // timeLeftTicks starts at 660; stepping 60 ticks crosses 600 (<601 and %60===0)
+    const input = {
+      left: false, right: false, up: false, down: false, prone: false, jet: false,
+      fire: false, fireJustPressed: false, grenade: false, grenadeJustReleased: false,
+      reload: false, switchWeapon: false, dropWeapon: false, mouseX: 640, mouseY: 360,
+      jumpJustPressed: false,
+    };
+    for (let i = 0; i < 61; i++) eng.step(input);
+    assert.ok(calls.includes('signal'), 'Countdown interval must trigger playSignal');
+
+    // Barrett scope zoom in & back triggers scope and scopeback
+    calls.length = 0;
+    const me = eng.players[0];
+    me.bodyAnimId = ANIM_ID.PRONE;
+    me.primary.fireTimer = 0;
+    me.aimDistCoef = DEFAULTAIMDIST;
+    eng.camera.x = me.x;
+    eng.camera.y = me.y;
+    eng.camera.zoom = 1;
+    eng.viewport.width = 1280;
+    eng.viewport.height = 720;
+    const farAimInput = { ...input, prone: true, mouseX: 1279, mouseY: 360 };
+    for (let i = 0; i < 30; i++) eng.step(farAimInput);
+    assert.ok(calls.includes('scope'), 'Far Barrett aim must trigger playScope');
+    assert.ok(calls.includes('scoperun'), 'Barrett zoom progression must trigger playScopeRun');
+    eng.step({ ...input, prone: false, mouseX: 640, mouseY: 360 });
+    assert.ok(calls.includes('scopeback'), 'Exiting Barrett zoom must trigger playScopeBack');
+  } finally {
+    clearCustomMaps();
+    sound.playRespawnMusic = origWermusic;
+    sound.playSignal = origSignal;
+    sound.playScope = origScope;
+    sound.playScopeRun = origScopeRun;
+    sound.playScopeBack = origScopeBack;
+  }
+});
+
 

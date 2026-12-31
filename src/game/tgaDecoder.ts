@@ -120,9 +120,10 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = f
     return null;
   }
 
-  // Apply color key after decoding so 32-bit TGAs with real alpha channels stay intact
+  // Apply color key after decoding so 32-bit TGAs (and indexed TGAs with 32-bit RGBA palettes) keep real alpha intact
+  const hasColorAlpha = isIndexed ? colorMapEntryBytes === 4 : bytesPerPixel === 4;
   if (keyMode === 'lime') {
-    if (bytesPerPixel === 4) {
+    if (hasColorAlpha) {
       for (let i = 0; i < rgba.length; i += 4) {
         if (rgba[i + 3] === 255 && rgba[i] < 4 && rgba[i + 1] > 251 && rgba[i + 2] < 4) {
           rgba[i + 3] = 0;
@@ -137,7 +138,7 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = f
     }
   } else if (keyMode === 'black') {
     let hasAlpha = false;
-    if (bytesPerPixel === 4) {
+    if (hasColorAlpha) {
       for (let i = 3; i < rgba.length; i += 4) {
         if (rgba[i] < 255) {
           hasAlpha = true;
