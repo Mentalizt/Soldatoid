@@ -79,6 +79,7 @@ const STORE_NAME = 'files';
 
 // Exact OpenSoldat root directories from client/GameRendering.pas:287-326
 const KNOWN_ROOT_DIRS = [
+  'current_map/',
   'custom-interfaces/',
   'gostek-gfx/',
   'weapons-gfx/',
@@ -140,13 +141,15 @@ const IMPORTED_MAPS: { id: string; name: string; fileName: string; polys: number
 const SOUND_KEYS = new Set<string>();
 const OBJECT_URLS: string[] = [];
 
-const GOSTEK_CENTER_OVERRIDES = new Map<string, { cx?: number; cy?: number }>();
+const GOSTEK_CENTER_ROOT = new Map<string, { cx?: number; cy?: number }>();
+const GOSTEK_CENTER_MOD = new Map<string, { cx?: number; cy?: number }>();
 const SCALE_OVERRIDES_ROOT = new Map<string, number>();
 const SCALE_OVERRIDES_MODS: Array<{ dir: string; scales: Map<string, number> }> = [];
 const SCALE_OVERRIDES_UI = new Map<string, number>();
 const IMAGE_REL_PATH = new WeakMap<HTMLImageElement | HTMLCanvasElement, string>();
 const IMAGE_RAW_PATH = new WeakMap<HTMLImageElement | HTMLCanvasElement, string>();
 
+let activeCustomInterface: string | null = null;
 let mapsListOrder: string[] = [];
 let hasWeaponsIni = false;
 let hasWeaponsRealisticIni = false;
@@ -291,7 +294,11 @@ function classifyPath(rawPath: string): AssetCategory | null {
   if (name === 'weaponnames.txt' && hasDirSegment(norm, 'txt/')) return 'weaponNames';
   if (name === 'mod.ini') return 'modIni';
 
-  if (/\.(wav|ogg|mp3)$/.test(name)) return 'sound';
+  // Exact client/Sound.pas:392-403: sounds come from sfx/ (also allow bare root-level filenames for direct web uploads)
+  if (/\.(wav|ogg|mp3)$/.test(name)) {
+    if (hasDirSegment(norm, 'sfx/') || !norm.includes('/')) return 'sound';
+    return null;
+  }
 
   if (/\.(png|bmp|tga|jpg|jpeg|webp|gif)$/.test(name)) {
     if (hasDirSegment(norm, 'gostek-gfx/')) return 'gostekGfx';
@@ -311,7 +318,10 @@ function classifyPath(rawPath: string): AssetCategory | null {
  * Exact OpenSoldat ColorKey lookup per shared/gfx.inc.in & client/MapGraphics.pas:317,394.
  */
 function getColorKeyForPath(relPath: string, category: AssetCategory): TgaColorKey {
-  const stemPath = stripExt(relPath);
+  const effectivePath = relPath.startsWith('current_map/')
+    ? relPath.slice('current_map/'.length)
+    : relPath;
+  const stemPath = stripExt(effectivePath);
   if (BLACK_KEY_PATHS.has(stemPath)) return 'black';
   if (category === 'texture') {
     if (stemPath.startsWith('textures/edges/') || stemPath.startsWith('textures/objects/')) {
@@ -391,9 +401,8 @@ function loadImageWithKeying(
 
     const img = new Image();
     img.onload = () => {
-      const isBmp = lower.endsWith('.bmp');
-      const isPng = lower.endsWith('.png');
-      if (keyMode !== 'none' && (isBmp || isPng) && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      // Exact client/Gfx.pas:2329-2342,2369 ApplyColorKey for single-frame images of any format
+      if (keyMode !== 'none' && img.naturalWidth > 0 && img.naturalHeight > 0) {
         try {
           const canvas = document.createElement('canvas');
           canvas.width = img.naturalWidth;
@@ -404,46 +413,18 @@ function loadImageWithKeying(
             const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
             const d = imgData.data;
             let changed = false;
-            if (isBmp) {
-              if (keyMode === 'lime') {
-                for (let i = 0; i < d.length; i += 4) {
-                  if (d[i] < 14 && d[i + 1] > 240 && d[i + 2] < 14) {
-                    d[i + 3] = 0;
-                    changed = true;
-                  }
-                }
-              } else if (keyMode === 'black') {
-                for (let i = 0; i < d.length; i += 4) {
-                  if (d[i] < 10 && d[i + 1] < 10 && d[i + 2] < 10) {
-                    d[i + 3] = 0;
-                    changed = true;
-                  }
+            if (keyMode === 'lime') {
+              for (let i = 0; i < d.length; i += 4) {
+                if (d[i + 3] === 255 && d[i] === 0 && d[i + 1] === 255 && d[i + 2] === 0) {
+                  d[i + 3] = 0;
+                  changed = true;
                 }
               }
-            } else if (isPng) {
-              // Match OpenSoldat ApplyColorKey on opaque PNG overrides without erasing real alpha silhouettes
-              if (keyMode === 'lime') {
-                for (let i = 0; i < d.length; i += 4) {
-                  if (d[i + 3] === 255 && d[i] < 4 && d[i + 1] > 251 && d[i + 2] < 4) {
-                    d[i + 3] = 0;
-                    changed = true;
-                  }
-                }
-              } else if (keyMode === 'black') {
-                let hasAlpha = false;
-                for (let i = 3; i < d.length; i += 4) {
-                  if (d[i] < 255) {
-                    hasAlpha = true;
-                    break;
-                  }
-                }
-                if (!hasAlpha) {
-                  for (let i = 0; i < d.length; i += 4) {
-                    if (d[i] < 4 && d[i + 1] < 4 && d[i + 2] < 4) {
-                      d[i + 3] = 0;
-                      changed = true;
-                    }
-                  }
+            } else if (keyMode === 'black') {
+              for (let i = 0; i < d.length; i += 4) {
+                if (d[i + 3] === 255 && d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 0) {
+                  d[i + 3] = 0;
+                  changed = true;
                 }
               }
             }
@@ -644,32 +625,53 @@ function getOrCreateModScaleMap(dir: string): Map<string, number> {
   return scales;
 }
 
-function registerModIniData(rawPath: string, text: string): void {
+function getCustomInterfaceTheme(relPath: string): string | null {
+  const m = /^custom-interfaces\/([^/]+)\//.exec(relPath);
+  return m ? m[1] : null;
+}
+
+function registerModIniData(rawPath: string, text: string): boolean {
   const parsed = parseModIni(text);
   const rawNorm = rawPath.replace(/\\/g, '/').toLowerCase().replace(/^(\.\/|\/)+/, '');
   let targetScaleMap: Map<string, number>;
+  let isRoot = false;
+  let isUi = false;
   if (hasDirSegment(rawNorm, 'custom-interfaces/')) {
+    const uiRel = normalizeAssetRelPath(rawNorm);
+    const theme = getCustomInterfaceTheme(uiRel);
+    if (theme) {
+      if (activeCustomInterface === null) activeCustomInterface = theme;
+      else if (activeCustomInterface !== theme) return false;
+    }
     targetScaleMap = SCALE_OVERRIDES_UI;
+    isUi = true;
   } else if (
     rawNorm === 'mod.ini' ||
     rawNorm === 'base/mod.ini' ||
     rawNorm.endsWith('/base/mod.ini')
   ) {
     targetScaleMap = SCALE_OVERRIDES_ROOT;
+    isRoot = true;
   } else if (rawNorm.endsWith('/mod.ini')) {
     const dir = rawNorm.slice(0, -'mod.ini'.length);
     targetScaleMap = getOrCreateModScaleMap(dir);
   } else {
     targetScaleMap = SCALE_OVERRIDES_ROOT;
+    isRoot = true;
   }
 
-  for (const [k, v] of Object.entries(parsed.gostekCenters)) {
-    GOSTEK_CENTER_OVERRIDES.set(k, { ...(GOSTEK_CENTER_OVERRIDES.get(k) ?? {}), ...v });
+  // Exact client/GameRendering.pas:183-195: root [GOSTEK] centers form the base; active mod overrides them
+  if (!isUi) {
+    const targetGostek = isRoot ? GOSTEK_CENTER_ROOT : GOSTEK_CENTER_MOD;
+    for (const [k, v] of Object.entries(parsed.gostekCenters)) {
+      targetGostek.set(k, { ...(targetGostek.get(k) ?? {}), ...v });
+    }
   }
   for (const [k, v] of Object.entries(parsed.scales)) {
     targetScaleMap.set(k, v);
   }
   hasModIni = true;
+  return true;
 }
 
 export function parseModIni(text: string): {
@@ -719,15 +721,21 @@ export function applyModIniForTest(text: string, modPath = 'mod.ini'): void {
 }
 
 export function clearModIniOverrides(): void {
-  GOSTEK_CENTER_OVERRIDES.clear();
+  GOSTEK_CENTER_ROOT.clear();
+  GOSTEK_CENTER_MOD.clear();
   SCALE_OVERRIDES_ROOT.clear();
   SCALE_OVERRIDES_MODS.length = 0;
   SCALE_OVERRIDES_UI.clear();
+  activeCustomInterface = null;
   hasModIni = false;
 }
 
 export function getGostekCenterOverride(id: string): { cx?: number; cy?: number } | undefined {
-  return GOSTEK_CENTER_OVERRIDES.get(id.toLowerCase());
+  const key = id.toLowerCase();
+  const base = GOSTEK_CENTER_ROOT.get(key);
+  const mod = GOSTEK_CENTER_MOD.get(key);
+  if (!base && !mod) return undefined;
+  return { ...(base ?? {}), ...(mod ?? {}) };
 }
 
 function lookupScaleKeyOrDir(map: Map<string, number>, norm: string): number | undefined {
@@ -883,8 +891,8 @@ async function applyRecord(
       const colorKey = getColorKeyForPath(relPath, 'texture');
       const img = await loadImageWithKeying(rec.data, rec.name, colorKey);
       if (!img) return { applied: false, error: `${rec.name}: Failed to decode texture image` };
-      // Never let lime-keyed textures/edges/* strips overwrite solid map textures in TEXTURE_CACHE
-      if (!relPath.startsWith('textures/edges/')) {
+      // Never let lime-keyed textures/edges/* strips or current_map/* overwrite global map textures
+      if (!relPath.startsWith('textures/edges/') && !relPath.startsWith('current_map/')) {
         setCacheWithPngPriority(TEXTURE_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
         setCacheWithPngPriority(TEXTURE_CACHE, stem, img, isPng, stemPath);
       }
@@ -892,22 +900,30 @@ async function applyRecord(
       return { applied: true };
     }
     case 'scenery': {
+      const isCurrentMap = relPath.startsWith('current_map/');
       const lowerName = rec.name.toLowerCase();
       if (lowerName.endsWith('.gif') || lowerName.endsWith('.webp') || lowerName.endsWith('.png')) {
         const anim = await decodeAnimatedScenery(rec.data, lowerName);
         if (anim && anim.frames.length > 1) {
-          SCENERY_ANIM_CACHE.set(lowerName, anim);
-          SCENERY_ANIM_CACHE.set(stem, anim);
-          setCacheWithPngPriority(SCENERY_CACHE, lowerName, anim.frames[0].canvas, isPng, stemPath);
-          setCacheWithPngPriority(SCENERY_CACHE, stem, anim.frames[0].canvas, isPng, stemPath);
+          if (isCurrentMap) {
+            SCENERY_ANIM_CACHE.set(`current_map/scenery-gfx/${lowerName}`, anim);
+            SCENERY_ANIM_CACHE.set(`current_map/scenery-gfx/${stem}`, anim);
+          } else {
+            SCENERY_ANIM_CACHE.set(lowerName, anim);
+            SCENERY_ANIM_CACHE.set(stem, anim);
+            setCacheWithPngPriority(SCENERY_CACHE, lowerName, anim.frames[0].canvas, isPng, stemPath);
+            setCacheWithPngPriority(SCENERY_CACHE, stem, anim.frames[0].canvas, isPng, stemPath);
+          }
           setPathImage(relPath, anim.frames[0].canvas, isPng, rec.path);
           return { applied: true };
         }
       }
       const img = await loadImageWithKeying(rec.data, rec.name, 'lime');
       if (!img) return { applied: false, error: `${rec.name}: Failed to decode scenery image` };
-      setCacheWithPngPriority(SCENERY_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
-      setCacheWithPngPriority(SCENERY_CACHE, stem, img, isPng, stemPath);
+      if (!isCurrentMap) {
+        setCacheWithPngPriority(SCENERY_CACHE, rec.name.toLowerCase(), img, isPng, stemPath);
+        setCacheWithPngPriority(SCENERY_CACHE, stem, img, isPng, stemPath);
+      }
       setPathImage(relPath, img, isPng, rec.path);
       return { applied: true };
     }
@@ -942,6 +958,14 @@ async function applyRecord(
       } else if (relPath.startsWith('objects-gfx/') || relPath.startsWith('textures/objects/')) {
         setCacheWithPngPriority(OBJECTS_GFX_CACHE, stemPath, img, isPng, stemPath);
       } else if (relPath.startsWith('custom-interfaces/')) {
+        // Exact client/GameRendering.pas:427-432: load only one active custom interface theme
+        const theme = getCustomInterfaceTheme(relPath);
+        if (theme) {
+          if (activeCustomInterface === null) activeCustomInterface = theme;
+          else if (activeCustomInterface !== theme) {
+            return { applied: false };
+          }
+        }
         const subPath = relPath
           .replace(/^custom-interfaces\/[^/]+\//, '')
           .replace(/^interface-gfx\//, '');
@@ -1055,8 +1079,8 @@ async function applyRecord(
     }
     case 'modIni': {
       const text = decodeIniText(rec.data);
-      registerModIniData(rec.path, text);
-      return { applied: true };
+      const applied = registerModIniData(rec.path, text);
+      return { applied };
     }
     default:
       return { applied: false };
@@ -1213,8 +1237,9 @@ export async function importGameFiles(
         if (err instanceof Error && err.message.includes('7-Zip')) {
           throw err;
         }
+        const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
         throw new Error(
-          `${f.name} could not be read. Make sure the file is a valid .smod / .zip (ZIP format) archive.`
+          `${f.name} could not be read${detail}. Make sure the file is a valid .smod / .zip (ZIP format) archive.`
         );
       }
     } else if (lower.endsWith('.7z')) {
@@ -1314,10 +1339,12 @@ export async function clearAssetPack(): Promise<void> {
   BOT_PROFILES.length = 0;
   IMPORTED_MAPS.length = 0;
   SOUND_KEYS.clear();
-  GOSTEK_CENTER_OVERRIDES.clear();
+  GOSTEK_CENTER_ROOT.clear();
+  GOSTEK_CENTER_MOD.clear();
   SCALE_OVERRIDES_ROOT.clear();
   SCALE_OVERRIDES_MODS.length = 0;
   SCALE_OVERRIDES_UI.clear();
+  activeCustomInterface = null;
   mapsListOrder = [];
   hasWeaponsIni = false;
   hasWeaponsRealisticIni = false;
@@ -1436,14 +1463,18 @@ export function clearPoObjectsForTest(): void {
 }
 
 export function getTextureImage(name?: string): HTMLImageElement | HTMLCanvasElement | null {
-  if (!name || TEXTURE_CACHE.size === 0) return null;
+  if (!name || (TEXTURE_CACHE.size === 0 && PATH_IMAGE_CACHE.size === 0)) return null;
   const key = name.replace(/\\/g, '/').toLowerCase();
   const base = baseName(key);
+  const stem = stripExt(base);
+  // Exact client/MapGraphics.pas:88: check current_map/textures/ before root textures/
   return (
+    PATH_IMAGE_CACHE.get(`current_map/textures/${stem}`)?.img ??
+    PATH_IMAGE_CACHE.get(`current_map/textures/${base}`)?.img ??
     TEXTURE_CACHE.get(key) ??
     TEXTURE_CACHE.get(stripExt(key)) ??
     TEXTURE_CACHE.get(base) ??
-    TEXTURE_CACHE.get(stripExt(base)) ??
+    TEXTURE_CACHE.get(stem) ??
     null
   );
 }
@@ -1454,6 +1485,8 @@ export function getEdgeTextureImage(name?: string): HTMLImageElement | HTMLCanva
   const base = baseName(key);
   const stem = stripExt(base);
   return (
+    PATH_IMAGE_CACHE.get(`current_map/textures/edges/${stem}`)?.img ??
+    PATH_IMAGE_CACHE.get(`current_map/textures/edges/${base}`)?.img ??
     PATH_IMAGE_CACHE.get(`textures/edges/${stem}`)?.img ??
     PATH_IMAGE_CACHE.get(`textures/edges/${base}`)?.img ??
     null
@@ -1464,7 +1497,7 @@ export function getTexturePattern(
   ctx: CanvasRenderingContext2D,
   name?: string
 ): CanvasPattern | null {
-  if (!name || TEXTURE_CACHE.size === 0) return null;
+  if (!name || (TEXTURE_CACHE.size === 0 && PATH_IMAGE_CACHE.size === 0)) return null;
   const key = baseName(name.replace(/\\/g, '/').toLowerCase());
   if (PATTERN_CACHE.has(key)) return PATTERN_CACHE.get(key) ?? null;
 
@@ -1484,14 +1517,18 @@ export function getTexturePattern(
 }
 
 export function getSceneryImage(name: string): HTMLImageElement | HTMLCanvasElement | null {
-  if (!name || SCENERY_CACHE.size === 0) return null;
+  if (!name || (SCENERY_CACHE.size === 0 && PATH_IMAGE_CACHE.size === 0)) return null;
   const key = name.replace(/\\/g, '/').toLowerCase();
   const base = baseName(key);
+  const stem = stripExt(base);
+  // Exact client/MapGraphics.pas:401: check current_map/scenery-gfx/ before root scenery-gfx/
   return (
+    PATH_IMAGE_CACHE.get(`current_map/scenery-gfx/${stem}`)?.img ??
+    PATH_IMAGE_CACHE.get(`current_map/scenery-gfx/${base}`)?.img ??
     SCENERY_CACHE.get(key) ??
     SCENERY_CACHE.get(stripExt(key)) ??
     SCENERY_CACHE.get(base) ??
-    SCENERY_CACHE.get(stripExt(base)) ??
+    SCENERY_CACHE.get(stem) ??
     null
   );
 }
@@ -1572,11 +1609,14 @@ export function getSceneryAnimation(name: string): AnimatedScenery | null {
   if (!name || SCENERY_ANIM_CACHE.size === 0) return null;
   const key = name.replace(/\\/g, '/').toLowerCase();
   const base = baseName(key);
+  const stem = stripExt(base);
   return (
+    SCENERY_ANIM_CACHE.get(`current_map/scenery-gfx/${base}`) ??
+    SCENERY_ANIM_CACHE.get(`current_map/scenery-gfx/${stem}`) ??
     SCENERY_ANIM_CACHE.get(key) ??
     SCENERY_ANIM_CACHE.get(stripExt(key)) ??
     SCENERY_ANIM_CACHE.get(base) ??
-    SCENERY_ANIM_CACHE.get(stripExt(base)) ??
+    SCENERY_ANIM_CACHE.get(stem) ??
     null
   );
 }

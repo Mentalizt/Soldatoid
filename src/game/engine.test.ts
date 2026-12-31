@@ -6717,30 +6717,36 @@ test('OpenSoldat offline menu extras: teamBotMode, modeScoreLimits, advanceMode,
     assert.equal(ctfMe.respawnTimer, expectedWaveRespawn, 'CTF must use WaveRespawnCounter + sv_respawntime_minwave');
 
     pEng.setConfig({ gunsCollide: false });
-    const dwSk = createRifleSkeleton(pMe.x, pMe.y - 16, 'ak74');
-    pEng.droppedWeapons = [
-      {
-        id: 777,
-        weaponId: 'ak74',
-        ammo: 30,
-        x: pMe.x,
-        y: pMe.y - 16,
-        vx: 0,
-        vy: 0,
-        rot: 0,
-        vrot: 0,
-        life: 600,
-        collideWithBullets: true,
-        staticType: true,
-        skeleton: dwSk,
-      },
-    ];
-    const oldXBefore = dwSk.oldPos[1].x;
+    pEng.droppedWeapons = [];
+    pMe.alive = true;
+    pMe.primary = { id: 'ak74', ammo: 30, maxAmmo: 30, fireTimer: 0, reloadTimer: 0, reloading: false };
+    pMe.activeSlot = 'primary';
+    (pEng as unknown as { dropHeldWeapon: (p: typeof pMe, thrown: boolean) => void }).dropHeldWeapon(pMe, false);
+    const spawnedOff = pEng.droppedWeapons[0];
+    assert.ok(spawnedOff && spawnedOff.skeleton, 'dropHeldWeapon must spawn a dropped weapon skeleton');
+    assert.equal(spawnedOff.collideWithBullets, false, 'gunsCollide=false must snapshot collideWithBullets=false at drop time');
+    spawnedOff.staticType = true;
+    const oldXBefore = spawnedOff.skeleton.oldPos[1].x;
     (pEng as unknown as {
       explode: (x: number, y: number, r: number, o: number, t: number, s: string, k: 'fragnade') => void;
-    }).explode(pMe.x + 12, pMe.y - 16, 85, pMe.id, pMe.team, 'fragnade', 'fragnade');
-    assert.equal(dwSk.oldPos[1].x, oldXBefore, 'gunsCollide=false must skip explosion impulse on dropped weapons');
-    assert.equal(pEng.droppedWeapons[0].staticType, true);
+    }).explode(spawnedOff.x + 12, spawnedOff.y, 85, pMe.id, pMe.team, 'fragnade', 'fragnade');
+    assert.equal(spawnedOff.skeleton.oldPos[1].x, oldXBefore, 'collideWithBullets=false must skip explosion impulse');
+    assert.equal(spawnedOff.staticType, true);
+
+    pEng.setConfig({ gunsCollide: true });
+    pEng.droppedWeapons = [];
+    pMe.primary = { id: 'ak74', ammo: 30, maxAmmo: 30, fireTimer: 0, reloadTimer: 0, reloading: false };
+    pMe.activeSlot = 'primary';
+    (pEng as unknown as { dropHeldWeapon: (p: typeof pMe, thrown: boolean) => void }).dropHeldWeapon(pMe, false);
+    const spawnedOn = pEng.droppedWeapons[0];
+    assert.equal(spawnedOn.collideWithBullets, true, 'gunsCollide=true must snapshot collideWithBullets=true at drop time');
+    pEng.setConfig({ gunsCollide: false });
+    spawnedOn.staticType = true;
+    const oldXOnBefore = spawnedOn.skeleton!.oldPos[1].x;
+    (pEng as unknown as {
+      explode: (x: number, y: number, r: number, o: number, t: number, s: string, k: 'fragnade') => void;
+    }).explode(spawnedOn.x + 12, spawnedOn.y, 85, pMe.id, pMe.team, 'fragnade', 'fragnade');
+    assert.notEqual(spawnedOn.skeleton!.oldPos[1].x, oldXOnBefore, 'Bullets.pas:2599 must use spawn-time collideWithBullets');
 
     // 8. Weapon picker works from Main Menu ('menu' phase) without mutating demo bots
     const menuEng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'extras_menu_map' }, () => {});
@@ -8129,12 +8135,13 @@ test('smod reading preserves indexed 32-bit TGA palette alpha and weapons.ini [I
     assert.ok(decodeTgaToCanvas(tgaLime.buffer, 'lime'));
     assert.deepEqual(Array.from(lastRgba!), [8, 245, 8, 255, 0, 255, 0, 0]);
 
-    // Entry 0: dark semi-transparent (B=2,G=2,R=2,A=128) — must stay A=128 under black key
-    // Entry 1: pure black opaque (B=0,G=0,R=0,A=255) — must stay opaque because image already uses alpha
+    // Exact client/Gfx.pas:2329-2342 ApplyColorKey:
+    // Entry 0: dark semi-transparent (B=2,G=2,R=2,A=128) — stays A=128 (doesn't equal FF000000)
+    // Entry 1: pure black opaque (B=0,G=0,R=0,A=255) — becomes A=0 (equals FF000000)
     const tgaBlack = tgaLime.slice();
     tgaBlack.set([2, 2, 2, 128, 0, 0, 0, 255], 18);
     assert.ok(decodeTgaToCanvas(tgaBlack.buffer, 'black'));
-    assert.deepEqual(Array.from(lastRgba!), [2, 2, 2, 128, 0, 0, 0, 255]);
+    assert.deepEqual(Array.from(lastRgba!), [2, 2, 2, 128, 0, 0, 0, 0]);
   } finally {
     (globalThis as unknown as { document?: unknown }).document = origDocument;
     (globalThis as unknown as { ImageData?: unknown }).ImageData = origImageData;
@@ -8421,5 +8428,137 @@ test('smod error reporting covers po/poa/images/quota, counts textures/edges, an
     sound.playScopeBack = origScopeBack;
   }
 });
+
+test('touch throwAimActive updates live aimAngle/facing and renderGame aims & culls large maps during rapid camera pan', () => {
+  clearCustomMaps();
+  const largePolys: MapDef['polys'] = [];
+  for (let i = 0; i < 650; i++) {
+    const x = i * 40;
+    const isBg = i % 3 === 0;
+    largePolys.push({
+      points: [
+        { x, y: 400 },
+        { x: x + 38, y: 400 },
+        { x: x + 19, y: 460 },
+      ],
+      type: isBg ? 'background' : 'normal',
+      fill: '#506070',
+      vertexColors: isBg
+        ? ['rgba(120,140,160,1)', 'rgba(100,120,140,1)', 'rgba(80,100,120,1)']
+        : undefined,
+    });
+  }
+  const bigScenery: NonNullable<MapDef['scenery']> = [];
+  for (let i = 0; i < 200; i++) {
+    bigScenery.push({
+      name: 'nonexistent_prop.bmp',
+      x: i * 120,
+      y: 350,
+      width: 32,
+      height: 32,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      color: 'rgb(255, 255, 255)',
+      alpha: 1,
+      level: i % 3,
+    });
+  }
+
+  registerCustomMap({
+    id: 'perf_pan_map',
+    name: 'Perf Pan Map',
+    subtitle: 'test',
+    modes: ['dm'],
+    width: 26000,
+    height: 1000,
+    theme: { skyTop: '#102030', skyBottom: '#203040', weather: 'none' },
+    polys: largePolys,
+    scenery: bigScenery,
+    spawns: [{ x: 200, y: 350, team: 0 }],
+    flagSpawns: {},
+    pickups: [],
+  });
+
+  try {
+    const eng = new SoldatEngine({ ...DEFAULT_CONFIG, mapId: 'perf_pan_map', mode: 'dm', botCount: 0 }, () => {});
+    eng.touchMode = true;
+    eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'perf_pan_map', mode: 'dm', botCount: 0 });
+    const me = eng.getMyPlayer()!;
+    me.x = 200;
+    me.y = 350;
+    me.aimAngle = 0;
+    me.facing = 1;
+
+    // 1. Live throw aim while dragging GRN / F mini-joystick points aimAngle/facing immediately before release
+    const dragInput: InputState = {
+      ...makeEmptyInput(),
+      throwAimActive: true,
+      throwAimX: -0.6,
+      throwAimY: -0.8,
+    };
+    eng.step(dragInput);
+    const expectedAngle = Math.atan2(-0.8, -0.6);
+    assert.ok(Math.abs(me.aimAngle - expectedAngle) < 1e-4, 'throwAimActive must update me.aimAngle live for aim line');
+    assert.equal(me.facing, -1, 'throwAimActive pointing left must face player left');
+
+    // Releasing throw aim keeps touchMode stationary without mouse override
+    eng.step(makeEmptyInput());
+    assert.ok(Math.abs(me.aimAngle - expectedAngle) < 1e-4, 'Clearing throwAimActive must not snap to desktop mouse');
+
+    // 2. renderGame draws touch aim line while alive and culls polys cleanly across rapid camera jumps
+    let fillCount = 0;
+    let aimLineStrokes = 0;
+    const noop = () => {};
+    const mockCtx = {
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      rotate: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      closePath: noop,
+      fillRect: noop,
+      arc: noop,
+      fillText: noop,
+      measureText: () => ({ width: 20 }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      fill: () => {
+        fillCount++;
+      },
+      stroke: function (this: { strokeStyle?: string }) {
+        if (this.strokeStyle === 'rgba(255, 255, 255, 0.28)') aimLineStrokes++;
+      },
+      imageSmoothingEnabled: true,
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineJoin: 'miter',
+      globalAlpha: 1,
+      font: '',
+      textAlign: 'left',
+    } as unknown as CanvasRenderingContext2D;
+
+    eng.camera.x = 400;
+    eng.camera.y = 400;
+    eng.camera.zoom = 1;
+    renderGame(mockCtx, eng, 800, 600, 0, 0, 1);
+    assert.equal(aimLineStrokes, 1, 'Touch aim line must render while aiming throw');
+    assert.ok(fillCount > 10 && fillCount < 100, `Spatial culling should render only visible polys, got fillCount=${fillCount}`);
+
+    // Simulate death and rapid camera jump across map
+    me.alive = false;
+    fillCount = 0;
+    eng.camera.x = 12000;
+    eng.camera.y = 400;
+    renderGame(mockCtx, eng, 800, 600, 0, 0, 1);
+    assert.ok(fillCount > 10 && fillCount < 100, `Rapid camera pan must render only newly visible polys, got fillCount=${fillCount}`);
+  } finally {
+    clearCustomMaps();
+  }
+});
+
 
 

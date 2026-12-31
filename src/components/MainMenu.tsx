@@ -12,6 +12,7 @@ import { getWeaponDef, PRIMARY_WEAPON_IDS, SECONDARY_WEAPON_IDS } from '../game/
 import { GameFilesPanel } from './GameFilesModal';
 import { MapMinimapPreview } from './MapMinimapPreview';
 import { PlayerPreview } from './PlayerPreview';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface MainMenuProps {
   config: GameConfig;
@@ -334,9 +335,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         <h1 className="text-base font-bold tracking-[0.06em] text-[#f2eee0] whitespace-nowrap shrink-0 leading-none">
           OPEN<span className="text-[#e07d2a]">SOLDAT</span>
         </h1>
-        <button
-          type="button"
-          onClick={toggleFullscreen}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton />
+          <button
+            type="button"
+            onClick={toggleFullscreen}
           title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
           aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
           className={`min-h-[28px] px-2 bg-[#0a0a0a] border text-[11px] flex items-center gap-1 whitespace-nowrap cursor-pointer ${
@@ -369,7 +372,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               </>
             )}
           </svg>
-        </button>
+          </button>
+        </div>
       </header>
 
       {/* Hidden shared file input */}

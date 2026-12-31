@@ -85,6 +85,9 @@ export const App: React.FC = () => {
     twinAimActive: false,
     twinAimX: 0,
     twinAimY: 0,
+    throwAimActive: false,
+    throwAimX: undefined,
+    throwAimY: undefined,
     instantThrowGrenade: false,
     instantThrowWeapon: false,
     instantThrowAimX: undefined,
@@ -374,6 +377,9 @@ export const App: React.FC = () => {
       inp.jet = false;
       inp.fire = false;
       inp.grenade = false;
+      inp.throwAimActive = false;
+      inp.throwAimX = undefined;
+      inp.throwAimY = undefined;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -392,6 +398,9 @@ export const App: React.FC = () => {
     let rafId = 0;
     let lastTime = performance.now();
     let acc = 0;
+    let menuCleared = false;
+    let lastMenuW = 0;
+    let lastMenuH = 0;
 
     const frame = (now: number) => {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
@@ -399,11 +408,19 @@ export const App: React.FC = () => {
 
       if (engine.phase === 'menu') {
         acc = 0;
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, 0, engine.viewport.width, engine.viewport.height);
+        const w = engine.viewport.width;
+        const h = engine.viewport.height;
+        if (!menuCleared || lastMenuW !== w || lastMenuH !== h) {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, w, h);
+          menuCleared = true;
+          lastMenuW = w;
+          lastMenuH = h;
+        }
         rafId = requestAnimationFrame(frame);
         return;
       }
+      menuCleared = false;
 
       acc += dt;
 
@@ -636,6 +653,7 @@ export const App: React.FC = () => {
           inputRef={inputRef}
           onSmartUse={handleSmartUse}
           hasJetFuel={hud.player.jetFuel > 0}
+          isOnGround={() => Boolean(engineRef.current?.getMyPlayer()?.onGround)}
         />
       )}
 

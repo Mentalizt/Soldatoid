@@ -12,6 +12,7 @@ interface TouchControlsProps {
   inputRef: React.MutableRefObject<InputState>;
   onSmartUse: () => void;
   hasJetFuel?: boolean;
+  isOnGround?: () => boolean;
 }
 
 // Main twin sticks: 96x96px base, 32x32px knob
@@ -31,9 +32,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   inputRef,
   onSmartUse,
   hasJetFuel = true,
+  isOnGround,
 }) => {
   const hasJetFuelRef = useRef<boolean>(hasJetFuel);
   hasJetFuelRef.current = hasJetFuel;
+  const isOnGroundRef = useRef<(() => boolean) | undefined>(isOnGround);
+  isOnGroundRef.current = isOnGround;
 
   const [proneActive, setProneActive] = useState<boolean>(inputRef.current.prone);
 
@@ -70,13 +74,17 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   };
 
   useEffect(() => {
+    const inp = inputRef.current;
     return () => {
       if (upHoldTimerRef.current !== null) {
         window.clearTimeout(upHoldTimerRef.current);
         upHoldTimerRef.current = null;
       }
+      inp.throwAimActive = false;
+      inp.throwAimX = undefined;
+      inp.throwAimY = undefined;
     };
-  }, []);
+  }, [inputRef]);
 
   const handleMoveDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -100,13 +108,18 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
     if (enteringUp) {
       if (!jetUnlockedRef.current && upHoldTimerRef.current === null) {
-        upHoldTimerRef.current = window.setTimeout(() => {
-          upHoldTimerRef.current = null;
+        const grounded = isOnGroundRef.current ? isOnGroundRef.current() : true;
+        if (!grounded) {
           jetUnlockedRef.current = true;
-          if (movePointerId.current !== null && lastMovePos.current) {
-            updateMoveStick(lastMovePos.current.cx, lastMovePos.current.cy);
-          }
-        }, JETPACK_HOLD_DELAY_MS);
+        } else {
+          upHoldTimerRef.current = window.setTimeout(() => {
+            upHoldTimerRef.current = null;
+            jetUnlockedRef.current = true;
+            if (movePointerId.current !== null && lastMovePos.current) {
+              updateMoveStick(lastMovePos.current.cx, lastMovePos.current.cy);
+            }
+          }, JETPACK_HOLD_DELAY_MS);
+        }
       }
     } else {
       clearUpHoldTimer();
@@ -247,7 +260,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
     if (dist >= MINI_DRAG_THRESHOLD) {
       grnDragged.current = true;
-      grnLastDir.current = { x: Math.cos(ang), y: Math.sin(ang) };
+      const dirX = Math.cos(ang);
+      const dirY = Math.sin(ang);
+      grnLastDir.current = { x: dirX, y: dirY };
+      inputRef.current.throwAimActive = true;
+      inputRef.current.throwAimX = dirX;
+      inputRef.current.throwAimY = dirY;
     }
 
     setGrnState({ x: kx, y: ky, active: true });
@@ -264,6 +282,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     } else {
       inputRef.current.instantThrowAimX = undefined;
       inputRef.current.instantThrowAimY = undefined;
+    }
+    if (fPointerId.current === null) {
+      inputRef.current.throwAimActive = false;
+      inputRef.current.throwAimX = undefined;
+      inputRef.current.throwAimY = undefined;
     }
     inputRef.current.instantThrowGrenade = true;
 
@@ -305,7 +328,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
 
     if (dist >= MINI_DRAG_THRESHOLD) {
       fDragged.current = true;
-      fLastDir.current = { x: Math.cos(ang), y: Math.sin(ang) };
+      const dirX = Math.cos(ang);
+      const dirY = Math.sin(ang);
+      fLastDir.current = { x: dirX, y: dirY };
+      inputRef.current.throwAimActive = true;
+      inputRef.current.throwAimX = dirX;
+      inputRef.current.throwAimY = dirY;
     }
 
     setFState({ x: kx, y: ky, active: true });
@@ -322,6 +350,11 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
     } else {
       inputRef.current.instantThrowAimX = undefined;
       inputRef.current.instantThrowAimY = undefined;
+    }
+    if (grnPointerId.current === null) {
+      inputRef.current.throwAimActive = false;
+      inputRef.current.throwAimX = undefined;
+      inputRef.current.throwAimY = undefined;
     }
     onSmartUse();
 
@@ -526,7 +559,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       </div>
 
       {/* ------------------------------------------------------------------ */}
-      {/* GRN MİNİ JOYSTICK: Sağ joystick üstünde (4px ara), sağdan 32px     */}
+      {/* GRN MİNİ JOYSTICK: Sağ joystick üstünde, RLD'nin 8px solunda       */}
       {/* 48x48px, saydam iç, bomba ikonu knob içinde, bırakınca anında max  */}
       {/* ------------------------------------------------------------------ */}
       <div
@@ -541,7 +574,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         style={{
           width: MINI_STICK_SIZE,
           height: MINI_STICK_SIZE,
-          right: '32px',
+          right: '72px',
           bottom: '148px',
           borderColor: grnState.active ? '#ff8b55' : 'rgba(255, 255, 255, 0.30)',
         }}
@@ -584,7 +617,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       </div>
 
       {/* ------------------------------------------------------------------ */}
-      {/* RLD TUŞU: GRN tuşunun 8px solunda, 32x32px yuvarlak, saydam        */}
+      {/* RLD TUŞU: Sağ joystick üstünde (sağdan 32px), 32x32px yuvarlak     */}
       {/* ------------------------------------------------------------------ */}
       <button
         type="button"
@@ -604,7 +637,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
         style={{
           width: 32,
           height: 32,
-          right: '88px',
+          right: '32px',
           bottom: '156px',
         }}
         title="Reload"
@@ -627,7 +660,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       </button>
 
       {/* ------------------------------------------------------------------ */}
-      {/* F MİNİ JOYSTICK: Sağ joystick solunda (4px ara), alttan 48px       */}
+      {/* F MİNİ JOYSTICK: Sağ joystick solunda (4px ara), SWP üstünde (8px) */}
       {/* Bırakınca anında max güçte fırlatır, saydam iç, ikon knob içinde   */}
       {/* ------------------------------------------------------------------ */}
       <div
@@ -643,7 +676,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           width: MINI_STICK_SIZE,
           height: MINI_STICK_SIZE,
           right: '132px',
-          bottom: '48px',
+          bottom: '88px',
           borderColor: fState.active ? '#70a1ff' : 'rgba(255, 255, 255, 0.30)',
         }}
         title="Throw Weapon (Release to Throw)"
@@ -682,7 +715,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       </div>
 
       {/* ------------------------------------------------------------------ */}
-      {/* SWP TUŞU: F tuşunun 8px üstünde, 32x32px yuvarlak, saydam          */}
+      {/* SWP TUŞU: Sağ joystick solunda, alttan 48px, 32x32px yuvarlak     */}
       {/* ------------------------------------------------------------------ */}
       <button
         type="button"
@@ -696,7 +729,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
           width: 32,
           height: 32,
           right: '140px',
-          bottom: '104px',
+          bottom: '48px',
         }}
         title="Switch Weapon"
         aria-label="Switch Weapon"

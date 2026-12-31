@@ -84,7 +84,7 @@ class SoundEngine {
         this.decodedSounds.set(key, buf);
       }
     } catch {
-      // Unsupported codec or corrupt file
+      console.warn(`[Sound] Unable to load file sfx/${key}`);
     } finally {
       this.decodingKeys.delete(key);
     }
@@ -568,7 +568,7 @@ class SoundEngine {
   }
 
   public playDistExplosion(kind: 'fragnade' | 'm79' | 'cluster' | 'clustergrenade' | 'm2', distRatio: number): void {
-    if (!this.distantBattle || distRatio <= 0.5) return;
+    if (!this.distantBattle || distRatio <= 0.5 || kind === 'm2') return;
     const att = distRatio > 1 ? distRatio - 1 : 1 - 2 * distRatio;
     if (att > 1) return;
     const vol = Math.min(1, 1 - Math.max(0, att));

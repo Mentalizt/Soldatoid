@@ -172,18 +172,19 @@ export function renderGame(
   // Exact client/GameRendering.pas:1010-1058 draw order:
   // 1. Background polys (BACKPOLY: 24, 25)
   if (map.polys !== lastRenderedPolys) {
-    SHADED_POLY_CACHE.clear();
+    clearShadedPolyCache();
     lastRenderedPolys = map.polys;
   }
+  frameBakeCount = 0;
+  frameBakeStartMs = -1;
   const mapTexImg = getTextureImage(map.textureName);
   const mapTexPattern = getTexturePattern(ctx, map.textureName);
   const edgeTexImg = engine.config.smoothEdges ? getEdgeTextureImage(map.textureName) : null;
   const texFilter = engine.config.textureFilter ?? 2;
   const seamWidth = Math.min(2, Math.max(0.15, 0.7 * invZoom));
-  for (const poly of map.polys) {
-    if (isBackgroundPolyType(poly.type) && isPolyInView(poly, viewL, viewR, viewT, viewB)) {
-      drawPolygon(ctx, poly, mapTexPattern, mapTexImg, seamWidth, texFilter);
-    }
+  const bgVis = collectVisiblePolys(map.polys, true, viewL, viewR, viewT, viewB);
+  for (let i = 0; i < bgVis.count; i++) {
+    drawPolygon(ctx, map.polys[bgVis.indices[i]], mapTexPattern, mapTexImg, seamWidth, texFilter);
   }
   if (edgeTexImg) {
     drawMapEdges(ctx, map.polys, edgeTexImg, 0, viewL, viewR, viewT, viewB);
@@ -207,8 +208,17 @@ export function renderGame(
     for (const pl of engine.players) RENDER_PLAYER_BY_ID.set(pl.id, pl);
   }
 
-  // 3. Bullets & projectiles
+  // 3. Bullets & projectiles (cull far off-screen bullets before realistic-mode raycast; keeps exact Bullets.pas:802-808 LOS)
+  const bulletMargin = 400;
   for (const b of engine.bullets) {
+    if (
+      b.x < viewL - bulletMargin ||
+      b.x > viewR + bulletMargin ||
+      b.y < viewT - bulletMargin ||
+      b.y > viewB + bulletMargin
+    ) {
+      continue;
+    }
     if (engine.config.realistic && me) {
       const owner = RENDER_PLAYER_BY_ID.get(b.ownerId);
       if (owner && (owner.visible ?? 45) === 0 && !hasLineOfSight(b.x, b.y, me.x, me.y - 18, map.polys, width)) {
@@ -417,6 +427,9 @@ export function renderGame(
           } else if (st === 1) {
             ctx.globalAlpha = Math.max(0, Math.min(1, (l + 10) / 255));
             drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, pt.rot ?? 0);
+          } else if (st === 30) {
+            // Exact Sparks.pas:332: GfxDrawSprite(GFX_SPARKS_PIN, _p.x, _p.y, 0, 0, degtorad(l * 4))
+            drawImgScaled(ctx, spImg, `sparks-gfx/${spName}`, pt.x, pt.y, 1, 1, (l * 4 * Math.PI) / 180);
           } else {
             const needsTint = spName === 'skrawek' || spName === 'odprysk';
             const toDraw = needsTint ? (tintSprite(spImg, `spark_${spName}_${pt.color}`, pt.color) ?? spImg) : spImg;
@@ -552,10 +565,9 @@ export function renderGame(
   }
 
   // 9. Foreground polygons (all non-BACKPOLY including POLY_TYPE_DOESNT = 3, exact GameRendering.pas:1053)
-  for (const poly of map.polys) {
-    if (!isBackgroundPolyType(poly.type) && isPolyInView(poly, viewL, viewR, viewT, viewB)) {
-      drawPolygon(ctx, poly, mapTexPattern, mapTexImg, seamWidth, texFilter);
-    }
+  const fgVis = collectVisiblePolys(map.polys, false, viewL, viewR, viewT, viewB);
+  for (let i = 0; i < fgVis.count; i++) {
+    drawPolygon(ctx, map.polys[fgVis.indices[i]], mapTexPattern, mapTexImg, seamWidth, texFilter);
   }
   if (edgeTexImg) {
     drawMapEdges(ctx, map.polys, edgeTexImg, 1, viewL, viewR, viewT, viewB);
@@ -630,8 +642,21 @@ export function renderGame(
 
 const SCENERY_TINT_CACHE = new Map<string, HTMLCanvasElement>();
 const POLY_AABB_CACHE = new WeakMap<MapPoly, { minX: number; minY: number; maxX: number; maxY: number }>();
+const POLY_UV_MATRIX_CACHE = new WeakMap<
+  MapPoly,
+  { tw: number; th: number; p0x: number; p0y: number; matrix: DOMMatrix | null }
+>();
 const CSS_RGBA_CACHE = new Map<string, [number, number, number, number]>();
 const TEXTURE_ALPHA_CACHE = new WeakMap<HTMLImageElement | HTMLCanvasElement, boolean>();
+const IMAGE_UID_MAP = new WeakMap<HTMLImageElement | HTMLCanvasElement, number>();
+let nextImageUid = 1;
+interface TintedTextureEntry {
+  canvas: HTMLCanvasElement;
+  patCtx: CanvasRenderingContext2D | null;
+  pat: CanvasPattern | null;
+}
+const TINTED_TEXTURE_CACHE = new Map<string, TintedTextureEntry>();
+const MAX_TINTED_TEXTURE_CACHE = 256;
 interface BaryCanvasEntry {
   canvas: HTMLCanvasElement;
   patCtx: CanvasRenderingContext2D | null;
@@ -640,6 +665,7 @@ interface BaryCanvasEntry {
 const BARY_CANVAS_CACHE = new Map<string, BaryCanvasEntry>();
 interface ShadedPolyEntry {
   canvas: HTMLCanvasElement;
+  pixels: number;
   texImg: HTMLImageElement | HTMLCanvasElement;
   texFilter: number;
   isOpaque: boolean;
@@ -649,7 +675,13 @@ interface ShadedPolyEntry {
 }
 const SHADED_POLY_CACHE = new Map<MapPoly, ShadedPolyEntry>();
 const MAX_BARY_CACHE = 512;
-const MAX_SHADED_POLY_CACHE = 450;
+const MAX_SHADED_POLY_CACHE = 2048;
+const MAX_SHADED_POLY_PIXELS = 24_000_000;
+const MAX_BAKES_PER_FRAME = 24;
+const MAX_BAKE_MS_PER_FRAME = 3.5;
+let shadedPolyTotalPixels = 0;
+let frameBakeCount = 0;
+let frameBakeStartMs = -1;
 let lastRenderedPolys: MapPoly[] | null = null;
 const RENDER_PLAYER_BY_ID = new Map<number, Player>();
 let cachedSkyCtx: CanvasRenderingContext2D | null = null;
@@ -657,6 +689,242 @@ let cachedSkyH = -1;
 let cachedSkyTop = '';
 let cachedSkyBottom = '';
 let cachedSkyGrad: CanvasGradient | null = null;
+
+const SPATIAL_CELL = 256;
+function spatialCellKey(cx: number, cy: number): number {
+  return (cx + 32768) * 65536 + (cy + 32768);
+}
+
+function sortInt32Asc(arr: Int32Array, count: number): void {
+  if (count > 32) {
+    arr.subarray(0, count).sort();
+    return;
+  }
+  for (let i = 1; i < count; i++) {
+    const v = arr[i];
+    let j = i - 1;
+    while (j >= 0 && arr[j] > v) {
+      arr[j + 1] = arr[j];
+      j--;
+    }
+    arr[j + 1] = v;
+  }
+}
+
+interface PolySpatialIndex {
+  length: number;
+  boxes: Float32Array;
+  bgCells: Map<number, number[]>;
+  fgCells: Map<number, number[]>;
+  hugeBg: number[];
+  hugeFg: number[];
+  visitStamp: Uint32Array;
+  stamp: number;
+  scratchOut: Int32Array;
+}
+
+const POLY_SPATIAL_CACHE = new WeakMap<MapPoly[], PolySpatialIndex>();
+
+function getPolySpatialIndex(polys: MapPoly[]): PolySpatialIndex {
+  let idx = POLY_SPATIAL_CACHE.get(polys);
+  if (idx && idx.length === polys.length) return idx;
+
+  const n = polys.length;
+  const boxes = new Float32Array(n * 4);
+  const bgCells = new Map<number, number[]>();
+  const fgCells = new Map<number, number[]>();
+  const hugeBg: number[] = [];
+  const hugeFg: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const poly = polys[i];
+    const box = poly.hidden ? null : getPolyAabb(poly);
+    const bOff = i * 4;
+    if (!box) {
+      boxes[bOff] = 1;
+      boxes[bOff + 1] = 1;
+      boxes[bOff + 2] = -1;
+      boxes[bOff + 3] = -1;
+      continue;
+    }
+    boxes[bOff] = box.minX;
+    boxes[bOff + 1] = box.minY;
+    boxes[bOff + 2] = box.maxX;
+    boxes[bOff + 3] = box.maxY;
+
+    const isBack = isBackgroundPolyType(poly.type);
+    const cMinX = Math.floor(box.minX / SPATIAL_CELL);
+    const cMaxX = Math.floor(box.maxX / SPATIAL_CELL);
+    const cMinY = Math.floor(box.minY / SPATIAL_CELL);
+    const cMaxY = Math.floor(box.maxY / SPATIAL_CELL);
+    const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
+    if (span > 64) {
+      (isBack ? hugeBg : hugeFg).push(i);
+    } else {
+      const target = isBack ? bgCells : fgCells;
+      for (let cy = cMinY; cy <= cMaxY; cy++) {
+        for (let cx = cMinX; cx <= cMaxX; cx++) {
+          const k = spatialCellKey(cx, cy);
+          let list = target.get(k);
+          if (!list) {
+            list = [];
+            target.set(k, list);
+          }
+          list.push(i);
+        }
+      }
+    }
+  }
+
+  idx = {
+    length: n,
+    boxes,
+    bgCells,
+    fgCells,
+    hugeBg,
+    hugeFg,
+    visitStamp: new Uint32Array(n),
+    stamp: 0,
+    scratchOut: new Int32Array(n),
+  };
+  POLY_SPATIAL_CACHE.set(polys, idx);
+  return idx;
+}
+
+function collectVisiblePolys(
+  polys: MapPoly[],
+  isBackground: boolean,
+  viewL: number,
+  viewR: number,
+  viewT: number,
+  viewB: number
+): { count: number; indices: Int32Array } {
+  const sp = getPolySpatialIndex(polys);
+  sp.stamp++;
+  if (sp.stamp === 0xffffffff) {
+    sp.visitStamp.fill(0);
+    sp.stamp = 1;
+  }
+  const stamp = sp.stamp;
+  const boxes = sp.boxes;
+  const out = sp.scratchOut;
+  let count = 0;
+
+  const huge = isBackground ? sp.hugeBg : sp.hugeFg;
+  for (let i = 0; i < huge.length; i++) {
+    const pIdx = huge[i];
+    const bOff = pIdx * 4;
+    if (boxes[bOff + 2] >= viewL && boxes[bOff] <= viewR && boxes[bOff + 3] >= viewT && boxes[bOff + 1] <= viewB) {
+      sp.visitStamp[pIdx] = stamp;
+      out[count++] = pIdx;
+    }
+  }
+
+  const cells = isBackground ? sp.bgCells : sp.fgCells;
+  if (cells.size > 0) {
+    const cMinX = Math.floor(viewL / SPATIAL_CELL);
+    const cMaxX = Math.floor(viewR / SPATIAL_CELL);
+    const cMinY = Math.floor(viewT / SPATIAL_CELL);
+    const cMaxY = Math.floor(viewB / SPATIAL_CELL);
+    for (let cy = cMinY; cy <= cMaxY; cy++) {
+      for (let cx = cMinX; cx <= cMaxX; cx++) {
+        const list = cells.get(spatialCellKey(cx, cy));
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+          const pIdx = list[j];
+          if (sp.visitStamp[pIdx] === stamp) continue;
+          sp.visitStamp[pIdx] = stamp;
+          const bOff = pIdx * 4;
+          if (
+            boxes[bOff + 2] >= viewL &&
+            boxes[bOff] <= viewR &&
+            boxes[bOff + 3] >= viewT &&
+            boxes[bOff + 1] <= viewB
+          ) {
+            out[count++] = pIdx;
+          }
+        }
+      }
+    }
+  }
+
+  if (count > 1) {
+    sortInt32Asc(out, count);
+  }
+  return { count, indices: out };
+}
+
+interface ScenerySpatialIndex {
+  length: number;
+  rads: Float32Array;
+  cells: [Map<number, number[]>, Map<number, number[]>, Map<number, number[]>];
+  huge: [number[], number[], number[]];
+  visitStamp: Uint32Array;
+  stamp: number;
+  scratchOut: Int32Array;
+}
+
+const SCENERY_SPATIAL_CACHE = new WeakMap<MapSceneryItem[], ScenerySpatialIndex>();
+
+function getScenerySpatialIndex(scenery: MapSceneryItem[]): ScenerySpatialIndex {
+  let idx = SCENERY_SPATIAL_CACHE.get(scenery);
+  if (idx && idx.length === scenery.length) return idx;
+
+  const n = scenery.length;
+  const rads = new Float32Array(n);
+  const cells: [Map<number, number[]>, Map<number, number[]>, Map<number, number[]>] = [
+    new Map(),
+    new Map(),
+    new Map(),
+  ];
+  const huge: [number[], number[], number[]] = [[], [], []];
+
+  for (let i = 0; i < n; i++) {
+    const item = scenery[i];
+    const lvl = item.level;
+    if (lvl !== 0 && lvl !== 1 && lvl !== 2) continue;
+    if (item.width <= 0 || item.height <= 0) {
+      rads[i] = -1;
+      huge[lvl].push(i);
+      continue;
+    }
+    const rad = Math.hypot(item.width * Math.abs(item.scaleX), item.height * Math.abs(item.scaleY));
+    rads[i] = rad;
+    const cMinX = Math.floor((item.x - rad) / SPATIAL_CELL);
+    const cMaxX = Math.floor((item.x + rad) / SPATIAL_CELL);
+    const cMinY = Math.floor((item.y - rad) / SPATIAL_CELL);
+    const cMaxY = Math.floor((item.y + rad) / SPATIAL_CELL);
+    const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
+    if (span > 64) {
+      huge[lvl].push(i);
+    } else {
+      const target = cells[lvl];
+      for (let cy = cMinY; cy <= cMaxY; cy++) {
+        for (let cx = cMinX; cx <= cMaxX; cx++) {
+          const k = spatialCellKey(cx, cy);
+          let list = target.get(k);
+          if (!list) {
+            list = [];
+            target.set(k, list);
+          }
+          list.push(i);
+        }
+      }
+    }
+  }
+
+  idx = {
+    length: n,
+    rads,
+    cells,
+    huge,
+    visitStamp: new Uint32Array(n),
+    stamp: 0,
+    scratchOut: new Int32Array(n),
+  };
+  SCENERY_SPATIAL_CACHE.set(scenery, idx);
+  return idx;
+}
 
 function getSkyGradient(
   ctx: CanvasRenderingContext2D,
@@ -707,21 +975,32 @@ function getPolyAabb(poly: MapPoly): { minX: number; minY: number; maxX: number;
   return box;
 }
 
-function isPolyInView(
-  poly: MapPoly,
-  viewL: number,
-  viewR: number,
-  viewT: number,
-  viewB: number
-): boolean {
-  const box = getPolyAabb(poly);
-  if (!box) return false;
-  return box.maxX >= viewL && box.minX <= viewR && box.maxY >= viewT && box.minY <= viewB;
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+function clearShadedPolyCache(): void {
+  for (const entry of SHADED_POLY_CACHE.values()) {
+    releaseCanvas(entry.canvas);
+  }
+  SHADED_POLY_CACHE.clear();
+  shadedPolyTotalPixels = 0;
 }
 
 export function clearRenderCaches(): void {
+  for (const canvas of SCENERY_TINT_CACHE.values()) {
+    releaseCanvas(canvas);
+  }
   SCENERY_TINT_CACHE.clear();
-  SHADED_POLY_CACHE.clear();
+  clearShadedPolyCache();
+  for (const entry of TINTED_TEXTURE_CACHE.values()) {
+    releaseCanvas(entry.canvas);
+  }
+  TINTED_TEXTURE_CACHE.clear();
+  for (const entry of BARY_CANVAS_CACHE.values()) {
+    releaseCanvas(entry.canvas);
+  }
   BARY_CANVAS_CACHE.clear();
   cachedSkyGrad = null;
 }
@@ -736,17 +1015,24 @@ function getTintedSprite(
   h: number
 ): HTMLImageElement | HTMLCanvasElement {
   if (!color || color === 'rgb(255, 255, 255)' || color === '#ffffff') return img;
+  const rgba = parseCssRgba(color);
+  if (rgba[0] >= 255 && rgba[1] >= 255 && rgba[2] >= 255) return img;
   const cacheKey = `${key}|${color}|${w}x${h}`;
   const cached = SCENERY_TINT_CACHE.get(cacheKey);
   if (cached) {
-    // Refresh recency for LRU eviction
-    SCENERY_TINT_CACHE.delete(cacheKey);
-    SCENERY_TINT_CACHE.set(cacheKey, cached);
+    if (SCENERY_TINT_CACHE.size >= 1200) {
+      SCENERY_TINT_CACHE.delete(cacheKey);
+      SCENERY_TINT_CACHE.set(cacheKey, cached);
+    }
     return cached;
   }
-  if (SCENERY_TINT_CACHE.size >= 1200) {
+  if (SCENERY_TINT_CACHE.size >= 1500) {
     const oldest = SCENERY_TINT_CACHE.keys().next().value;
-    if (oldest !== undefined) SCENERY_TINT_CACHE.delete(oldest);
+    if (oldest !== undefined) {
+      const oldCanvas = SCENERY_TINT_CACHE.get(oldest);
+      if (oldCanvas) releaseCanvas(oldCanvas);
+      SCENERY_TINT_CACHE.delete(oldest);
+    }
   }
   try {
     const off = document.createElement('canvas');
@@ -792,8 +1078,50 @@ function drawSceneryLayer(
   animTimeSec = 0,
   animationsEnabled = true
 ): void {
-  for (const item of scenery) {
-    if (item.level !== level) continue;
+  if (level !== 0 && level !== 1 && level !== 2) return;
+  const sp = getScenerySpatialIndex(scenery);
+  sp.stamp++;
+  if (sp.stamp === 0xffffffff) {
+    sp.visitStamp.fill(0);
+    sp.stamp = 1;
+  }
+  const stamp = sp.stamp;
+  const out = sp.scratchOut;
+  let count = 0;
+
+  const huge = sp.huge[level];
+  for (let i = 0; i < huge.length; i++) {
+    const sIdx = huge[i];
+    sp.visitStamp[sIdx] = stamp;
+    out[count++] = sIdx;
+  }
+
+  const cells = sp.cells[level];
+  if (cells.size > 0) {
+    const cMinX = Math.floor(viewL / SPATIAL_CELL);
+    const cMaxX = Math.floor(viewR / SPATIAL_CELL);
+    const cMinY = Math.floor(viewT / SPATIAL_CELL);
+    const cMaxY = Math.floor(viewB / SPATIAL_CELL);
+    for (let cy = cMinY; cy <= cMaxY; cy++) {
+      for (let cx = cMinX; cx <= cMaxX; cx++) {
+        const list = cells.get(spatialCellKey(cx, cy));
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+          const sIdx = list[j];
+          if (sp.visitStamp[sIdx] === stamp) continue;
+          sp.visitStamp[sIdx] = stamp;
+          out[count++] = sIdx;
+        }
+      }
+    }
+  }
+
+  if (count === 0) return;
+  if (count > 1) sortInt32Asc(out, count);
+
+  for (let i = 0; i < count; i++) {
+    const item = scenery[out[i]];
+    if (item.alpha <= 0.001) continue;
     const anim = getSceneryAnimation(item.name);
     let img: HTMLImageElement | HTMLCanvasElement | null = null;
     let cacheKey = item.name;
@@ -805,13 +1133,24 @@ function drawSceneryLayer(
       img = getSceneryImage(item.name);
     }
     if (!img) continue;
-    const w = item.width || (img instanceof HTMLImageElement ? img.naturalWidth : img.width);
-    const h = item.height || (img instanceof HTMLImageElement ? img.naturalHeight : img.height);
+    const natW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+    const natH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+    const w = item.width || natW;
+    const h = item.height || natH;
     if (w <= 0 || h <= 0) continue;
 
     // Rotation-safe bounding-circle frustum check before ctx.save/tint lookup
-    const rad = Math.hypot(w * Math.abs(item.scaleX), h * Math.abs(item.scaleY));
+    const rad = sp.rads[out[i]] >= 0 ? sp.rads[out[i]] : Math.hypot(w * Math.abs(item.scaleX), h * Math.abs(item.scaleY));
     if (item.x + rad < viewL || item.x - rad > viewR || item.y + rad < viewT || item.y - rad > viewB) {
+      continue;
+    }
+
+    const tintW = natW > 0 ? natW : w;
+    const tintH = natH > 0 ? natH : h;
+    const sprite = getTintedSprite(img, cacheKey, item.color, tintW, tintH);
+
+    if (item.rotation === 0 && item.scaleX === 1 && item.scaleY === 1 && item.alpha >= 0.999) {
+      ctx.drawImage(sprite, item.x, item.y, w, h);
       continue;
     }
 
@@ -824,7 +1163,6 @@ function drawSceneryLayer(
     ctx.translate(0, -1);
     ctx.scale(item.scaleX, item.scaleY);
     ctx.globalAlpha = item.alpha;
-    const sprite = getTintedSprite(img, cacheKey, item.color, w, h);
     ctx.drawImage(sprite, 0, 0, w, h);
     ctx.restore();
   }
@@ -913,7 +1251,11 @@ function getBarycentricEntry(
   }
   if (BARY_CANVAS_CACHE.size >= MAX_BARY_CACHE) {
     const oldest = BARY_CANVAS_CACHE.keys().next().value;
-    if (oldest !== undefined) BARY_CANVAS_CACHE.delete(oldest);
+    if (oldest !== undefined) {
+      const oldEntry = BARY_CANVAS_CACHE.get(oldest);
+      if (oldEntry) releaseCanvas(oldEntry.canvas);
+      BARY_CANVAS_CACHE.delete(oldest);
+    }
   }
   try {
     const canvas = document.createElement('canvas');
@@ -1008,6 +1350,83 @@ function textureHasAlpha(img: HTMLImageElement | HTMLCanvasElement): boolean {
   return hasAlpha;
 }
 
+function getImageUid(img: HTMLImageElement | HTMLCanvasElement): number {
+  let id = IMAGE_UID_MAP.get(img);
+  if (!id) {
+    id = nextImageUid++;
+    IMAGE_UID_MAP.set(img, id);
+  }
+  return id;
+}
+
+function getTintedTexturePattern(
+  ctx: CanvasRenderingContext2D,
+  texImg: HTMLImageElement | HTMLCanvasElement,
+  r: number,
+  g: number,
+  b: number
+): CanvasPattern | null {
+  if (typeof document === 'undefined' || typeof ctx.createPattern !== 'function') return null;
+  const tw = texImg instanceof HTMLImageElement ? texImg.naturalWidth : texImg.width;
+  const th = texImg instanceof HTMLImageElement ? texImg.naturalHeight : texImg.height;
+  if (tw <= 0 || th <= 0) return null;
+
+  const key = `${getImageUid(texImg)}|${r},${g},${b}`;
+  let entry = TINTED_TEXTURE_CACHE.get(key);
+  if (!entry) {
+    if (TINTED_TEXTURE_CACHE.size >= MAX_TINTED_TEXTURE_CACHE) {
+      const oldest = TINTED_TEXTURE_CACHE.keys().next().value;
+      if (oldest !== undefined) {
+        const oldEntry = TINTED_TEXTURE_CACHE.get(oldest);
+        if (oldEntry) releaseCanvas(oldEntry.canvas);
+        TINTED_TEXTURE_CACHE.delete(oldest);
+      }
+    }
+    try {
+      const off = document.createElement('canvas');
+      off.width = tw;
+      off.height = th;
+      const octx = off.getContext('2d');
+      if (!octx) return null;
+      octx.drawImage(texImg, 0, 0, tw, th);
+      octx.globalCompositeOperation = 'multiply';
+      octx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+      octx.fillRect(0, 0, tw, th);
+      if (textureHasAlpha(texImg)) {
+        octx.globalCompositeOperation = 'destination-in';
+        octx.drawImage(texImg, 0, 0, tw, th);
+      }
+      entry = { canvas: off, patCtx: null, pat: null };
+      TINTED_TEXTURE_CACHE.set(key, entry);
+    } catch {
+      return null;
+    }
+  }
+  if (entry.patCtx !== ctx) {
+    entry.patCtx = ctx;
+    entry.pat = ctx.createPattern(entry.canvas, 'repeat');
+  }
+  return entry.pat;
+}
+
+function getCachedUvMatrix(
+  poly: MapPoly,
+  pts: { x: number; y: number }[],
+  tw: number,
+  th: number
+): DOMMatrix | null {
+  if (!poly.uvs || pts.length !== 3 || typeof DOMMatrix === 'undefined') return null;
+  const p0x = pts[0].x;
+  const p0y = pts[0].y;
+  const cached = POLY_UV_MATRIX_CACHE.get(poly);
+  if (cached && cached.tw === tw && cached.th === th && cached.p0x === p0x && cached.p0y === p0y) {
+    return cached.matrix;
+  }
+  const matrix = computeUvMatrix(pts, poly.uvs, tw, th);
+  POLY_UV_MATRIX_CACHE.set(poly, { tw, th, p0x, p0y, matrix });
+  return matrix;
+}
+
 function getShadedPolyEntry(
   poly: MapPoly,
   texturePattern: CanvasPattern,
@@ -1021,9 +1440,19 @@ function getShadedPolyEntry(
   if (typeof document === 'undefined' || typeof DOMMatrix === 'undefined') return null;
   const existing = SHADED_POLY_CACHE.get(poly);
   if (existing && existing.texImg === textureImg && existing.texFilter === texFilter) {
-    SHADED_POLY_CACHE.delete(poly);
-    SHADED_POLY_CACHE.set(poly, existing);
+    if (SHADED_POLY_CACHE.size >= MAX_SHADED_POLY_CACHE * 0.85) {
+      SHADED_POLY_CACHE.delete(poly);
+      SHADED_POLY_CACHE.set(poly, existing);
+    }
     return existing;
+  }
+
+  // Enforce per-frame offscreen baking budget during fast camera pans
+  if (frameBakeCount >= MAX_BAKES_PER_FRAME) return null;
+  const now = typeof performance !== 'undefined' ? performance.now() : 0;
+  if (frameBakeStartMs < 0) frameBakeStartMs = now;
+  if (frameBakeCount >= 1 && now - frameBakeStartMs >= MAX_BAKE_MS_PER_FRAME) {
+    return null;
   }
 
   const iw = textureImg instanceof HTMLImageElement ? textureImg.naturalWidth : textureImg.width;
@@ -1041,17 +1470,28 @@ function getShadedPolyEntry(
   const padPx = 3;
   const cw = Math.max(8, Math.ceil(w * resScale) + padPx * 2);
   const ch = Math.max(8, Math.ceil(h * resScale) + padPx * 2);
+  const pixels = cw * ch;
   const originX = box.minX - padWorld;
   const originY = box.minY - padWorld;
   const spanW = cw / resScale;
   const spanH = ch / resScale;
 
-  if (SHADED_POLY_CACHE.size >= MAX_SHADED_POLY_CACHE) {
-    const oldest = SHADED_POLY_CACHE.keys().next().value;
-    if (oldest !== undefined) SHADED_POLY_CACHE.delete(oldest);
+  while (
+    SHADED_POLY_CACHE.size >= MAX_SHADED_POLY_CACHE ||
+    (SHADED_POLY_CACHE.size > 0 && shadedPolyTotalPixels + pixels > MAX_SHADED_POLY_PIXELS)
+  ) {
+    const oldestKey = SHADED_POLY_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldEntry = SHADED_POLY_CACHE.get(oldestKey);
+    if (oldEntry) {
+      shadedPolyTotalPixels -= oldEntry.pixels;
+      releaseCanvas(oldEntry.canvas);
+    }
+    SHADED_POLY_CACHE.delete(oldestKey);
   }
 
   try {
+    frameBakeCount++;
     const off = document.createElement('canvas');
     off.width = cw;
     off.height = ch;
@@ -1129,6 +1569,7 @@ function getShadedPolyEntry(
     const invScale = 1 / resScale;
     const entry: ShadedPolyEntry = {
       canvas: off,
+      pixels,
       texImg: textureImg,
       texFilter,
       isOpaque,
@@ -1137,6 +1578,7 @@ function getShadedPolyEntry(
       pat: null,
     };
     SHADED_POLY_CACHE.set(poly, entry);
+    shadedPolyTotalPixels += pixels;
     return entry;
   } catch {
     return null;
@@ -1213,23 +1655,28 @@ function drawPolygon(
 
   if (texturePattern) {
     let uvMatrix: DOMMatrix | null = null;
-    if (poly.uvs && pts.length === 3 && textureImg && typeof texturePattern.setTransform === 'function') {
-      const tw = textureImg instanceof HTMLImageElement ? textureImg.naturalWidth : textureImg.width;
-      const th = textureImg instanceof HTMLImageElement ? textureImg.naturalHeight : textureImg.height;
-      uvMatrix = computeUvMatrix(pts, poly.uvs, tw, th);
-    }
+    const getUv = (): DOMMatrix | null => {
+      if (uvMatrix !== null) return uvMatrix;
+      if (poly.uvs && pts.length === 3 && textureImg && typeof texturePattern.setTransform === 'function') {
+        const tw = textureImg instanceof HTMLImageElement ? textureImg.naturalWidth : textureImg.width;
+        const th = textureImg instanceof HTMLImageElement ? textureImg.naturalHeight : textureImg.height;
+        uvMatrix = getCachedUvMatrix(poly, pts, tw, th);
+      }
+      return uvMatrix;
+    };
 
     if (c0 && c1 && c2) {
-      const isWhiteRgb =
-        c0[0] === 255 && c0[1] === 255 && c0[2] === 255 &&
-        c1[0] === 255 && c1[1] === 255 && c1[2] === 255 &&
-        c2[0] === 255 && c2[1] === 255 && c2[2] === 255;
+      const isUniformRgb =
+        c0[0] === c1[0] && c1[0] === c2[0] &&
+        c0[1] === c1[1] && c1[1] === c2[1] &&
+        c0[2] === c1[2] && c1[2] === c2[2];
+      const isWhiteRgb = isUniformRgb && c0[0] === 255 && c0[1] === 255 && c0[2] === 255;
       const isUniformAlpha = c0[3] === c1[3] && c1[3] === c2[3];
       const allOpaque = c0[3] >= 253 && c1[3] >= 253 && c2[3] >= 253;
 
       if (isWhiteRgb && isUniformAlpha) {
         if (typeof texturePattern.setTransform === 'function') {
-          texturePattern.setTransform(uvMatrix ?? undefined);
+          texturePattern.setTransform(getUv() ?? undefined);
         }
         if (allOpaque) {
           ctx.fillStyle = texturePattern;
@@ -1247,8 +1694,37 @@ function drawPolygon(
         return;
       }
 
+      // Fast path for uniform-colored polygons: reuse 1 tinted texture pattern per unique (r,g,b)
+      if (isUniformRgb && isUniformAlpha && textureImg) {
+        const tintedPat = getTintedTexturePattern(ctx, textureImg, c0[0], c0[1], c0[2]);
+        if (tintedPat) {
+          if (typeof tintedPat.setTransform === 'function') {
+            tintedPat.setTransform(getUv() ?? undefined);
+          }
+          if (allOpaque) {
+            ctx.fillStyle = tintedPat;
+            ctx.fill();
+            if (!textureHasAlpha(textureImg)) {
+              sealPolygonSeam(ctx, tintedPat, seamWidth);
+            }
+          } else {
+            ctx.save();
+            ctx.globalAlpha *= c0[3] / 255;
+            ctx.fillStyle = tintedPat;
+            ctx.fill();
+            ctx.restore();
+          }
+          return;
+        }
+      }
+
       if (textureImg) {
-        const entry = getShadedPolyEntry(poly, texturePattern, textureImg, uvMatrix, c0, c1, c2, texFilter);
+        const cachedEntry = SHADED_POLY_CACHE.get(poly);
+        const uvForBake =
+          cachedEntry && cachedEntry.texImg === textureImg && cachedEntry.texFilter === texFilter
+            ? null
+            : getUv();
+        const entry = getShadedPolyEntry(poly, texturePattern, textureImg, uvForBake, c0, c1, c2, texFilter);
         if (entry) {
           if (entry.patCtx !== ctx && typeof ctx.createPattern === 'function') {
             entry.patCtx = ctx;
@@ -1266,11 +1742,36 @@ function drawPolygon(
             return;
           }
         }
+        // Frame-budget fallback during fast camera pan: draw with average tinted texture for 1-2 frames
+        const avgR = Math.round((c0[0] + c1[0] + c2[0]) / 3);
+        const avgG = Math.round((c0[1] + c1[1] + c2[1]) / 3);
+        const avgB = Math.round((c0[2] + c1[2] + c2[2]) / 3);
+        const avgA = Math.round((c0[3] + c1[3] + c2[3]) / 3);
+        const fallbackPat = getTintedTexturePattern(ctx, textureImg, avgR, avgG, avgB);
+        if (fallbackPat) {
+          if (typeof fallbackPat.setTransform === 'function') {
+            fallbackPat.setTransform(getUv() ?? undefined);
+          }
+          if (avgA >= 253) {
+            ctx.fillStyle = fallbackPat;
+            ctx.fill();
+            if (!textureHasAlpha(textureImg)) {
+              sealPolygonSeam(ctx, fallbackPat, seamWidth);
+            }
+          } else {
+            ctx.save();
+            ctx.globalAlpha *= avgA / 255;
+            ctx.fillStyle = fallbackPat;
+            ctx.fill();
+            ctx.restore();
+          }
+          return;
+        }
       }
     }
 
     if (typeof texturePattern.setTransform === 'function') {
-      texturePattern.setTransform(uvMatrix ?? undefined);
+      texturePattern.setTransform(getUv() ?? undefined);
     }
     ctx.fillStyle = texturePattern;
     ctx.fill();
@@ -1329,10 +1830,25 @@ interface MapEdgeSeg {
   ay: number;
   bx: number;
   by: number;
+  ang: number;
+  sx: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
   level: 0 | 1;
 }
 
-const MAP_EDGE_CACHE = new WeakMap<MapPoly[], MapEdgeSeg[]>();
+interface MapEdgeSpatialIndex {
+  length: number;
+  segs: MapEdgeSeg[];
+  cells: [Map<number, number[]>, Map<number, number[]>];
+  huge: [number[], number[]];
+  visitStamp: Uint32Array;
+  stamp: number;
+}
+
+const MAP_EDGE_CACHE = new WeakMap<MapPoly[], MapEdgeSpatialIndex>();
 
 function pointInPolyTriangle(px: number, py: number, pts: { x: number; y: number }[]): boolean {
   const ax = pts[0].x;
@@ -1349,38 +1865,110 @@ function pointInPolyTriangle(px: number, py: number, pts: { x: number; y: number
   return !(hasNeg && hasPos);
 }
 
-function getMapEdges(polys: MapPoly[]): MapEdgeSeg[] {
+function getMapEdgeSpatialIndex(polys: MapPoly[]): MapEdgeSpatialIndex {
   const cached = MAP_EDGE_CACHE.get(polys);
-  if (cached) return cached;
-  const out: MapEdgeSeg[] = [];
+  if (cached && cached.length === polys.length) return cached;
+
+  const sp = getPolySpatialIndex(polys);
+  const boxes = sp.boxes;
+  const segs: MapEdgeSeg[] = [];
+  const cells: [Map<number, number[]>, Map<number, number[]>] = [new Map(), new Map()];
+  const huge: [number[], number[]] = [[], []];
+
+  const isCoveredInList = (
+    list: number[],
+    selfIdx: number,
+    mx: number,
+    my: number
+  ): boolean => {
+    for (let li = 0; li < list.length; li++) {
+      const m = list[li];
+      if (m === selfIdx) continue;
+      const bOff = m * 4;
+      if (mx < boxes[bOff] - 0.1 || mx > boxes[bOff + 2] + 0.1 || my < boxes[bOff + 1] - 0.1 || my > boxes[bOff + 3] + 0.1) {
+        continue;
+      }
+      const other = polys[m];
+      if (other.points.length !== 3) continue;
+      if (pointInPolyTriangle(mx, my, other.points)) return true;
+    }
+    return false;
+  };
+
   for (let i = 0; i < polys.length; i++) {
     const poly = polys[i];
     if (poly.hidden || poly.points.length !== 3) continue;
     const isBack = isBackgroundPolyType(poly.type);
     const level: 0 | 1 = isBack ? 0 : 1;
+    const polyCells = isBack ? sp.bgCells : sp.fgCells;
+    const polyHuge = isBack ? sp.hugeBg : sp.hugeFg;
     let j = 2;
     for (let k = 0; k < 3; k++) {
       const a = poly.points[k];
       const b = poly.points[j];
       const mx = a.x + (b.x - a.x) * 0.5;
       const my = a.y + (b.y - a.y) * 0.5;
-      let covered = false;
-      for (let m = 0; m < polys.length; m++) {
-        if (m === i) continue;
-        const other = polys[m];
-        if (other.hidden || other.points.length !== 3) continue;
-        if (isBackgroundPolyType(other.type) !== isBack) continue;
-        if (pointInPolyTriangle(mx, my, other.points)) {
-          covered = true;
-          break;
-        }
-      }
+      const cellList = polyCells.get(spatialCellKey(Math.floor(mx / SPATIAL_CELL), Math.floor(my / SPATIAL_CELL)));
+      const covered =
+        (cellList !== undefined && isCoveredInList(cellList, i, mx, my)) ||
+        (polyHuge.length > 0 && isCoveredInList(polyHuge, i, mx, my));
       if (!covered) {
-        out.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y, level });
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const sx = Math.hypot(dx, dy) / 90;
+        if (sx > 1e-4) {
+          const segIdx = segs.length;
+          const minX = a.x < b.x ? a.x : b.x;
+          const maxX = a.x > b.x ? a.x : b.x;
+          const minY = a.y < b.y ? a.y : b.y;
+          const maxY = a.y > b.y ? a.y : b.y;
+          segs.push({
+            ax: a.x,
+            ay: a.y,
+            bx: b.x,
+            by: b.y,
+            ang: Math.atan2(dy, dx),
+            sx,
+            minX,
+            minY,
+            maxX,
+            maxY,
+            level,
+          });
+          const cMinX = Math.floor(minX / SPATIAL_CELL);
+          const cMaxX = Math.floor(maxX / SPATIAL_CELL);
+          const cMinY = Math.floor(minY / SPATIAL_CELL);
+          const cMaxY = Math.floor(maxY / SPATIAL_CELL);
+          if ((cMaxX - cMinX + 1) * (cMaxY - cMinY + 1) > 32) {
+            huge[level].push(segIdx);
+          } else {
+            const target = cells[level];
+            for (let cy = cMinY; cy <= cMaxY; cy++) {
+              for (let cx = cMinX; cx <= cMaxX; cx++) {
+                const ck = spatialCellKey(cx, cy);
+                let bucket = target.get(ck);
+                if (!bucket) {
+                  bucket = [];
+                  target.set(ck, bucket);
+                }
+                bucket.push(segIdx);
+              }
+            }
+          }
+        }
       }
       j = k;
     }
   }
+
+  const out: MapEdgeSpatialIndex = {
+    length: polys.length,
+    segs,
+    cells,
+    huge,
+    visitStamp: new Uint32Array(segs.length),
+    stamp: 0,
+  };
   MAP_EDGE_CACHE.set(polys, out);
   return out;
 }
@@ -1399,28 +1987,56 @@ function drawMapEdges(
   const eh = edgeImg instanceof HTMLImageElement ? edgeImg.naturalHeight : edgeImg.height;
   if (eh <= 0) return;
   const pad = eh;
-  const edges = getMapEdges(polys);
-  for (const e of edges) {
-    if (e.level !== level) continue;
-    const minX = e.ax < e.bx ? e.ax : e.bx;
-    const maxX = e.ax > e.bx ? e.ax : e.bx;
-    const minY = e.ay < e.by ? e.ay : e.by;
-    const maxY = e.ay > e.by ? e.ay : e.by;
-    if (maxX + pad < viewL || minX - pad > viewR || maxY + pad < viewT || minY - pad > viewB) {
-      continue;
+  const edgeIdx = getMapEdgeSpatialIndex(polys);
+  if (edgeIdx.segs.length === 0) return;
+
+  edgeIdx.stamp++;
+  if (edgeIdx.stamp === 0xffffffff) {
+    edgeIdx.visitStamp.fill(0);
+    edgeIdx.stamp = 1;
+  }
+  const stamp = edgeIdx.stamp;
+  const segs = edgeIdx.segs;
+
+  const drawSeg = (sIdx: number): void => {
+    const e = segs[sIdx];
+    if (e.maxX + pad < viewL || e.minX - pad > viewR || e.maxY + pad < viewT || e.minY - pad > viewB) {
+      return;
     }
-    const dx = e.bx - e.ax;
-    const dy = e.by - e.ay;
-    const sx = Math.hypot(dx, dy) / 90;
-    if (sx <= 1e-4) continue;
-    const ang = Math.atan2(dy, dx);
     ctx.save();
     ctx.globalAlpha = 0.75;
     ctx.translate(e.ax, e.ay);
-    ctx.rotate(ang);
-    ctx.scale(sx, 1);
+    ctx.rotate(e.ang);
+    ctx.scale(e.sx, 1);
     ctx.drawImage(edgeImg, 0, -eh * 0.5);
     ctx.restore();
+  };
+
+  const huge = edgeIdx.huge[level];
+  for (let i = 0; i < huge.length; i++) {
+    const sIdx = huge[i];
+    edgeIdx.visitStamp[sIdx] = stamp;
+    drawSeg(sIdx);
+  }
+
+  const cells = edgeIdx.cells[level];
+  if (cells.size > 0) {
+    const cMinX = Math.floor((viewL - pad) / SPATIAL_CELL);
+    const cMaxX = Math.floor((viewR + pad) / SPATIAL_CELL);
+    const cMinY = Math.floor((viewT - pad) / SPATIAL_CELL);
+    const cMaxY = Math.floor((viewB + pad) / SPATIAL_CELL);
+    for (let cy = cMinY; cy <= cMaxY; cy++) {
+      for (let cx = cMinX; cx <= cMaxX; cx++) {
+        const list = cells.get(spatialCellKey(cx, cy));
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+          const sIdx = list[j];
+          if (edgeIdx.visitStamp[sIdx] === stamp) continue;
+          edgeIdx.visitStamp[sIdx] = stamp;
+          drawSeg(sIdx);
+        }
+      }
+    }
   }
 }
 
@@ -1783,28 +2399,44 @@ interface RenderGostekParams {
  * Exact client/GostekGraphics.pas:212-486 RenderGostek implementation over all 131
  * GOSTEK_SPRITES entries from client/GostekGraphics.inc.
  */
+const GOSTEK_VISIBLE_SCRATCH = new Set<number>();
+const GOSTEK_COLOR_MAP: Record<GostekSpriteDef['color'], string> = {
+  NONE: '#ffffff',
+  MAIN: '#ffffff',
+  PANTS: '#ffffff',
+  SKIN: '#ffffff',
+  HAIR: '#ffffff',
+  CYGAR: '#ffffff',
+  HEADBLOOD: '#aca9a8',
+};
+const GOSTEK_ALPHA_MAP: Record<GostekSpriteDef['alpha'], number> = {
+  BASE: 1,
+  BLOOD: 0,
+  NADES: 0.75,
+};
+
 function renderGostekFromSkeleton(ctx: CanvasRenderingContext2D, prm: RenderGostekParams): boolean {
   const { sk, facing } = prm;
   if (!sk || sk.pos.length <= 20) return false;
 
-  const visible = new Set<number>(GOSTEK_BASE_VISIBLE);
+  const visible = GOSTEK_VISIBLE_SCRATCH;
+  visible.clear();
+  for (let i = 0; i < GOSTEK_BASE_VISIBLE.length; i++) {
+    visible.add(GOSTEK_BASE_VISIBLE[i]);
+  }
   const team2 = prm.team === 2 || prm.team === 4;
 
-  const colorMap: Record<GostekSpriteDef['color'], string> = {
-    NONE: '#ffffff',
-    MAIN: prm.shirtColor,
-    PANTS: prm.pantsColor,
-    SKIN: prm.skinColor,
-    HAIR: prm.hairColor,
-    CYGAR: prm.hasCigar === 5 ? '#616161' : '#ffffff',
-    HEADBLOOD: '#aca9a8',
-  };
+  const colorMap = GOSTEK_COLOR_MAP;
+  colorMap.MAIN = prm.shirtColor;
+  colorMap.PANTS = prm.pantsColor;
+  colorMap.SKIN = prm.skinColor;
+  colorMap.HAIR = prm.hairColor;
+  colorMap.CYGAR = prm.hasCigar === 5 ? '#616161' : '#ffffff';
 
-  const alphaMap: Record<GostekSpriteDef['alpha'], number> = {
-    BASE: prm.baseAlpha,
-    BLOOD: prm.bloodAlpha,
-    NADES: prm.baseAlpha * 0.75,
-  };
+  const alphaMap = GOSTEK_ALPHA_MAP;
+  alphaMap.BASE = prm.baseAlpha;
+  alphaMap.BLOOD = prm.bloodAlpha;
+  alphaMap.NADES = prm.baseAlpha * 0.75;
 
   // Blood overlays (GostekGraphics.pas:266-275)
   if (alphaMap.BLOOD > 0) {
@@ -3091,11 +3723,16 @@ function drawCrosshair(
   const uiScale = height / DEFAULT_HEIGHT;
   const color = cursorText ? (cursorFriendly ? '#33ff33' : '#ff3333') : '#ffffff';
 
+  const statusTransparency = 200;
+  const cursorAlpha = cursorText
+    ? (statusTransparency - 50) / 255
+    : sniperLine
+      ? Math.floor(statusTransparency / 2) / 255
+      : statusTransparency / 255;
+
   ctx.save();
   ctx.translate(mouseX, mouseY);
-  if (sniperLine && !cursorText) {
-    ctx.globalAlpha = 0.5;
-  }
+  ctx.globalAlpha = Math.max(0, Math.min(1, cursorAlpha));
 
   const cursorSprite = getInterfaceSprite(['cursor']);
   if (cursorSprite) {
@@ -3112,8 +3749,9 @@ function drawCrosshair(
     ctx.globalAlpha = 1;
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.47)';
-    ctx.fillText(cursorText, 0, 16);
+    ctx.fillText(cursorText, 0, 10 * uiScale);
   }
 
   ctx.restore();

@@ -120,37 +120,17 @@ export function decodeTgaToCanvas(buffer: ArrayBuffer, colorKey: TgaColorKey = f
     return null;
   }
 
-  // Apply color key after decoding so 32-bit TGAs (and indexed TGAs with 32-bit RGBA palettes) keep real alpha intact
-  const hasColorAlpha = isIndexed ? colorMapEntryBytes === 4 : bytesPerPixel === 4;
+  // Exact client/Gfx.pas:2329-2342 ApplyColorKey: only zero alpha when RGBA equals ColorKey exactly
   if (keyMode === 'lime') {
-    if (hasColorAlpha) {
-      for (let i = 0; i < rgba.length; i += 4) {
-        if (rgba[i + 3] === 255 && rgba[i] < 4 && rgba[i + 1] > 251 && rgba[i + 2] < 4) {
-          rgba[i + 3] = 0;
-        }
-      }
-    } else {
-      for (let i = 0; i < rgba.length; i += 4) {
-        if (rgba[i] < 14 && rgba[i + 1] > 240 && rgba[i + 2] < 14) {
-          rgba[i + 3] = 0;
-        }
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (rgba[i + 3] === 255 && rgba[i] === 0 && rgba[i + 1] === 255 && rgba[i + 2] === 0) {
+        rgba[i + 3] = 0;
       }
     }
   } else if (keyMode === 'black') {
-    let hasAlpha = false;
-    if (hasColorAlpha) {
-      for (let i = 3; i < rgba.length; i += 4) {
-        if (rgba[i] < 255) {
-          hasAlpha = true;
-          break;
-        }
-      }
-    }
-    if (!hasAlpha) {
-      for (let i = 0; i < rgba.length; i += 4) {
-        if (rgba[i] < 10 && rgba[i + 1] < 10 && rgba[i + 2] < 10) {
-          rgba[i + 3] = 0;
-        }
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (rgba[i + 3] === 255 && rgba[i] === 0 && rgba[i + 1] === 0 && rgba[i + 2] === 0) {
+        rgba[i + 3] = 0;
       }
     }
   }

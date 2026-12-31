@@ -609,13 +609,15 @@ export function createRifleSkeleton(
   }
   moveSkeleton(ps, x, y, false);
 
-  // Exact Things.pas:560-585 weapon throw velocity & angular spin impulse
-  const s1 = deadMeat ? WEAPON_DEAD_VEL_1 : WEAPON_THROWN_VEL_1;
-  const s2 = deadMeat ? WEAPON_DEAD_VEL_2 : WEAPON_THROWN_VEL_2;
-  ps.pos[1].x += ownerVx + aimX * s1;
-  ps.pos[1].y += ownerVy + aimY * s1;
-  ps.pos[2].x += ownerVx + aimX * s2;
-  ps.pos[2].y += ownerVy + aimY * s2;
+  // Exact Things.pas:561-589: only sStyle in 4..15, CHAINSAW (25), and LAW (26) receive owner/throw velocity (not OBJECT_COMBAT_KNIFE = 24)
+  if (weaponId !== 'knife') {
+    const s1 = deadMeat ? WEAPON_DEAD_VEL_1 : WEAPON_THROWN_VEL_1;
+    const s2 = deadMeat ? WEAPON_DEAD_VEL_2 : WEAPON_THROWN_VEL_2;
+    ps.pos[1].x += ownerVx + aimX * s1;
+    ps.pos[1].y += ownerVy + aimY * s1;
+    ps.pos[2].x += ownerVx + aimX * s2;
+    ps.pos[2].y += ownerVy + aimY * s2;
+  }
   return ps;
 }
 
@@ -693,6 +695,8 @@ function getFrameFromPoa(poaName: string, currFrame: number): Vec2[] | null {
  * Computes exact Gostek joint positions [1..20] from loaded .poa animations matching
  * BodyY = 8 (stand), 9 (crouch), 14 - CurrFrame / -2 (prone), 4 / 8 (getUp).
  */
+const LEG_JOINTS = new Set([1, 2, 3, 4, 5, 6, 17, 18]);
+
 export function updateGostekJoints(
   skeleton: ParticleSystemState,
   posX: number,
@@ -733,9 +737,8 @@ export function updateGostekJoints(
     skeleton.oldPos[i].y = skeleton.pos[i].y;
   }
 
-  const legJoints = new Set([1, 2, 3, 4, 5, 6, 17, 18]);
   for (let i = 1; i <= 20; i++) {
-    if (legJoints.has(i)) {
+    if (LEG_JOINTS.has(i)) {
       const p = legPoa?.[i - 1];
       if (p) {
         skeleton.pos[i].x = posX + facing * p.x;
@@ -745,7 +748,7 @@ export function updateGostekJoints(
   }
 
   for (let i = 1; i <= 20; i++) {
-    if (!legJoints.has(i)) {
+    if (!LEG_JOINTS.has(i)) {
       const p = bodyPoa?.[i - 1];
       if (p) {
         skeleton.pos[i].x = posX + facing * p.x;

@@ -230,6 +230,9 @@ export interface InputState {
   twinAimActive?: boolean;
   twinAimX?: number;
   twinAimY?: number;
+  throwAimActive?: boolean;
+  throwAimX?: number;
+  throwAimY?: number;
   instantThrowGrenade?: boolean;
   instantThrowWeapon?: boolean;
   instantThrowAimX?: number;
@@ -487,7 +490,7 @@ export class SoldatEngine {
       me.jetColor = this.config.jetColor;
       this.players.push(me);
       this.myPlayerId = me.id;
-      this.placeAtSpawn(me);
+      this.placeAtSpawn(me, true);
     } else {
       this.myPlayerId = -1;
     }
@@ -719,15 +722,18 @@ export class SoldatEngine {
           }
         };
         spawnSubset('medkit', this.map.medikits ?? 0);
-        spawnSubset('grenades', this.map.grenadePacks ?? 0);
+        if ((this.config.maxGrenades ?? DEFAULT_MAX_GRENADES) > 0) {
+          spawnSubset('grenades', this.map.grenadePacks ?? 0);
+        }
       }
     } else {
       // Exact Game.pas:687-706: survival spawns no kits; non-survival pre-spawns only medkit/grenades
+      const spawnGrenades = (this.config.maxGrenades ?? DEFAULT_MAX_GRENADES) > 0;
       this.pickups = this.config.survival
         ? []
         : this.map.pickups
             .map((p, idx) => ({ p, idx }))
-            .filter((entry) => entry.p.kind === 'medkit' || entry.p.kind === 'grenades')
+            .filter((entry) => entry.p.kind === 'medkit' || (spawnGrenades && entry.p.kind === 'grenades'))
             .map(({ p, idx }, outIdx) => {
               const kind = p.kind as 'medkit' | 'grenades';
               const px = p.x - 4 + Math.floor(Math.random() * 8);
@@ -1104,11 +1110,11 @@ export class SoldatEngine {
     const p = this.createPlayer(id, info.name, true, team, info.favPrimary, favSecondary, botLook);
     if (info.jetColor) p.jetColor = info.jetColor;
     this.players.push(p);
-    this.placeAtSpawn(p);
+    this.placeAtSpawn(p, true);
     return p;
   }
 
-  private placeAtSpawn(p: Player): void {
+  private placeAtSpawn(p: Player, isInitialCreate = false): void {
     // Exact Things.pas:680-698 RandomizeStart: match exact Team (including 0), fallback to any spawn if none found
     const teamSpawns = this.map.spawns.filter((s) => s.team === p.team);
     const pool = teamSpawns.length > 0 ? teamSpawns : this.map.spawns;
@@ -1192,7 +1198,10 @@ export class SoldatEngine {
     p.bonusTimer = 0;
     p.onFireTimer = 0;
     p.bleeding = false;
-    p.invulnTimer = this.config.survival ? DEFAULT_CEASEFIRE_TIME * 3 : DEFAULT_CEASEFIRE_TIME;
+    // Sprites.pas:325 (CreateSprite: sv_survivalmode) vs Sprites.pas:3570 (Respawn: sv_advancemode)
+    p.invulnTimer = (isInitialCreate ? this.config.survival : this.config.advanceMode)
+      ? DEFAULT_CEASEFIRE_TIME * 3
+      : DEFAULT_CEASEFIRE_TIME;
     p.visible = this.config.realistic ? 0 : 45;
     p.fired = 0;
     p.hasCigar = 0;
@@ -1748,6 +1757,8 @@ export class SoldatEngine {
           (input.instantThrowAimX || input.instantThrowAimY)
         ) {
           this.applyTwinStickAim(p, input.instantThrowAimX ?? 0, input.instantThrowAimY ?? 0);
+        } else if (input.throwAimActive && (input.throwAimX || input.throwAimY)) {
+          this.applyTwinStickAim(p, input.throwAimX ?? 0, input.throwAimY ?? 0);
         } else if (input.twinAimActive && (input.twinAimX || input.twinAimY)) {
           this.applyTwinStickAim(p, input.twinAimX ?? 0, input.twinAimY ?? 0);
         } else if (!this.touchMode) {
@@ -1785,8 +1796,22 @@ export class SoldatEngine {
     const now = performance.now();
     const kfCap = Math.max(0, Math.min(50, this.config.killFeedLength ?? 15));
     const chatCap = Math.max(0, Math.min(50, this.config.chatLength ?? 6));
-    this.killFeed = kfCap === 0 ? [] : this.killFeed.filter((k) => now - k.timestamp < 9000).slice(-kfCap);
-    this.chatMessages = chatCap === 0 ? [] : this.chatMessages.filter((c) => now - c.timestamp < 14000).slice(-chatCap);
+    if (kfCap === 0) {
+      if (this.killFeed.length > 0) this.killFeed = [];
+    } else if (
+      this.killFeed.length > 0 &&
+      (this.killFeed.length > kfCap || now - this.killFeed[0].timestamp >= 9000)
+    ) {
+      this.killFeed = this.killFeed.filter((k) => now - k.timestamp < 9000).slice(-kfCap);
+    }
+    if (chatCap === 0) {
+      if (this.chatMessages.length > 0) this.chatMessages = [];
+    } else if (
+      this.chatMessages.length > 0 &&
+      (this.chatMessages.length > chatCap || now - this.chatMessages[0].timestamp >= 14000)
+    ) {
+      this.chatMessages = this.chatMessages.filter((c) => now - c.timestamp < 14000).slice(-chatCap);
+    }
 
     // Check HUD emit
     this.hudThrottle++;
@@ -2226,6 +2251,7 @@ export class SoldatEngine {
       rawInput &&
         (((rawInput.instantThrowGrenade || rawInput.instantThrowWeapon) &&
           (rawInput.instantThrowAimX || rawInput.instantThrowAimY)) ||
+          (rawInput.throwAimActive && (rawInput.throwAimX || rawInput.throwAimY)) ||
           (rawInput.twinAimActive && (rawInput.twinAimX || rawInput.twinAimY)))
     );
     if (
@@ -2485,26 +2511,69 @@ export class SoldatEngine {
       this.applyBodyAnim(p, ANIM_ID.THROW, 1);
     }
     if (p.bodyAnimId === ANIM_ID.THROW && (p.bodyAnimFrame ?? 1) === 15 && p.grenades > 0 && p.invulnTimer <= 0) {
-      sound.playGrenadePullout(this.getAttenuation(p.x, p.y));
-      const pinPos = p.skeleton?.pos[15] ?? p.skeleton?.pos[16] ?? { x: p.x, y: p.y - 18 };
-      this.particles.push({
-        x: pinPos.x,
-        y: pinPos.y,
-        vx: -p.facing * (0.4 + Math.random() * 0.6),
-        vy: -1.4 - Math.random() * 0.8,
-        size: 2.2,
-        color: '#c8cdd2',
-        alpha: 1,
-        life: 0,
-        maxLife: 165,
-        gravity: GRAVITY * SPARK_GRAVITY_MULT,
-        drag: SPARK_EDAMPING,
-        kind: 'debris',
-        sparkStyle: 57,
-        sparkKind: 'pin',
-        rot: Math.random() * Math.PI * 2,
-        vrot: (Math.random() - 0.5) * 0.35,
-      });
+      // Exact Sprites.pas:4780-4799: pull pin spark (Style 30, Life 255) gated by !Map.CollisionTest(a)
+      const p15 = p.skeleton?.pos[15] ?? { x: p.x + Math.cos(p.aimAngle) * 8, y: p.y - 18 + Math.sin(p.aimAngle) * 8 };
+      const p16 = p.skeleton?.pos[16] ?? { x: p.x, y: p.y - 18 };
+      let hdx = p15.x - p16.x;
+      let hdy = p15.y - p16.y;
+      const hLen = Math.hypot(hdx, hdy);
+      if (hLen > 1e-4) {
+        hdx /= hLen;
+        hdy /= hLen;
+      } else {
+        hdx = Math.cos(p.aimAngle);
+        hdy = Math.sin(p.aimAngle);
+      }
+      const fragSpeed = getWeaponDef('fragnade', this.config.realistic).speed;
+      const offScale = (15 / fragSpeed) * 0.65;
+      const bx = hdx * offScale + p.vx;
+      const by = hdy * offScale + p.vy;
+      const ax = p15.x + bx * 3;
+      const ay = p15.y - 2 + by * 3;
+      let pinCol = false;
+      const candCount = queryPolyIndicesAABB(this.map.polys, ax, ay, ax, ay, GRENADE_CAND_SCRATCH);
+      for (let ci = 0; ci < candCount; ci++) {
+        const poly = this.map.polys[GRENADE_CAND_SCRATCH[ci]];
+        if (
+          poly.type === 'onlyBullets' ||
+          poly.type === 'onlyPlayers' ||
+          poly.type === 'background' ||
+          poly.type === 'alphaPlayers' ||
+          poly.type === 'bravoPlayers' ||
+          poly.type === 'yellowPlayers' ||
+          poly.type === 'greenPlayers' ||
+          poly.type === 'flaggerCollides' ||
+          poly.type === 'nonFlaggerCollides' ||
+          poly.type === 'nonFlaggerCollides23' ||
+          poly.type === 'backgroundWall' ||
+          poly.type === 'backgroundTransition'
+        ) {
+          continue;
+        }
+        if (pointInPoly(ax, ay, poly.points)) {
+          pinCol = true;
+          break;
+        }
+      }
+      if (!pinCol) {
+        this.particles.push({
+          x: ax,
+          y: ay,
+          vx: hdx * 0.5,
+          vy: hdy + 0.4,
+          size: 2.2,
+          color: '#c8cdd2',
+          alpha: 1,
+          life: 0,
+          maxLife: 255,
+          gravity: GRAVITY * SPARK_GRAVITY_MULT,
+          drag: SPARK_EDAMPING,
+          kind: 'debris',
+          sparkStyle: 30,
+          sparkKind: 'pin',
+        });
+        sound.playGrenadePullout(this.getAttenuation(ax, ay));
+      }
     }
     if (p.bodyAnimId === ANIM_ID.THROW && (!ctrl.grenade || (p.bodyAnimFrame ?? 1) >= 36)) {
       const frame = p.bodyAnimFrame ?? 1;
@@ -3460,7 +3529,7 @@ export class SoldatEngine {
       interest: DEFAULT_INTEREST_TIME,
       staticType: false,
       collideCount: 0,
-      collideWithBullets: true,
+      collideWithBullets: Boolean(this.config.gunsCollide),
       facing: p.facing,
       showClip: slot.ammo > 0,
       skeleton: sk,
@@ -4363,7 +4432,7 @@ export class SoldatEngine {
                     interest: DEFAULT_INTEREST_TIME,
                     staticType: false,
                     collideCount: 0,
-                    collideWithBullets: true,
+                    collideWithBullets: Boolean(this.config.gunsCollide),
                     facing: bOwner?.facing ?? 1,
                     skeleton: knifeSk,
                   });
@@ -4618,7 +4687,7 @@ export class SoldatEngine {
                   interest: DEFAULT_INTEREST_TIME,
                   staticType: false,
                   collideCount: 0,
-                  collideWithBullets: true,
+                  collideWithBullets: Boolean(this.config.gunsCollide),
                   facing: bOwner?.facing ?? 1,
                   skeleton: knifeSk,
                 });
@@ -4672,26 +4741,24 @@ export class SoldatEngine {
             }
           }
         }
-        if (this.config.gunsCollide) {
-          for (const dw of this.droppedWeapons) {
-            if (!dw.collideWithBullets || !dw.skeleton) continue;
-            if (b.thingCollisions?.some((tc) => tc.thingId === dw.id && this.ticks < tc.cooldownEnd)) {
-              continue;
-            }
-            for (let part = 1; part <= 2; part++) {
-              const dp = dw.skeleton.pos[part];
-              const tHit = segmentCircleHit(b.px, b.py, b.x, b.y, dp.x, dp.y, FLAG_PART_RADIUS);
-              if (tHit.hit && dist(b.px, b.py, tHit.x, tHit.y) <= obstacleDist) {
-                const tvx = dp.x - dw.skeleton.oldPos[part].x;
-                const tvy = dp.y - dw.skeleton.oldPos[part].y;
-                dw.skeleton.pos[part].x += (b.vx - tvx) * pushScale;
-                dw.skeleton.pos[part].y += (b.vy - tvy) * pushScale;
-                dw.staticType = false;
-                if (!b.thingCollisions) b.thingCollisions = [];
-                b.thingCollisions.push({ thingId: dw.id, cooldownEnd: this.ticks + THING_COLLISION_COOLDOWN });
-                sound.playBodyFall(false, this.getAttenuation(tHit.x, tHit.y));
-                break;
-              }
+        for (const dw of this.droppedWeapons) {
+          if (!dw.collideWithBullets || !dw.skeleton) continue;
+          if (b.thingCollisions?.some((tc) => tc.thingId === dw.id && this.ticks < tc.cooldownEnd)) {
+            continue;
+          }
+          for (let part = 1; part <= 2; part++) {
+            const dp = dw.skeleton.pos[part];
+            const tHit = segmentCircleHit(b.px, b.py, b.x, b.y, dp.x, dp.y, FLAG_PART_RADIUS);
+            if (tHit.hit && dist(b.px, b.py, tHit.x, tHit.y) <= obstacleDist) {
+              const tvx = dp.x - dw.skeleton.oldPos[part].x;
+              const tvy = dp.y - dw.skeleton.oldPos[part].y;
+              dw.skeleton.pos[part].x += (b.vx - tvx) * pushScale;
+              dw.skeleton.pos[part].y += (b.vy - tvy) * pushScale;
+              dw.staticType = false;
+              if (!b.thingCollisions) b.thingCollisions = [];
+              b.thingCollisions.push({ thingId: dw.id, cooldownEnd: this.ticks + THING_COLLISION_COOLDOWN });
+              sound.playBodyFall(false, this.getAttenuation(tHit.x, tHit.y));
+              break;
             }
           }
         }
@@ -4818,7 +4885,7 @@ export class SoldatEngine {
               interest: DEFAULT_INTEREST_TIME,
               staticType: false,
               collideCount: 0,
-              collideWithBullets: true,
+              collideWithBullets: Boolean(this.config.gunsCollide),
               facing: ownerPl?.facing ?? 1,
               skeleton: knifeSk,
             });
@@ -4968,7 +5035,7 @@ export class SoldatEngine {
             interest: DEFAULT_INTEREST_TIME,
             staticType: false,
             collideCount: 0,
-            collideWithBullets: true,
+            collideWithBullets: Boolean(this.config.gunsCollide),
             facing: ownerPl?.facing ?? 1,
             skeleton: knifeSk,
           });
@@ -5254,7 +5321,7 @@ export class SoldatEngine {
             : 'fragnade');
     const explDistRatio = dist(this.camera.x, this.camera.y, x, y) / SOUND_MAXDIST;
     sound.playExplosion(this.getAttenuation(x, y), explKind);
-    if (explDistRatio > 0.5) {
+    if (explDistRatio > 0.5 && explKind !== 'm2') {
       sound.playDistExplosion(explKind, explDistRatio);
     }
     // Exact Bullets.pas:2650-2656 ear-ringing trigger
@@ -5518,21 +5585,19 @@ export class SoldatEngine {
         }
       }
     }
-    if (this.config.gunsCollide) {
-      for (const dw of this.droppedWeapons) {
-        if (!dw.collideWithBullets || !dw.skeleton) continue;
-        for (let j = 1; j <= 4; j++) {
-          if (!dw.skeleton.active[j]) continue;
-          const ax = x - dw.skeleton.pos[j].x;
-          const ay = y - dw.skeleton.pos[j].y;
-          const sSq = ax * ax + ay * ay;
-          if (sSq < radiusSq) {
-            const s = Math.sqrt(sSq);
-            const scale = 0.5 * (1 / (s + 1)) * EXPLOSION_IMPACT_MULTIPLY;
-            dw.skeleton.oldPos[j].x += ax * scale;
-            dw.skeleton.oldPos[j].y += ay * scale;
-            dw.staticType = false;
-          }
+    for (const dw of this.droppedWeapons) {
+      if (!dw.collideWithBullets || !dw.skeleton) continue;
+      for (let j = 1; j <= 4; j++) {
+        if (!dw.skeleton.active[j]) continue;
+        const ax = x - dw.skeleton.pos[j].x;
+        const ay = y - dw.skeleton.pos[j].y;
+        const sSq = ax * ax + ay * ay;
+        if (sSq < radiusSq) {
+          const s = Math.sqrt(sSq);
+          const scale = 0.5 * (1 / (s + 1)) * EXPLOSION_IMPACT_MULTIPLY;
+          dw.skeleton.oldPos[j].x += ax * scale;
+          dw.skeleton.oldPos[j].y += ay * scale;
+          dw.staticType = false;
         }
       }
     }
@@ -5814,7 +5879,7 @@ export class SoldatEngine {
         interest: DEFAULT_INTEREST_TIME,
         staticType: false,
         collideCount: 0,
-        collideWithBullets: true,
+        collideWithBullets: Boolean(this.config.gunsCollide),
         facing: victim.facing,
         showClip: heldSlot.ammo > 0,
         skeleton: dropSk,
