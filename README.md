@@ -33,6 +33,6 @@ npm run build
 This project is an unofficial web and mobile port of **OpenSoldat**.
 
 - **Original Game & Creator**: Based on *Soldat* by **Michał Marcinkowski** ([Transhuman Design](https://transhumandesign.com)).
-- **OpenSoldat Engine & Code**: Game logic, physics, and mechanics are ported from [opensoldat/opensoldat](https://github.com/opensoldat/opensoldat), developed by the **OpenSoldat Contributors** (see [CONTRIBUTORS.md](https://github.com)) and licensed under the **MIT License**.
-- **Base Game Assets**: Maps, weapons, textures, and sound effects are sourced from [opensoldat/base](https://github.com/opensoldat/base), created by **Michał Marcinkowski** and community contributors (see [Credits.md](https://github.com)), licensed under **Creative Commons Attribution 4.0 International (CC BY 4.0)**.
+- **OpenSoldat Engine & Code**: Game logic, physics, and mechanics are ported from [opensoldat/opensoldat](https://github.com/opensoldat/opensoldat), developed by the **OpenSoldat Contributors** (see [CONTRIBUTORS.md](https://github.com/opensoldat/opensoldat/blob/develop/CONTRIBUTORS.md)) and licensed under the **MIT License**.
+- **Base Game Assets**: Maps, weapons, textures, and sound effects are sourced from [opensoldat/base](https://github.com/opensoldat/base), created by **Michał Marcinkowski** and community contributors (see [Credits.md](https://github.com/opensoldat/base/blob/master/Credits.md)), licensed under **Creative Commons Attribution 4.0 International (CC BY 4.0)**.
 - **Disclaimer**: *Soldatoid* is an independent community port and is not affiliated with or endorsed by Michał Marcinkowski, Transhuman Design, or the official OpenSoldat team.
