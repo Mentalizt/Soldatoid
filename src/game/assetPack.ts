@@ -438,7 +438,11 @@ function loadImageWithKeying(
           // fallback to raw image
         }
       }
-      resolve(img);
+      if (typeof img.decode === 'function') {
+        img.decode().catch(() => {}).finally(() => resolve(img));
+      } else {
+        resolve(img);
+      }
     };
     img.onerror = () => resolve(null);
     img.src = url;
@@ -1144,8 +1148,10 @@ export function restoreAssetPack(
     ASSET_SIZES.clear();
     totalBytes = 0;
     const total = rows.length;
-    if (total > 0) {
-      emitProgress({ done: 0, total, current: '' });
+    const soundTotal = rows.filter((r) => r.category === 'sound').length;
+    const grandTotal = total + soundTotal;
+    if (grandTotal > 0) {
+      emitProgress({ done: 0, total: grandTotal, current: '' });
     }
     const batchSize = 20;
     for (let i = 0; i < total; i++) {
@@ -1159,11 +1165,19 @@ export function restoreAssetPack(
         console.warn('[AssetPack]', res.error);
       }
       if (i + 1 === total || (i + 1) % batchSize === 0) {
-        emitProgress({ done: i + 1, total, current: '' });
+        emitProgress({ done: i + 1, total: grandTotal, current: '' });
         if (i + 1 < total) {
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
         }
       }
+    }
+    if (soundTotal > 0) {
+      await sound.decodeAll((done, _sTotal, key) => {
+        if (done === _sTotal || done % batchSize === 0) {
+          emitProgress({ done: Math.min(grandTotal, total + done), total: grandTotal, current: key });
+        }
+      });
+      emitProgress({ done: grandTotal, total: grandTotal, current: '' });
     }
     if (mapsListOrder.length > 0) {
       reorderMapsByList(mapsListOrder);
@@ -1318,6 +1332,8 @@ export async function importGameFiles(
 
   const seenPaths = new Map<string, number>();
   const total = entries.length;
+  const soundTotal = entries.filter((e) => classifyPath(e.path) === 'sound').length;
+  const grandTotal = total + soundTotal;
   for (let i = 0; i < total; i++) {
     const entry = entries[i];
     const cat = classifyPath(entry.path);
@@ -1325,7 +1341,7 @@ export async function importGameFiles(
       skipped++;
       continue;
     }
-    onProgress?.({ done: i + 1, total, current: entry.name });
+    onProgress?.({ done: i + 1, total: grandTotal, current: entry.name });
     try {
       const data = await entry.read();
       const normPath = entry.path.replace(/\\/g, '/').toLowerCase();
@@ -1370,6 +1386,12 @@ export async function importGameFiles(
   if (recordsToSave.length > 0) {
     const saveError = await dbPutMany(recordsToSave);
     if (saveError) errors.push(saveError);
+    if (soundTotal > 0) {
+      await sound.decodeAll((done, _sTotal, key) => {
+        onProgress?.({ done: Math.min(grandTotal, total + done), total: grandTotal, current: key });
+      });
+      onProgress?.({ done: grandTotal, total: grandTotal, current: '' });
+    }
     notify();
   }
 

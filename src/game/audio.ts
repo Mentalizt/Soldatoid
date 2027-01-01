@@ -16,7 +16,8 @@ class SoundEngine {
 
   private rawSoundBytes = new Map<string, ArrayBuffer>();
   private decodedSounds = new Map<string, AudioBuffer>();
-  private decodingKeys = new Set<string>();
+  private decodingPromises = new Map<string, Promise<void>>();
+  private failedDecodeKeys = new Set<string>();
 
   public setGrenadeEffectTimer(timer: number): void {
     this.grenadeEffectTimer = Math.max(0, timer);
@@ -58,10 +59,33 @@ class SoundEngine {
     this.distantBattle = enabled;
   }
 
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    if (!this.ctx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return null;
+      try {
+        this.ctx = new AC();
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = this.enabled ? 0.45 * this.volume : 0;
+        this.masterGain.connect(this.ctx.destination);
+      } catch {
+        this.ctx = null;
+        this.masterGain = null;
+        return null;
+      }
+    }
+    return this.ctx;
+  }
+
   public registerCustomSound(stem: string, data: ArrayBuffer): void {
     const key = stem.replace(/\\/g, '/').toLowerCase();
     this.rawSoundBytes.set(key, data.slice(0));
     this.decodedSounds.delete(key);
+    this.decodingPromises.delete(key);
+    this.failedDecodeKeys.delete(key);
     if (this.ctx) {
       void this.decodeKey(key);
     }
@@ -70,23 +94,63 @@ class SoundEngine {
   public clearCustomSounds(): void {
     this.rawSoundBytes.clear();
     this.decodedSounds.clear();
-    this.decodingKeys.clear();
+    this.decodingPromises.clear();
+    this.failedDecodeKeys.clear();
   }
 
-  private async decodeKey(key: string): Promise<void> {
-    if (!this.ctx || this.decodedSounds.has(key) || this.decodingKeys.has(key)) return;
+  private decodeKey(key: string): Promise<void> {
+    if (!this.ctx || this.decodedSounds.has(key) || this.failedDecodeKeys.has(key)) {
+      return Promise.resolve();
+    }
+    const existing = this.decodingPromises.get(key);
+    if (existing) return existing;
     const raw = this.rawSoundBytes.get(key);
-    if (!raw) return;
-    this.decodingKeys.add(key);
-    try {
-      const buf = await this.ctx.decodeAudioData(raw.slice(0));
-      if (this.rawSoundBytes.has(key)) {
-        this.decodedSounds.set(key, buf);
+    if (!raw) return Promise.resolve();
+
+    const task = (async () => {
+      try {
+        const buf = await this.ctx!.decodeAudioData(raw.slice(0));
+        if (this.rawSoundBytes.get(key) === raw) {
+          this.decodedSounds.set(key, buf);
+        }
+      } catch {
+        if (this.rawSoundBytes.get(key) === raw) {
+          this.failedDecodeKeys.add(key);
+        }
+        console.warn(`[Sound] Unable to load file sfx/${key}`);
+      } finally {
+        if (this.rawSoundBytes.get(key) === raw) {
+          this.decodingPromises.delete(key);
+        }
       }
-    } catch {
-      console.warn(`[Sound] Unable to load file sfx/${key}`);
-    } finally {
-      this.decodingKeys.delete(key);
+    })();
+
+    this.decodingPromises.set(key, task);
+    return task;
+  }
+
+  public async decodeAll(
+    onProgress?: (done: number, total: number, key: string) => void
+  ): Promise<void> {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const keys = Array.from(this.rawSoundBytes.keys()).filter(
+      (k) => !this.decodedSounds.has(k) && !this.failedDecodeKeys.has(k)
+    );
+    const total = keys.length;
+    if (total === 0) return;
+
+    let done = 0;
+    const batchSize = 6;
+    for (let i = 0; i < total; i += batchSize) {
+      const batch = keys.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (key) => {
+          await this.decodeKey(key);
+          done++;
+          onProgress?.(done, total, key);
+        })
+      );
     }
   }
 
@@ -110,7 +174,7 @@ class SoundEngine {
         src.start();
         return true;
       }
-      if (this.rawSoundBytes.has(key) && !this.decodingKeys.has(key)) {
+      if (this.rawSoundBytes.has(key) && !this.decodingPromises.has(key)) {
         void this.decodeKey(key);
       }
     }
@@ -118,22 +182,15 @@ class SoundEngine {
   }
 
   public unlock(): void {
-    if (typeof window === 'undefined') return;
-    if (!this.ctx) {
-      const AC =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AC) return;
-      this.ctx = new AC();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.enabled ? 0.45 * this.volume : 0;
-      this.masterGain.connect(this.ctx.destination);
-      for (const key of this.rawSoundBytes.keys()) {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    for (const key of this.rawSoundBytes.keys()) {
+      if (!this.decodedSounds.has(key) && !this.decodingPromises.has(key)) {
         void this.decodeKey(key);
       }
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
     }
   }
 

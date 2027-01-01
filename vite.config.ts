@@ -12,8 +12,8 @@ export default defineConfig({
       includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'opensoldat-256.png'],
       manifest: {
         id: '/',
-        name: 'OpenSoldat Web',
-        short_name: 'OpenSoldat',
+        name: 'Soldatoid',
+        short_name: 'Soldatoid',
         description:
           'Fast-paced 2D side-view tactical arena shooter ported from OpenSoldat 1.8.0 with jet boots, classic arsenal, polygon maps, bot AI, Deathmatch, Team Match, CTF, and Rambo Match.',
         theme_color: '#0e1114',
@@ -77,8 +77,7 @@ export default defineConfig({
         ],
       },
       devOptions: {
-        enabled: true,
-        type: 'module',
+        enabled: false,
       },
     }),
   ],
