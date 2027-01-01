@@ -152,4 +152,14 @@ fs.writeFileSync(
   'utf8'
 );
 
-console.log('Configured Android project for sensorLandscape immersive fullscreen with GitHub OpenSoldat icon.');
+// 5. Ensure APK launcher name is Soldatoid
+const stringsPath = path.join(resDir, 'values/strings.xml');
+if (fs.existsSync(stringsPath)) {
+  let stringsXml = fs.readFileSync(stringsPath, 'utf8');
+  stringsXml = stringsXml
+    .replace(/<string name="app_name">[^<]*<\/string>/, '<string name="app_name">Soldatoid</string>')
+    .replace(/<string name="title_activity_main">[^<]*<\/string>/, '<string name="title_activity_main">Soldatoid</string>');
+  fs.writeFileSync(stringsPath, stringsXml, 'utf8');
+}
+
+console.log('Configured Android project "Soldatoid" for sensorLandscape immersive fullscreen with GitHub OpenSoldat icon.');

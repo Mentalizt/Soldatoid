@@ -1249,7 +1249,60 @@ export async function importGameFiles(
     } else {
       const cat = classifyPath(rel);
       if (!cat) {
-        skipped++;
+        // Android WebView/SAF can strip or alter custom extensions like .smod; sniff ZIP/7z magic bytes.
+        let handledAsArchive = false;
+        try {
+          const buf = await f.arrayBuffer();
+          const sig = new Uint8Array(buf, 0, Math.min(6, buf.byteLength));
+          const is7z =
+            sig.length === 6 &&
+            sig[0] === 0x37 &&
+            sig[1] === 0x7a &&
+            sig[2] === 0xbc &&
+            sig[3] === 0xaf &&
+            sig[4] === 0x27 &&
+            sig[5] === 0x1c;
+          if (is7z) {
+            throw new Error(
+              `${f.name} is a 7-Zip (.7z) archive. Please extract its contents and upload as a .smod / .zip (ZIP format) archive or folder.`
+            );
+          }
+          const isZip =
+            sig.length >= 4 &&
+            sig[0] === 0x50 &&
+            sig[1] === 0x4b &&
+            ((sig[2] === 0x03 && sig[3] === 0x04) ||
+              (sig[2] === 0x05 && sig[3] === 0x06) ||
+              (sig[2] === 0x07 && sig[3] === 0x08));
+          if (isZip) {
+            const zip = await JSZip.loadAsync(buf);
+            zip.forEach((zipPath, entry) => {
+              if (entry.dir) return;
+              const entryCat = classifyPath(zipPath);
+              if (!entryCat) {
+                const normZip = zipPath.replace(/\\/g, '/').toLowerCase();
+                const entryName = baseName(normZip);
+                if (entryName && !entryName.startsWith('.') && !hasDirSegment(normZip, '__macosx/')) {
+                  skipped++;
+                }
+                return;
+              }
+              entries.push({
+                path: zipPath,
+                name: baseName(zipPath),
+                read: () => entry.async('arraybuffer'),
+              });
+            });
+            handledAsArchive = true;
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('7-Zip')) {
+            throw err;
+          }
+        }
+        if (!handledAsArchive) {
+          skipped++;
+        }
         continue;
       }
       entries.push({

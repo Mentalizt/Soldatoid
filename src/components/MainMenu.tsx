@@ -380,7 +380,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       <input
         ref={fileRef}
         type="file"
-        accept=".smod,.zip,.pms,.ini,.bot,.poa,.po,.txt,.png,.bmp,.tga,.jpg,.jpeg,.webp,.wav,.ogg,.mp3"
+        accept="*/*"
         multiple
         onChange={handlePmsUpload}
         className="hidden"

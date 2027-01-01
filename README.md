@@ -1,4 +1,4 @@
-# Soldatoid - OpenSoldat android
+# Soldatoid
 
 A browser and mobile port of **OpenSoldat** (1.8.0 / `develop`), built with TypeScript, React, and Canvas. Playable offline as a desktop/mobile PWA or built as a native landscape fullscreen Android APK.
 
@@ -21,3 +21,9 @@ A browser and mobile port of **OpenSoldat** (1.8.0 / `develop`), built with Type
 ```bash
 npm install
 npm run dev
+```
+
+Build for production:
+```bash
+npm run build
+```

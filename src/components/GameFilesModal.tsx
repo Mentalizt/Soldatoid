@@ -170,7 +170,7 @@ export const GameFilesPanel: React.FC<GameFilesPanelProps> = ({
           ref={filesRef}
           type="file"
           multiple
-          accept=".smod,.zip,.pms,.ini,.bot,.poa,.po,.txt,.png,.bmp,.tga,.jpg,.jpeg,.webp,.wav,.ogg,.mp3"
+          accept="*/*"
           onChange={(e) => {
             if (e.target.files) void handleImport(e.target.files);
             e.target.value = '';

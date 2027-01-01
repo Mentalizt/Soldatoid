@@ -1,6 +1,6 @@
 const config = {
   appId: 'com.opensoldat.web',
-  appName: 'OpenSoldat',
+  appName: 'Soldatoid',
   webDir: 'dist',
   backgroundColor: '#0e1114',
   android: {

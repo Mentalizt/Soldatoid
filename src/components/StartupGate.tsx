@@ -123,7 +123,7 @@ export const StartupGate: React.FC<StartupGateProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".smod,.zip"
+            accept="*/*"
             onChange={(e) => {
               if (e.target.files) void handleImport(e.target.files);
               e.target.value = '';
