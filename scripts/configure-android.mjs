@@ -122,7 +122,7 @@ if (fs.existsSync(stylesPath)) {
   fs.writeFileSync(stylesPath, styles, 'utf8');
 }
 
-// 4. Generate Android mipmap launcher icons from the GitHub OpenSoldat icon (public/pwa-512x512.png)
+// 4. Generate Android mipmap launcher icons from the Soldatoid icon (public/pwa-512x512.png)
 const resDir = path.join(androidDir, 'app/src/main/res');
 const srcIcon = path.join(root, 'public/pwa-512x512.png');
 const srcMaskable = path.join(root, 'public/pwa-maskable-512x512.png');
@@ -143,12 +143,12 @@ for (const m of mipmaps) {
   execSync(`convert "${srcMaskable}" -filter Lanczos -resize ${m.fg}x${m.fg} "${path.join(dirPath, 'ic_launcher_foreground.png')}"`);
 }
 
-// Update adaptive icon background to match #0e1114
+// Update adaptive icon background to match the grenade icon background (#222932)
 const icBgPath = path.join(resDir, 'values/ic_launcher_background.xml');
 fs.mkdirSync(path.dirname(icBgPath), { recursive: true });
 fs.writeFileSync(
   icBgPath,
-  `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0e1114</color>\n</resources>\n`,
+  `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#222932</color>\n</resources>\n`,
   'utf8'
 );
 
@@ -162,4 +162,4 @@ if (fs.existsSync(stringsPath)) {
   fs.writeFileSync(stringsPath, stringsXml, 'utf8');
 }
 
-console.log('Configured Android project "Soldatoid" for sensorLandscape immersive fullscreen with GitHub OpenSoldat icon.');
+console.log('Configured Android project "Soldatoid" for sensorLandscape immersive fullscreen with Soldatoid grenade icon.');
