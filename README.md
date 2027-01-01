@@ -2,6 +2,12 @@
 
 A browser and mobile port of **OpenSoldat** (1.8.0 / `develop`), built with TypeScript, React, and Canvas. Playable offline as a desktop/mobile PWA or built as a native landscape fullscreen Android APK.
 
+<img width="2712" height="1220" alt="366892" src="https://github.com/user-attachments/assets/656cbea6-40f4-4b3e-9c72-22f0a036efae" />
+<img width="2712" height="1220" alt="366891" src="https://github.com/user-attachments/assets/ec0f7647-8db9-49a2-9bd0-04a7e6cbfe94" />
+<img width="2712" height="1220" alt="366890" src="https://github.com/user-attachments/assets/71fdd2c1-c08d-4125-b72b-d9cc6490b0db" />
+<img width="2712" height="1220" alt="366889" src="https://github.com/user-attachments/assets/f4f2fa1a-94e5-497c-9085-618dbf2bf05a" />
+
+
 ## Features
 
 - **Accurate Mechanics**: 1:1 physics, movement, weapons (`Weapons.pas`), bot AI (`AI.pas`), and damage calculations matching OpenSoldat `develop`.
