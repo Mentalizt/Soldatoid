@@ -44,10 +44,10 @@ import {
   WEP_RESTRICT_WIDTH,
 } from './constants';
 import { SoldatEngine } from './engine';
-import { hasLineOfSight } from './geometry';
+import { getPolySpatialIndex as getPhysicsPolySpatialIndex, hasLineOfSight } from './geometry';
 import { GOSTEK_ID, GOSTEK_SPRITES, type GostekSpriteDef } from './gostekData';
 import { ANIM_ID, createGostekSkeleton, getPlayerMoveAcc, updateGostekJoints } from './physics';
-import type { FlagState, MapPoly, MapSceneryItem, ParticleSystemState, Player, PolyType, Ragdoll, StationaryGun, WeaponId } from './types';
+import type { FlagState, MapDef, MapPoly, MapSceneryItem, ParticleSystemState, Player, PolyType, Ragdoll, StationaryGun, WeaponId } from './types';
 import { getWeaponDef } from './weapons';
 
 // Exact Things.pas:180-185, 223-538 ground weapon base stems & Tex2 clip eligibility
@@ -1006,6 +1006,174 @@ export function clearRenderCaches(): void {
 }
 
 onAssetPackChange(clearRenderCaches);
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+export async function prewarmMapRenderCaches(
+  ctx: CanvasRenderingContext2D | null,
+  maps: MapDef[],
+  activeMapId?: string,
+  texFilter = 2,
+  onProgress?: (done: number, total: number, current: string) => void
+): Promise<void> {
+  if (maps.length === 0) return;
+  const activeMap = (activeMapId ? maps.find((m) => m.id === activeMapId) : undefined) ?? maps[0];
+  const activeSceneryCount = activeMap.scenery?.length ?? 0;
+  const activePolyCount = activeMap.polys.length;
+  const totalWork = Math.max(1, maps.length + activeSceneryCount + activePolyCount);
+  let done = 0;
+  let sliceStart = typeof performance !== 'undefined' ? performance.now() : 0;
+
+  const maybeYield = async (label: string) => {
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (now - sliceStart >= 12) {
+      onProgress?.(done, totalWork, label);
+      await yieldToMainThread();
+      sliceStart = typeof performance !== 'undefined' ? performance.now() : 0;
+    }
+  };
+
+  // 1. Prewarm CPU spatial indexes, texture alpha readbacks, and CanvasPatterns for all maps
+  for (let i = 0; i < maps.length; i++) {
+    const map = maps[i];
+    if (map.polys.length > 0) {
+      getPhysicsPolySpatialIndex(map.polys);
+      getPolySpatialIndex(map.polys);
+      getMapEdgeSpatialIndex(map.polys);
+    }
+    if (map.scenery && map.scenery.length > 0) {
+      getScenerySpatialIndex(map.scenery);
+    }
+    if (map.textureName) {
+      const texImg = getTextureImage(map.textureName);
+      if (texImg) {
+        textureHasAlpha(texImg);
+      }
+      if (ctx) {
+        getTexturePattern(ctx, map.textureName);
+      }
+    }
+    done++;
+    await maybeYield(map.name || map.id);
+  }
+
+  // 2. Prewarm tinted scenery sprites for the selected/active map (capped to avoid mobile RAM bloat)
+  if (activeMap.scenery && activeMap.scenery.length > 0 && typeof document !== 'undefined') {
+    const maxSceneryWarm = Math.min(activeMap.scenery.length, 400);
+    for (let i = 0; i < maxSceneryWarm; i++) {
+      const item = activeMap.scenery[i];
+      if (item.alpha > 0.001) {
+        const anim = getSceneryAnimation(item.name);
+        if (anim) {
+          const picked = pickAnimatedSceneryFrame(anim, 0, false);
+          const img = picked.frame;
+          if (img) {
+            const natW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+            const natH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+            const w = item.width || natW;
+            const h = item.height || natH;
+            if (w > 0 && h > 0) {
+              getTintedSprite(img, `${item.name}#f${picked.frameIndex}`, item.color, natW > 0 ? natW : w, natH > 0 ? natH : h);
+            }
+          }
+        } else {
+          const img = getSceneryImage(item.name);
+          if (img) {
+            const natW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+            const natH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+            const w = item.width || natW;
+            const h = item.height || natH;
+            if (w > 0 && h > 0) {
+              getTintedSprite(img, item.name, item.color, natW > 0 ? natW : w, natH > 0 ? natH : h);
+            }
+          }
+        }
+      }
+      done++;
+      await maybeYield(activeMap.name || activeMap.id);
+    }
+    done += activeMap.scenery.length - maxSceneryWarm;
+  }
+
+  // 3. Prebake UV matrices, tinted texture patterns, barycentric canvases, and shaded polys for active map
+  if (activeMap.polys.length > 0 && typeof document !== 'undefined') {
+    const mapTexImg = getTextureImage(activeMap.textureName);
+    const mapTexPattern = ctx ? getTexturePattern(ctx, activeMap.textureName) : null;
+    if (mapTexImg) {
+      textureHasAlpha(mapTexImg);
+    }
+    if (lastRenderedPolys !== activeMap.polys) {
+      clearShadedPolyCache();
+      lastRenderedPolys = activeMap.polys;
+    }
+
+    const pixelBudget = Math.floor(MAX_SHADED_POLY_PIXELS * 0.75);
+    const maxPrebakePolys = Math.floor(MAX_SHADED_POLY_CACHE * 0.75);
+    let prebakedCount = 0;
+
+    for (let i = 0; i < activeMap.polys.length; i++) {
+      const poly = activeMap.polys[i];
+      if (!poly.hidden && poly.points.length >= 3) {
+        const pts = poly.points;
+        const vc = poly.vertexColors && pts.length === 3 ? poly.vertexColors : null;
+        const c0 = vc ? parseCssRgba(vc[0]) : null;
+        const c1 = vc ? parseCssRgba(vc[1]) : null;
+        const c2 = vc ? parseCssRgba(vc[2]) : null;
+        const allZeroAlpha = Boolean(c0 && c1 && c2 && c0[3] === 0 && c1[3] === 0 && c2[3] === 0);
+        if (!allZeroAlpha) {
+          let uvMatrix: DOMMatrix | null = null;
+          if (mapTexPattern && mapTexImg && poly.uvs && pts.length === 3) {
+            const tw = mapTexImg instanceof HTMLImageElement ? mapTexImg.naturalWidth : mapTexImg.width;
+            const th = mapTexImg instanceof HTMLImageElement ? mapTexImg.naturalHeight : mapTexImg.height;
+            uvMatrix = getCachedUvMatrix(poly, pts, tw, th);
+          }
+
+          if (c0 && c1 && c2) {
+            const isUniformRgb =
+              c0[0] === c1[0] && c1[0] === c2[0] &&
+              c0[1] === c1[1] && c1[1] === c2[1] &&
+              c0[2] === c1[2] && c1[2] === c2[2];
+            const isUniformAlpha = c0[3] === c1[3] && c1[3] === c2[3];
+            const isWhiteRgb = isUniformRgb && c0[0] === 255 && c0[1] === 255 && c0[2] === 255;
+
+            if (mapTexPattern && mapTexImg && ctx) {
+              if (!isWhiteRgb && isUniformRgb && isUniformAlpha) {
+                getTintedTexturePattern(ctx, mapTexImg, c0[0], c0[1], c0[2]);
+              } else if (
+                (!isWhiteRgb || !isUniformAlpha) &&
+                prebakedCount < maxPrebakePolys &&
+                shadedPolyTotalPixels < pixelBudget
+              ) {
+                frameBakeCount = 0;
+                frameBakeStartMs = -1;
+                const entry = getShadedPolyEntry(poly, mapTexPattern, mapTexImg, uvMatrix, c0, c1, c2, texFilter);
+                if (entry) {
+                  prebakedCount++;
+                  if (entry.patCtx !== ctx && typeof ctx.createPattern === 'function') {
+                    entry.patCtx = ctx;
+                    entry.pat = ctx.createPattern(entry.canvas, 'no-repeat');
+                  }
+                }
+              }
+            } else if (!isUniformRgb || !isUniformAlpha) {
+              getBarycentricEntry(c0, c1, c2, 'rgba');
+            }
+          }
+        }
+      }
+      done++;
+      await maybeYield(activeMap.name || activeMap.id);
+    }
+    frameBakeCount = 0;
+    frameBakeStartMs = -1;
+  }
+
+  onProgress?.(totalWork, totalWork, activeMap.name || activeMap.id);
+}
 
 function getTintedSprite(
   img: HTMLImageElement | HTMLCanvasElement,

@@ -1,4 +1,4 @@
-import { getLoadedBots } from './assetPack';
+import { getLoadedBots, getPoaAnimation } from './assetPack';
 import { sound } from './audio';
 import {
   AFTER_EXPLOSION_RADIUS,
@@ -140,6 +140,7 @@ import {
   clamp,
   closestPerpendicular,
   dist,
+  findFlagGroundY,
   findGroundY,
   hasLineOfSight,
   isPointSolid,
@@ -766,97 +767,19 @@ export class SoldatEngine {
       const aSpawn = this.map.flagSpawns.alpha;
       const bSpawn = this.map.flagSpawns.bravo;
       if (this.config.mode === 'ctf') {
-        if (aSpawn) {
-          const aY = findGroundY(aSpawn.x, aSpawn.y - 40, this.map.polys);
-          this.flags.push({
-            team: 1,
-            x: aSpawn.x,
-            y: aY - 2,
-            homeX: aSpawn.x,
-            homeY: aY - 2,
-            carrierId: null,
-            atHome: true,
-            dropTimer: 0,
-            vy: 0,
-            interest: FLAG_INTEREST_TIME,
-            staticType: true,
-            collideCount: 0,
-            skeleton: createFlagSkeleton(aSpawn.x, aY - 2, 1),
-            bgStatus: BACKGROUND_TRANSITION,
-            bgPolyIdx: BACKGROUND_POLY_UNKNOWN,
-            bgTestResult: false,
-          });
-        }
-        if (bSpawn) {
-          const bY = findGroundY(bSpawn.x, bSpawn.y - 40, this.map.polys);
-          this.flags.push({
-            team: 2,
-            x: bSpawn.x,
-            y: bY - 2,
-            homeX: bSpawn.x,
-            homeY: bY - 2,
-            carrierId: null,
-            atHome: true,
-            dropTimer: 0,
-            vy: 0,
-            interest: FLAG_INTEREST_TIME,
-            staticType: true,
-            collideCount: 0,
-            skeleton: createFlagSkeleton(bSpawn.x, bY - 2, 2),
-            bgStatus: BACKGROUND_TRANSITION,
-            bgPolyIdx: BACKGROUND_POLY_UNKNOWN,
-            bgTestResult: false,
-          });
-        }
+        if (aSpawn) this.flags.push(this.createHomeFlag(1, aSpawn));
+        if (bSpawn) this.flags.push(this.createHomeFlag(2, bSpawn));
       } else if (bSpawn) {
         // INF: Alpha captures Bravo's flag and returns it to Alpha's base
-        const bY = findGroundY(bSpawn.x, bSpawn.y - 40, this.map.polys);
-        this.flags.push({
-          team: 2,
-          x: bSpawn.x,
-          y: bY - 2,
-          homeX: bSpawn.x,
-          homeY: bY - 2,
-          carrierId: null,
-          atHome: true,
-          dropTimer: 0,
-          vy: 0,
-          interest: FLAG_INTEREST_TIME,
-          staticType: true,
-          collideCount: 0,
-          skeleton: createFlagSkeleton(bSpawn.x, bY - 2, 2),
-          bgStatus: BACKGROUND_TRANSITION,
-          bgPolyIdx: BACKGROUND_POLY_UNKNOWN,
-          bgTestResult: false,
-        });
+        this.flags.push(this.createHomeFlag(2, bSpawn));
       }
     } else if (this.config.mode === 'pm' || this.config.mode === 'htf') {
       const cPos = this.map.flagSpawns.center;
-      if (cPos) {
-        const cY = findGroundY(cPos.x, cPos.y - 30, this.map.polys);
-        this.flags.push({
-          team: 0,
-          x: cPos.x,
-          y: cY - 2,
-          homeX: cPos.x,
-          homeY: cY - 2,
-          carrierId: null,
-          atHome: true,
-          dropTimer: 0,
-          vy: 0,
-          interest: FLAG_INTEREST_TIME,
-          staticType: true,
-          collideCount: 0,
-          skeleton: createFlagSkeleton(cPos.x, cY - 2, 0),
-          bgStatus: BACKGROUND_TRANSITION,
-          bgPolyIdx: BACKGROUND_POLY_UNKNOWN,
-          bgTestResult: false,
-        });
-      }
+      if (cPos) this.flags.push(this.createHomeFlag(0, cPos));
     } else if (this.config.mode === 'rambo') {
       const rPos = this.map.flagSpawns.rambo;
       if (rPos) {
-        const rY = findGroundY(rPos.x, rPos.y - 30, this.map.polys) - 18;
+        const rY = findGroundY(rPos.x, rPos.y, this.map.polys) - 18;
         this.pickups.push({
           id: 999,
           kind: 'bow',
@@ -1232,6 +1155,10 @@ export class SoldatEngine {
       p.bot.pissedOff = 0;
       p.bot.goThing = false;
       p.bot.currentWaypoint = 0;
+      p.bot.nextWaypoint = 0;
+      p.bot.waypointTime = 0;
+      p.bot.onePlaceCount = 0;
+      p.bot.stuckTimer = 0;
       p.bot.fallSave = 0;
     }
     const advanceReq = Math.max(1, this.config.advanceAmount ?? 2);
@@ -1528,12 +1455,7 @@ export class SoldatEngine {
           this.droppedWeapons = [];
         }
         for (const flag of this.flags) {
-          flag.carrierId = null;
-          flag.x = flag.homeX;
-          flag.y = flag.homeY;
-          flag.atHome = true;
-          flag.dropTimer = 0;
-          flag.vy = 0;
+          this.resetFlagHome(flag);
         }
         for (const item of this.pickups) {
           if (item.kind !== 'bow') {
@@ -2260,6 +2182,8 @@ export class SoldatEngine {
       !this.weaponMenuOpen &&
       !this.chatOpen &&
       rawInput &&
+      Number.isFinite(rawInput.mouseX) &&
+      Number.isFinite(rawInput.mouseY) &&
       !this.touchMode &&
       !usesTwinAim
     ) {
@@ -6269,7 +6193,7 @@ export class SoldatEngine {
         if (item.timeOut === 0) {
           if (item.kind === 'bow') {
             const rPos = this.map.flagSpawns.rambo ?? { x: item.spawnX ?? item.x, y: item.spawnY ?? item.y };
-            const rY = findGroundY(rPos.x, rPos.y - 30, this.map.polys) - 18;
+            const rY = findGroundY(rPos.x, rPos.y, this.map.polys) - 18;
             item.x = rPos.x;
             item.y = rY;
             item.spawnX = rPos.x;
@@ -6803,6 +6727,44 @@ export class SoldatEngine {
     ];
   }
 
+  private createHomeFlag(team: TeamId, spawn: Vec2): FlagState {
+    const gy = findFlagGroundY(spawn.x, spawn.y, this.map.polys);
+    const fy = gy - 2;
+    return {
+      team,
+      x: spawn.x,
+      y: fy,
+      homeX: spawn.x,
+      homeY: fy,
+      carrierId: null,
+      atHome: true,
+      dropTimer: 0,
+      vy: 0,
+      interest: FLAG_INTEREST_TIME,
+      staticType: true,
+      collideCount: 0,
+      skeleton: createFlagSkeleton(spawn.x, fy, team),
+      bgStatus: BACKGROUND_TRANSITION,
+      bgPolyIdx: BACKGROUND_POLY_UNKNOWN,
+      bgTestResult: false,
+    };
+  }
+
+  private resetFlagHome(flag: FlagState): void {
+    flag.carrierId = null;
+    flag.x = flag.homeX;
+    flag.y = flag.homeY;
+    flag.atHome = true;
+    flag.staticType = true;
+    flag.dropTimer = 0;
+    flag.vy = 0;
+    flag.interest = FLAG_INTEREST_TIME;
+    flag.skeleton = createFlagSkeleton(flag.homeX, flag.homeY, flag.team);
+    flag.bgStatus = BACKGROUND_TRANSITION;
+    flag.bgPolyIdx = BACKGROUND_POLY_UNKNOWN;
+    flag.bgTestResult = false;
+  }
+
   private updateFlags(): void {
     const mode = this.config.mode;
     if (mode !== 'ctf' && mode !== 'inf' && mode !== 'pm' && mode !== 'htf') return;
@@ -6925,13 +6887,7 @@ export class SoldatEngine {
               }
               carrier.captures++;
               carrier.carryingFlag = 0;
-              flag.carrierId = null;
-              flag.x = flag.homeX;
-              flag.y = flag.homeY;
-              flag.atHome = true;
-              flag.staticType = true;
-              flag.interest = FLAG_INTEREST_TIME;
-              flag.skeleton = createFlagSkeleton(flag.homeX, flag.homeY, flag.team);
+              this.resetFlagHome(flag);
 
               sound.playFlagEvent(true, mode === 'inf');
               this.showBigMessage(
@@ -7000,13 +6956,7 @@ export class SoldatEngine {
                   flag.y < (this.map.minY ?? 0) - 500 ||
                   flag.y > (this.map.minY ?? 0) + this.map.height + 500;
             if (flag.dropTimer <= 0 || flagOob) {
-              flag.x = flag.homeX;
-              flag.y = flag.homeY;
-              flag.atHome = true;
-              flag.staticType = true;
-              flag.vy = 0;
-              flag.interest = FLAG_INTEREST_TIME;
-              flag.skeleton = createFlagSkeleton(flag.homeX, flag.homeY, flag.team);
+              this.resetFlagHome(flag);
               sound.playFlagEvent(false);
             }
           }
@@ -7044,12 +6994,7 @@ export class SoldatEngine {
             break;
           } else if (p.team === flag.team) {
             if (!flag.atHome) {
-              flag.x = flag.homeX;
-              flag.y = flag.homeY;
-              flag.atHome = true;
-              flag.staticType = true;
-              flag.interest = FLAG_INTEREST_TIME;
-              flag.skeleton = createFlagSkeleton(flag.homeX, flag.homeY, flag.team);
+              this.resetFlagHome(flag);
               sound.playFlagEvent(false);
               const capColor = flag.team === 1 ? ALPHA_MESSAGE_COLOR : BRAVO_MESSAGE_COLOR;
               const retMsg =
@@ -8347,8 +8292,13 @@ export class SoldatEngine {
     }
     if (holder) targetY += 5;
 
-    if (targetX >= m.x) out.right = true;
-    else out.left = true;
+    if (targetX >= m.x) {
+      out.right = true;
+      out.left = false;
+    } else {
+      out.left = true;
+      out.right = false;
+    }
 
     if (holder && bot.team !== 0) {
       const holdingFlag = this.flags.find((f) => f.carrierId === holder.id);
@@ -8369,20 +8319,145 @@ export class SoldatEngine {
     }
   }
 
-  // Exact OpenSoldat shared/Waypoints.pas:49-68 FindClosest (1-based index; 0 = none)
-  private findClosestWaypoint(x: number, y: number, radius: number, currWaypoint: number): number {
+  // OpenSoldat Waypoints.pas FindClosest (1-based index; 0 = none), improved to pick genuinely
+  // closest active waypoint and respect optional pathNum when present on the map.
+  private findClosestWaypoint(
+    x: number,
+    y: number,
+    radius: number,
+    currWaypoint: number,
+    preferredPathNum?: number,
+    excludeIdx = 0
+  ): number {
     const waypoints = this.map.waypoints;
     if (!waypoints || waypoints.length === 0) return 0;
+    let bestIdx = 0;
+    let bestDist = radius;
+    let bestAnyIdx = 0;
+    let bestAnyDist = radius;
     for (let i = 0; i < waypoints.length; i++) {
       const wp = waypoints[i];
-      if (wp.active === false) continue;
+      if (!wp || wp.active === false) continue;
       const wpIdx = i + 1;
-      if (currWaypoint === wpIdx) continue;
-      if (dist(x, y, wp.x, wp.y) < radius) {
-        return wpIdx;
+      if (currWaypoint === wpIdx || excludeIdx === wpIdx) continue;
+      const d = dist(x, y, wp.x, wp.y);
+      if (d < bestAnyDist) {
+        bestAnyDist = d;
+        bestAnyIdx = wpIdx;
+      }
+      if (preferredPathNum !== undefined && wp.pathNum === preferredPathNum && d < bestDist) {
+        bestDist = d;
+        bestIdx = wpIdx;
       }
     }
-    return 0;
+    return bestIdx > 0 ? bestIdx : bestAnyIdx;
+  }
+
+  private hasActiveWaypointForPath(pathNum: number): boolean {
+    const waypoints = this.map.waypoints;
+    if (!waypoints || waypoints.length === 0) return false;
+    for (let i = 0; i < waypoints.length; i++) {
+      const wp = waypoints[i];
+      if (wp && wp.active !== false && wp.pathNum === pathNum) return true;
+    }
+    return false;
+  }
+
+  private resolveWaypointIndex(pickId: number): number {
+    const waypoints = this.map.waypoints;
+    if (!waypoints || waypoints.length === 0 || pickId <= 0) return 0;
+    if (pickId >= 1 && pickId <= waypoints.length) {
+      const direct = waypoints[pickId - 1];
+      if (direct && direct.active !== false) return pickId;
+    }
+    const found = waypoints.findIndex((w) => w && w.active !== false && w.id === pickId);
+    return found >= 0 ? found + 1 : 0;
+  }
+
+  private steerWithoutWaypoints(bot: Player, out: InputState): void {
+    const b = bot.bot;
+    let tx: number | undefined;
+    let ty: number | undefined;
+
+    if (this.config.mode === 'ctf' || this.config.mode === 'inf' || this.config.mode === 'htf') {
+      if (bot.carryingFlag !== 0 || bot.carryingYellowFlag) {
+        const homeFlag = this.flags.find((f) => f.team === bot.team);
+        const homeSpawn = bot.team === 1 ? this.map.flagSpawns.alpha : this.map.flagSpawns.bravo;
+        tx = homeFlag?.homeX ?? homeSpawn?.x;
+        ty = homeFlag?.homeY ?? homeSpawn?.y;
+      } else {
+        const objFlag =
+          this.config.mode === 'htf'
+            ? this.flags[0]
+            : this.flags.find((f) => f.team !== bot.team && f.team !== 0);
+        if (objFlag) {
+          tx = objFlag.x;
+          ty = objFlag.y;
+        }
+      }
+    }
+
+    if (tx === undefined || ty === undefined) {
+      let bestEnemy: Player | undefined;
+      let bestDist = Infinity;
+      const isTeam =
+        this.config.mode === 'tm' ||
+        this.config.mode === 'ctf' ||
+        this.config.mode === 'inf' ||
+        this.config.mode === 'htf';
+      for (const p of this.players) {
+        if (p.id === bot.id || !p.alive) continue;
+        if (isTeam && bot.team !== 0 && p.team === bot.team) continue;
+        if (p.bonus === 'predator' && p.carryingFlag === 0 && !p.carryingYellowFlag) continue;
+        const d = dist(bot.x, bot.y, p.x, p.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestEnemy = p;
+        }
+      }
+      if (bestEnemy) {
+        tx = bestEnemy.x;
+        ty = bestEnemy.y;
+      }
+    }
+
+    const moveStep = Math.hypot(bot.x - (bot.oldX ?? bot.x), bot.y - (bot.oldY ?? bot.y));
+    if (moveStep < 1.5) {
+      b.onePlaceCount = (b.onePlaceCount ?? 0) + 1;
+    } else {
+      b.onePlaceCount = 0;
+    }
+    if ((b.strafeTimer ?? 0) <= 0) {
+      b.strafeDir = b.strafeDir >= 0 ? -1 : 1;
+      b.strafeTimer = 90 + Math.floor(Math.random() * 90);
+    } else {
+      b.strafeTimer = (b.strafeTimer ?? 0) - 1;
+    }
+
+    const stuck = (b.onePlaceCount ?? 0) > 45;
+    if (tx !== undefined && ty !== undefined && !stuck) {
+      if (tx > bot.x + 12) out.right = true;
+      else if (tx < bot.x - 12) out.left = true;
+      if (ty < bot.y - 36) {
+        out.up = bot.onGround;
+        out.jet = true;
+      }
+    } else {
+      if (stuck && (b.onePlaceCount ?? 0) > 90) {
+        b.strafeDir = b.strafeDir >= 0 ? -1 : 1;
+        b.onePlaceCount = 0;
+      }
+      if (b.strafeDir >= 0) out.right = true;
+      else out.left = true;
+      if (stuck) {
+        out.up = true;
+        out.jet = bot.jetFuel > 0;
+      }
+    }
+    const dir = out.right ? 1 : out.left ? -1 : bot.facing;
+    const shoulderY = bot.y - (bot.prone ? 10 : bot.crouching ? 20 : 25);
+    bot.aimAngle = Math.atan2((ty ?? shoulderY) - shoulderY, (tx ?? bot.x + dir * 120) - bot.x);
+    bot.facing = dir >= 0 ? 1 : -1;
   }
 
   // Exact OpenSoldat shared/AI.pas:541-1124 ControlBot
@@ -8399,8 +8474,11 @@ export class SoldatEngine {
     // Preserve ThrowNade through THROW animation until frame > 35 (AI.pas:553-560, 1054-1056)
     out.grenade = bot.bodyAnimId === ANIM_ID.THROW && (bot.bodyAnimFrame ?? 1) <= 35 && bot.grenades > 0;
 
+    const hasStandPoa = Boolean(getPoaAnimation(['stoi', 'stand']));
+    const headHeightOf = (pl: Player): number => (pl.prone ? 10 : pl.crouching ? 16 : 19);
     const lookX = bot.skeleton?.pos[12]?.x ?? bot.x;
-    const lookY = (bot.skeleton?.pos[12]?.y ?? bot.y - 24) - 2;
+    const lookY =
+      (hasStandPoa ? (bot.skeleton?.pos[12]?.y ?? bot.y - headHeightOf(bot)) : bot.y - headHeightOf(bot)) - 2;
 
     let seeClosest = false;
     let dBest = 999999;
@@ -8413,17 +8491,17 @@ export class SoldatEngine {
       if (!p.alive && !(b.deadKill && (p.deadTime ?? 0) < 180)) continue;
 
       const spX = p.skeleton?.pos[12]?.x ?? p.x;
-      let spY = p.skeleton?.pos[12]?.y ?? p.y - 24;
+      let spY = hasStandPoa ? (p.skeleton?.pos[12]?.y ?? p.y - headHeightOf(p)) : p.y - headHeightOf(p);
       const dx0 = spX - lookX;
       const dy0 = spY - lookY;
       // Early-out before solid probe + raycast if outside 651px sight radius (+6px head-offset slack)
       if (dx0 * dx0 + dy0 * dy0 > 657 * 657) continue;
 
-      if (isPointSolid(spX, spY, this.map.polys, true, p.team)) {
+      if (isPointSolid(spX, spY, this.map.polys, false, p.team)) {
         spY += 6;
       }
 
-      if (hasLineOfSight(lookX, lookY, spX, spY, this.map.polys, 651)) {
+      if (hasLineOfSight(lookX, lookY, spX, spY, this.map.polys, 651, true)) {
         const d2 = dist(lookX, lookY, spX, spY);
         if (this.config.mode === 'rambo' && p.holdingBow) {
           b.targetId = p.id;
@@ -8466,8 +8544,8 @@ export class SoldatEngine {
         b.pissedOff = 0;
       } else {
         const spX = attacker.skeleton?.pos[12]?.x ?? attacker.x;
-        const spY = attacker.skeleton?.pos[12]?.y ?? attacker.y - 24;
-        if (hasLineOfSight(lookX, lookY, spX, spY, this.map.polys, 651)) {
+        const spY = hasStandPoa ? (attacker.skeleton?.pos[12]?.y ?? attacker.y - headHeightOf(attacker)) : attacker.y - headHeightOf(attacker);
+        if (hasLineOfSight(lookX, lookY, spX, spY, this.map.polys, 651, true)) {
           b.targetId = attacker.id;
           target = attacker;
           seeClosest = true;
@@ -8491,13 +8569,19 @@ export class SoldatEngine {
     }
 
     const waypoints = this.map.waypoints ?? [];
+    const hasActiveWaypoints = waypoints.some((w) => w && w.active !== false);
     if (!seeClosest) {
-      if (!b.goThing && bot.mountedGunId === null && waypoints.length > 0) {
+      if (!b.goThing && bot.mountedGunId === null) {
+        if (!hasActiveWaypoints) {
+          this.steerWithoutWaypoints(bot, out);
+        } else {
         const seekRadius = (b.currentWaypoint ?? 0) === 0 ? 350 : WAYPOINTSEEKRADIUS;
-        const k = this.findClosestWaypoint(bot.x, bot.y, seekRadius, b.currentWaypoint ?? 0);
         b.oldWaypoint = b.currentWaypoint ?? 0;
 
-        if ((b.nextWaypoint ?? 0) === 0) b.nextWaypoint = 1;
+        if ((b.nextWaypoint ?? 0) === 0) {
+          const firstActive = waypoints.findIndex((w) => w && w.active !== false);
+          b.nextWaypoint = firstActive >= 0 ? firstActive + 1 : 1;
+        }
         const nextWp0 = waypoints[Math.min(waypoints.length - 1, Math.max(0, (b.nextWaypoint ?? 1) - 1))];
         let pathNum = nextWp0?.pathNum ?? 1;
 
@@ -8518,10 +8602,39 @@ export class SoldatEngine {
           }
         }
 
+        const effectivePathNum = this.hasActiveWaypointForPath(pathNum) ? pathNum : undefined;
+        const k = this.findClosestWaypoint(
+          bot.x,
+          bot.y,
+          seekRadius,
+          b.currentWaypoint ?? 0,
+          effectivePathNum
+        );
+
         if (k > 0) {
           const wpK = waypoints[k - 1];
-          if (wpK && wpK.active !== false && (pathNum === wpK.pathNum || (b.currentWaypoint ?? 0) === 0)) {
+          if (
+            wpK &&
+            wpK.active !== false &&
+            (effectivePathNum === undefined || effectivePathNum === wpK.pathNum || (b.currentWaypoint ?? 0) === 0)
+          ) {
             b.currentWaypoint = k;
+          }
+        }
+
+        // Far spawn recovery: if no waypoint is within 350px, walk/jet toward the closest active waypoint
+        if ((b.currentWaypoint ?? 0) === 0) {
+          const farIdx = this.findClosestWaypoint(bot.x, bot.y, Infinity, 0, effectivePathNum);
+          if (farIdx > 0) {
+            const farWp = waypoints[farIdx - 1];
+            if (farWp && farWp.active !== false) {
+              this.goToThing(bot, farWp.x, farWp.y, undefined, out);
+              const shoulderY = bot.y - (bot.prone ? 10 : bot.crouching ? 20 : 25);
+              bot.aimAngle = Math.atan2(farWp.y - shoulderY, farWp.x - bot.x);
+              bot.facing = Math.cos(bot.aimAngle) >= 0 ? 1 : -1;
+            }
+          } else {
+            this.steerWithoutWaypoints(bot, out);
           }
         }
 
@@ -8531,29 +8644,46 @@ export class SoldatEngine {
           if (!curWp || curWp.active === false) {
             b.currentWaypoint = 0;
           } else {
-            if (b.oldWaypoint !== curIdx && curWp.connections.length > 0) {
-              const pickId = curWp.connections[Math.floor(Math.random() * curWp.connections.length)];
-              const nextIdx =
-                pickId >= 1 && pickId <= waypoints.length && waypoints[pickId - 1]
-                  ? pickId
-                  : Math.max(1, waypoints.findIndex((w) => w.id === pickId) + 1);
-              b.nextWaypoint = nextIdx;
-              const nwp = waypoints[nextIdx - 1];
-              if (nwp && nwp.active !== false) {
-                const shoulderY = bot.y - (bot.prone ? 10 : bot.crouching ? 20 : 25);
-                bot.aimAngle = Math.atan2(nwp.y - shoulderY, nwp.x - bot.x);
-                bot.facing = Math.cos(bot.aimAngle) >= 0 ? 1 : -1;
+            if (b.oldWaypoint !== curIdx) {
+              const validConns = curWp.connections
+                .map((cid) => this.resolveWaypointIndex(cid))
+                .filter((idx) => idx > 0);
+              if (validConns.length > 0) {
+                const nextIdx = validConns[Math.floor(Math.random() * validConns.length)];
+                b.nextWaypoint = nextIdx;
+                const nwp = waypoints[nextIdx - 1];
+                if (nwp && nwp.active !== false) {
+                  const shoulderY = bot.y - (bot.prone ? 10 : bot.crouching ? 20 : 25);
+                  bot.aimAngle = Math.atan2(nwp.y - shoulderY, nwp.x - bot.x);
+                  bot.facing = Math.cos(bot.aimAngle) >= 0 ? 1 : -1;
+                }
+              } else {
+                // Dead-end waypoint with no active outgoing connections: steer to another nearby waypoint
+                const altIdx = this.findClosestWaypoint(
+                  bot.x,
+                  bot.y,
+                  Infinity,
+                  curIdx,
+                  effectivePathNum
+                );
+                if (altIdx > 0) {
+                  b.nextWaypoint = altIdx;
+                  const awp = waypoints[altIdx - 1];
+                  if (awp && awp.active !== false) {
+                    this.goToThing(bot, awp.x, awp.y, undefined, out);
+                  }
+                }
               }
             }
 
             const nwp = waypoints[Math.min(waypoints.length - 1, Math.max(0, (b.nextWaypoint ?? 1) - 1))];
-            if (nwp && nwp.active !== false) {
-            out.left = nwp.left;
-            out.right = nwp.right;
-            out.up = nwp.up;
-            out.down = nwp.down;
-            out.jet = nwp.jet;
-          }
+            if (nwp && nwp.active !== false && !out.left && !out.right && !out.up && !out.jet) {
+              out.left = nwp.left;
+              out.right = nwp.right;
+              out.up = nwp.up;
+              out.down = nwp.down;
+              out.jet = nwp.jet;
+            }
 
           const action = curWp.action ?? 0;
           const bravoFlag = this.flags.find((f) => f.team === 2);
@@ -8637,7 +8767,24 @@ export class SoldatEngine {
           ) {
             out.prone = true;
           }
+          if (action === 0 && (b.onePlaceCount ?? 0) > 180) {
+            // Minimal wall-loop recovery for broken map waypoints without overriding AI.pas combat or jetpacking wildly
+            const altIdx = this.findClosestWaypoint(
+              bot.x,
+              bot.y,
+              Infinity,
+              curIdx,
+              effectivePathNum
+            );
+            b.currentWaypoint = 0;
+            b.waypointTime = 0;
+            b.onePlaceCount = 0;
+            if (altIdx > 0) {
+              b.nextWaypoint = altIdx;
+            }
           }
+          }
+        }
         }
       }
     } else if (target) {
@@ -8678,7 +8825,8 @@ export class SoldatEngine {
     // Look for flags, Rambo bow, kits, or thrown combat knife within DIST_FAR (AI.pas:927-1033)
     let seeThing = false;
     const lookThingX = bot.skeleton?.pos[12]?.x ?? bot.x;
-    const lookThingY = (bot.skeleton?.pos[12]?.y ?? bot.y - 24) - 4;
+    const lookThingY =
+      (hasStandPoa ? (bot.skeleton?.pos[12]?.y ?? bot.y - headHeightOf(bot)) : bot.y - headHeightOf(bot)) - 4;
     const ownFlag = this.flags.find((f) => f.team === bot.team);
 
     for (const flag of this.flags) {
@@ -8689,7 +8837,7 @@ export class SoldatEngine {
       const dfx = startX - lookThingX;
       const dfy = startY - lookThingY;
       if (dfx * dfx + dfy * dfy >= DIST_FAR * DIST_FAR) continue;
-      if (hasLineOfSight(lookThingX, lookThingY, startX, startY, this.map.polys, 651)) {
+      if (hasLineOfSight(lookThingX, lookThingY, startX, startY, this.map.polys, 651, true)) {
         const d2 = Math.sqrt(dfx * dfx + dfy * dfy);
         if (d2 < DIST_FAR) {
           seeThing = true;
@@ -8745,7 +8893,7 @@ export class SoldatEngine {
         const diSq = dix * dix + diy * diy;
         if (
           diSq < DIST_FAR * DIST_FAR &&
-          hasLineOfSight(lookThingX, lookThingY, item.x, item.y - 5, this.map.polys, 651)
+          hasLineOfSight(lookThingX, lookThingY, item.x, item.y - 5, this.map.polys, 651, true)
         ) {
           const d2 = Math.sqrt(diSq);
           let ok = true;
@@ -8784,7 +8932,7 @@ export class SoldatEngine {
         const dwy = dw.y - 5 - lookThingY;
         if (
           dwx * dwx + dwy * dwy < DIST_FAR * DIST_FAR &&
-          hasLineOfSight(lookThingX, lookThingY, dw.x, dw.y - 5, this.map.polys, 651)
+          hasLineOfSight(lookThingX, lookThingY, dw.x, dw.y - 5, this.map.polys, 651, true)
         ) {
           dw.interest = dwInterest - 1;
           seeThing = true;

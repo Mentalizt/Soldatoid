@@ -11,6 +11,7 @@ interface StartupGateProps {
   mode: GameMode;
   selectedMapId: string;
   onSelectMap: (mapId: string) => void;
+  onPrewarm?: (mapId: string, onProgress: (p: ImportProgress) => void) => Promise<void>;
 }
 
 export const StartupGate: React.FC<StartupGateProps> = ({
@@ -19,6 +20,7 @@ export const StartupGate: React.FC<StartupGateProps> = ({
   mode,
   selectedMapId,
   onSelectMap,
+  onPrewarm,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importProgress, setImportProgress] = useState<ImportProgress | null>(null);
@@ -31,22 +33,26 @@ export const StartupGate: React.FC<StartupGateProps> = ({
     setImportProgress({ done: 0, total: files.length, current: '' });
     try {
       const res = await importGameFiles(files, (p) => setImportProgress(p));
-      setImportProgress(null);
       const nextSum = getAssetSummary();
       if (res.imported === 0) {
+        setImportProgress(null);
         setErrorText(res.errors.length > 0 ? res.errors[0] : 'No valid .smod file found.');
         return;
       }
       if (nextSum.maps.length === 0) {
+        setImportProgress(null);
         setErrorText('No maps found in the uploaded package.');
         return;
       }
       const preferred = pickPreferredMapForMode(MAPS, mode, selectedMapId);
-      if (preferred?.id) {
-        onSelectMap(preferred.id);
-      } else if (res.firstMapId) {
-        onSelectMap(res.firstMapId);
+      const targetMapId = preferred?.id || res.firstMapId || nextSum.maps[0].id;
+      if (targetMapId) {
+        onSelectMap(targetMapId);
       }
+      if (onPrewarm && targetMapId) {
+        await onPrewarm(targetMapId, (p) => setImportProgress(p));
+      }
+      setImportProgress(null);
     } catch (err) {
       setImportProgress(null);
       setErrorText(err instanceof Error ? err.message : 'An error occurred while loading the file.');

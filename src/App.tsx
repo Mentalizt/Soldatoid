@@ -14,7 +14,7 @@ import {
 import { DEFAULT_CONFIG, TICK_DT } from './game/constants';
 import { InputState, SoldatEngine } from './game/engine';
 import { MAPS, pickPreferredMapForMode } from './game/maps';
-import { renderGame } from './game/renderer';
+import { prewarmMapRenderCaches, renderGame } from './game/renderer';
 import type { GameConfig, HudSnapshot, WeaponId } from './game/types';
 import { PRIMARY_WEAPON_IDS } from './game/weapons';
 
@@ -45,6 +45,7 @@ export const App: React.FC = () => {
   const prevSoundVolRef = useRef<number>((config.soundVolume ?? 50) > 0 ? (config.soundVolume ?? 50) : 50);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [assetReady, setAssetReady] = useState(false);
+  const [prewarming, setPrewarming] = useState(false);
   const [restoreProgress, setRestoreProgress] = useState<ImportProgress | null>(null);
   const [hasLoadedMaps, setHasLoadedMaps] = useState(() => MAPS.length > 0);
   const [chatOpen, setChatOpen] = useState(false);
@@ -102,8 +103,8 @@ export const App: React.FC = () => {
   }, [touchEnabled]);
 
   useEffect(() => {
-    document.body.dataset.state = !assetReady ? 'loading' : !hasLoadedMaps ? 'upload' : (hud?.phase ?? 'menu');
-  }, [assetReady, hasLoadedMaps, hud?.phase]);
+    document.body.dataset.state = !assetReady || prewarming ? 'loading' : !hasLoadedMaps ? 'upload' : (hud?.phase ?? 'menu');
+  }, [assetReady, prewarming, hasLoadedMaps, hud?.phase]);
 
   useEffect(() => {
     const engine = new SoldatEngine(config, (snap) => {
@@ -128,29 +129,43 @@ export const App: React.FC = () => {
       }
     });
 
-    let cancelled = false;
-    void restoreAssetPack((p) => {
-      if (!cancelled) setRestoreProgress(p);
-    }).then((sum) => {
-      if (cancelled) return;
-      setHasLoadedMaps(sum.maps.length > 0);
-      if (sum.maps.length === 0) {
-        engine.setConfig({ mapId: '' });
-      } else if (sum.maps.some((m) => m.id === config.mapId)) {
-        engine.setConfig({ mapId: config.mapId });
-      } else {
-        const firstId = pickPreferredMapForMode(MAPS, config.mode, config.mapId)?.id ?? sum.maps[0].id;
-        setConfig((prev) => ({ ...prev, mapId: firstId }));
-        engine.setConfig({ mapId: firstId });
-      }
-      setRestoreProgress(null);
-      setAssetReady(true);
-    });
-
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    let cancelled = false;
+    void restoreAssetPack((p) => {
+      if (!cancelled) setRestoreProgress(p);
+    }).then(async (sum) => {
+      if (cancelled) return;
+      let targetMapId = '';
+      if (sum.maps.length === 0) {
+        engine.setConfig({ mapId: '' });
+      } else if (sum.maps.some((m) => m.id === config.mapId)) {
+        targetMapId = config.mapId;
+        engine.setConfig({ mapId: targetMapId });
+      } else {
+        targetMapId = pickPreferredMapForMode(MAPS, config.mode, config.mapId)?.id ?? sum.maps[0].id;
+        setConfig((prev) => ({ ...prev, mapId: targetMapId }));
+        engine.setConfig({ mapId: targetMapId });
+      }
+      if (MAPS.length > 0 && targetMapId) {
+        await prewarmMapRenderCaches(
+          ctx,
+          MAPS,
+          targetMapId,
+          engine.config.textureFilter ?? 2,
+          (done, total, current) => {
+            if (!cancelled) setRestoreProgress({ done, total, current });
+          }
+        );
+      }
+      if (cancelled) return;
+      setHasLoadedMaps(sum.maps.length > 0);
+      setRestoreProgress(null);
+      setAssetReady(true);
+    });
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -559,17 +574,37 @@ export const App: React.FC = () => {
         className="block w-full h-full touch-none"
       />
 
-      {(!assetReady || !hasLoadedMaps) && (
+      {(!assetReady || !hasLoadedMaps || prewarming) && (
         <StartupGate
-          phase={!assetReady ? 'loading' : 'upload'}
+          phase={!assetReady || prewarming ? 'loading' : 'upload'}
           restoreProgress={restoreProgress}
           mode={config.mode}
           selectedMapId={config.mapId}
           onSelectMap={(mapId) => updateConfig({ mapId })}
+          onPrewarm={async (mapId, onProgress) => {
+            setPrewarming(true);
+            try {
+              const ctx = canvasRef.current?.getContext('2d') ?? null;
+              await prewarmMapRenderCaches(
+                ctx,
+                MAPS,
+                mapId,
+                configRef.current.textureFilter ?? 2,
+                (done, total, current) => {
+                  const p = { done, total, current };
+                  setRestoreProgress(p);
+                  onProgress(p);
+                }
+              );
+            } finally {
+              setRestoreProgress(null);
+              setPrewarming(false);
+            }
+          }}
         />
       )}
 
-      {assetReady && hasLoadedMaps && hud?.phase === 'menu' && (
+      {assetReady && hasLoadedMaps && !prewarming && hud?.phase === 'menu' && (
         <MainMenu
           config={config}
           onChange={updateConfig}

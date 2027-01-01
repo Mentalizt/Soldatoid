@@ -856,12 +856,11 @@ export function raycastPolys(
 /**
  * Exact OpenSoldat PolyMap.pas:675-698 RayCast(Player=False, Flag=False, Bullet=False) poly filter.
  */
-export function polyBlocksSight(poly: MapPoly): boolean {
+export function polyBlocksSight(poly: MapPoly, bulletBlocks = false): boolean {
   switch (poly.type) {
     case 'background':
     case 'backgroundWall':
     case 'backgroundTransition':
-    case 'onlyBullets':
     case 'onlyPlayers':
     case 'alphaBullets':
     case 'alphaPlayers':
@@ -875,6 +874,8 @@ export function polyBlocksSight(poly: MapPoly): boolean {
     case 'nonFlaggerCollides':
     case 'nonFlaggerCollides23':
       return false;
+    case 'onlyBullets':
+      return bulletBlocks;
     default:
       return true;
   }
@@ -900,7 +901,7 @@ function polyBlocksSegmentSight(
 }
 
 /**
- * Exact OpenSoldat PolyMap.pas:640-710 RayCast(a, b, dist, 1001, False, False, False) negated:
+ * Exact OpenSoldat PolyMap.pas:640-710 RayCast(a, b, dist, 1001, False, False, Bullet) negated:
  * returns true if (ax, ay) has unobstructed sight to (bx, by) within maxDist.
  */
 export function hasLineOfSight(
@@ -909,7 +910,8 @@ export function hasLineOfSight(
   bx: number,
   by: number,
   polys: MapPoly[],
-  maxDist = 1001
+  maxDist = 1001,
+  bulletBlocks = false
 ): boolean {
   const rdx = bx - ax;
   const rdy = by - ay;
@@ -919,7 +921,7 @@ export function hasLineOfSight(
   if (!idx) {
     for (let p = 0; p < polys.length; p++) {
       const poly = polys[p];
-      if (!polyBlocksSight(poly)) continue;
+      if (!polyBlocksSight(poly, bulletBlocks)) continue;
       if (pointInPoly(ax, ay, poly.points)) return false;
       if (polyBlocksSegmentSight(poly, ax, ay, bx, by)) return false;
     }
@@ -939,7 +941,7 @@ export function hasLineOfSight(
     const b = bounds[pi];
     if (b.maxX < segMinX || b.minX > segMaxX || b.maxY < segMinY || b.minY > segMaxY) continue;
     const poly = polys[pi];
-    if (!polyBlocksSight(poly)) continue;
+    if (!polyBlocksSight(poly, bulletBlocks)) continue;
     if (ax >= b.minX && ax <= b.maxX && ay >= b.minY && ay <= b.maxY && pointInPoly(ax, ay, poly.points)) {
       return false;
     }
@@ -972,7 +974,7 @@ export function hasLineOfSight(
         const b = bounds[pi];
         if (b.maxX < segMinX || b.minX > segMaxX || b.maxY < segMinY || b.minY > segMaxY) continue;
         const poly = polys[pi];
-        if (!polyBlocksSight(poly)) continue;
+        if (!polyBlocksSight(poly, bulletBlocks)) continue;
         if (ax >= b.minX && ax <= b.maxX && ay >= b.minY && ay <= b.maxY && pointInPoly(ax, ay, poly.points)) {
           return false;
         }
@@ -1021,7 +1023,7 @@ export function hasLineOfSight(
           const b = bounds[pi];
           if (b.maxX < segMinX || b.minX > segMaxX || b.maxY < segMinY || b.minY > segMaxY) continue;
           const poly = polys[pi];
-          if (!polyBlocksSight(poly)) continue;
+          if (!polyBlocksSight(poly, bulletBlocks)) continue;
           if (polyBlocksSegmentSight(poly, ax, ay, bx, by)) return false;
         }
       }
@@ -1098,3 +1100,58 @@ export function findGroundY(x: number, startY: number, polys: MapPoly[], maxDrop
   const hit = raycastPolys(x, startY, x, startY + maxDrop, polys, false);
   return hit ? hit.y : startY + maxDrop;
 }
+
+/**
+ * Downward-only ground lookup for CTF/INF/PM/HTF flag spawns starting strictly at the map spawn Y
+ * (never above a ceiling/roof like y - 40). Includes nonFlaggerCollides23 to match OpenSoldat
+ * Things.pas:1383-1387 and keeps onlyPlayers floors solid so maps like ctf_Scorpion do not drop
+ * their home flag into the void at spawn.
+ */
+export function findFlagGroundY(x: number, startY: number, polys: MapPoly[], maxDrop = 900): number {
+  const endY = startY + maxDrop;
+  let bestT = Infinity;
+  let bestY = startY;
+  for (let i = 0; i < polys.length; i++) {
+    const poly = polys[i];
+    const t = poly.type;
+    if (
+      t === 'onlyBullets' ||
+      t === 'background' ||
+      t === 'backgroundWall' ||
+      t === 'backgroundTransition' ||
+      t === 'flaggerCollides' ||
+      t === 'nonFlaggerCollides' ||
+      t === 'alphaBullets' ||
+      t === 'alphaPlayers' ||
+      t === 'bravoBullets' ||
+      t === 'bravoPlayers' ||
+      t === 'yellowBullets' ||
+      t === 'yellowPlayers' ||
+      t === 'greenBullets' ||
+      t === 'greenPlayers'
+    ) {
+      continue;
+    }
+    const pts = poly.points;
+    for (let e = 0; e < pts.length; e++) {
+      const a = pts[e];
+      const b = pts[(e + 1) % pts.length];
+      const minX = a.x < b.x ? a.x : b.x;
+      const maxX = a.x > b.x ? a.x : b.x;
+      if (x < minX || x > maxX) continue;
+      const ex = b.x - a.x;
+      if (Math.abs(ex) < 1e-6) continue;
+      const u = (x - a.x) / ex;
+      if (u < 0 || u > 1) continue;
+      const hy = a.y + (b.y - a.y) * u;
+      if (hy < startY || hy > endY) continue;
+      const rayT = (hy - startY) / maxDrop;
+      if (rayT < bestT) {
+        bestT = rayT;
+        bestY = hy;
+      }
+    }
+  }
+  return bestT < Infinity ? bestY : startY;
+}
+

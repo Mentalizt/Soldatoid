@@ -22,6 +22,7 @@ import {
   getObjectsGfxSprite,
   getPoaAnimation,
   getPoObject,
+  clearPoaAnimationsForTest,
   getSceneryImage,
   getSparkSprite,
   getTextureImage,
@@ -7374,10 +7375,10 @@ test('Timed-out m79 grenade uses fragnade explosion profile while preserving m79
     weaponId: 'm79',
     ownerId: me.id,
     ownerTeam: me.team,
-    x: 400,
-    y: 400,
-    startX: 400,
-    startY: 400,
+    x: 700,
+    y: 350,
+    startX: 700,
+    startY: 350,
     vx: 0,
     vy: 0,
     hitMultiply: 1550,
@@ -8559,6 +8560,128 @@ test('touch throwAimActive updates live aimAngle/facing and renderGame aims & cu
     clearCustomMaps();
   }
 });
+
+test('CTF flags spawn inside roofed bunkers and on onlyPlayers/nonFlaggerCollides platforms, and bots track skeleton pos[12] without .poa', () => {
+  clearCustomMaps();
+  clearPoaAnimationsForTest();
+  setLoadedBotsForTest([
+    {
+      name: 'AlphaBot',
+      shirt: '#ff0000',
+      pants: '#000000',
+      hair: '#000000',
+      jetColor: '#ffff00',
+      skinColor: '#ffcc99',
+      head: 'none',
+      hairStyle: 0,
+      chainStyle: 0,
+      favPrimary: 'ak74',
+      favSecondary: 'colt',
+      friend: '',
+      accuracy: 10,
+      deadKill: false,
+      grenadeFreq: 1000,
+      onStartUse: 255,
+      chatFreq: 0,
+      chatKill: '',
+      chatDead: '',
+      chatLowHealth: '',
+      chatSeeEnemy: '',
+      chatWinning: '',
+      camper: 0,
+      dummy: false,
+    },
+  ]);
+
+  try {
+    const bunkerMap: MapDef = {
+      ...makeFlatTestMap('ctf_bunker_flag_test'),
+      modes: ['ctf'],
+      width: 1600,
+      polys: [
+        // Main floor at y = 500
+        {
+          points: [
+            { x: 0, y: 500 },
+            { x: 1600, y: 500 },
+            { x: 1600, y: 700 },
+            { x: 0, y: 700 },
+          ],
+          type: 'normal',
+          fill: '#444',
+        },
+        // Bunker roof 30px above Alpha flag spawn (150, 480) -> hits y - 40 if using old raycast
+        {
+          points: [
+            { x: 100, y: 450 },
+            { x: 220, y: 450 },
+            { x: 220, y: 465 },
+            { x: 100, y: 465 },
+          ],
+          type: 'normal',
+          fill: '#444',
+        },
+        // Elevated onlyPlayers platform on Bravo side (1400, 420)
+        {
+          points: [
+            { x: 1340, y: 430 },
+            { x: 1460, y: 430 },
+            { x: 1460, y: 450 },
+            { x: 1340, y: 450 },
+          ],
+          type: 'onlyPlayers',
+          fill: '#444',
+        },
+      ],
+      spawns: [
+        { x: 300, y: 490, team: 1 },
+        { x: 900, y: 490, team: 2 },
+      ],
+      flagSpawns: {
+        alpha: { x: 150, y: 480 },
+        bravo: { x: 1400, y: 410 },
+      },
+    };
+    registerCustomMap(bunkerMap);
+    const eng = new SoldatEngine(
+      { ...DEFAULT_CONFIG, mapId: 'ctf_bunker_flag_test', mode: 'ctf', botCount: 4, playerTeam: 1 },
+      () => {}
+    );
+    eng.startMatch({ ...DEFAULT_CONFIG, mapId: 'ctf_bunker_flag_test', mode: 'ctf', botCount: 4, playerTeam: 1 });
+
+    const aFlag = eng.flags.find((f) => f.team === 1)!;
+    const bFlag = eng.flags.find((f) => f.team === 2)!;
+    assert.ok(aFlag.homeY >= 495 && aFlag.homeY <= 502, `Alpha flag must sit on bunker floor (~498), not roof (got ${aFlag.homeY})`);
+    assert.ok(bFlag.homeY >= 425 && bFlag.homeY <= 432, `Bravo flag must sit on onlyPlayers floor (~428) (got ${bFlag.homeY})`);
+
+    // Step match without .poa loaded: moving bots must keep skeleton.pos[12] aligned with x and fire when enemies enter LOS
+    const empty = makeEmptyInput();
+    let shotsFired = 0;
+    const seenBullets = new Set<number>();
+    for (let t = 0; t < 400; t++) {
+      eng.step(empty);
+      for (const b of eng.bullets) {
+        if (!seenBullets.has(b.id)) {
+          seenBullets.add(b.id);
+          shotsFired++;
+        }
+      }
+    }
+    for (const bot of eng.players) {
+      if (!bot.isBot || !bot.alive) continue;
+      assert.ok(
+        Math.abs((bot.skeleton?.pos[12]?.x ?? bot.x) - bot.x) < 40,
+        `Bot ${bot.name} skeleton.pos[12].x must stay synced with bot.x when .poa is unloaded`
+      );
+    }
+    assert.ok(shotsFired > 0, `Bots in CTF without .poa must see and shoot enemies away from spawn, got ${shotsFired} bullets`);
+  } finally {
+    setLoadedBotsForTest([]);
+    clearPoaAnimationsForTest();
+    clearCustomMaps();
+  }
+});
+
 
 
 

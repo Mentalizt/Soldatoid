@@ -252,7 +252,7 @@ export function createParticleSystem(
 }
 
 export function cloneParticleSystem(src: ParticleSystemState): ParticleSystemState {
-  return {
+  const cloned: ParticleSystemState = {
     count: src.count,
     active: [...src.active],
     pos: src.pos.map((p) => ({ x: p.x, y: p.y })),
@@ -266,6 +266,9 @@ export function cloneParticleSystem(src: ParticleSystemState): ParticleSystemSta
     eDamping: src.eDamping,
     vDamping: src.vDamping,
   };
+  const origin = LAST_GOSTEK_ORIGIN.get(src);
+  if (origin) LAST_GOSTEK_ORIGIN.set(cloned, { ...origin });
+  return cloned;
 }
 
 export function makeConstraint(ps: ParticleSystemState, partA: number, partB: number, restLength?: number): void {
@@ -359,6 +362,8 @@ export function doVerletStep(ps: ParticleSystemState): void {
   }
 }
 
+const LAST_GOSTEK_ORIGIN = new WeakMap<ParticleSystemState, { x: number; y: number }>();
+
 export function moveSkeleton(ps: ParticleSystemState, x: number, y: number, fromZero: boolean): void {
   for (let i = 1; i <= ps.count; i++) {
     if (!ps.active[i]) continue;
@@ -371,6 +376,10 @@ export function moveSkeleton(ps: ParticleSystemState, x: number, y: number, from
     }
     ps.oldPos[i].x = ps.pos[i].x;
     ps.oldPos[i].y = ps.pos[i].y;
+  }
+  const prevOrigin = LAST_GOSTEK_ORIGIN.get(ps);
+  if (prevOrigin) {
+    LAST_GOSTEK_ORIGIN.set(ps, fromZero ? { x, y } : { x: prevOrigin.x + x, y: prevOrigin.y + y });
   }
 }
 
@@ -403,6 +412,7 @@ export function createGostekSkeleton(x: number, y: number, facing: 1 | -1 = 1): 
       }
     }
   }
+  LAST_GOSTEK_ORIGIN.set(ps, { x, y });
   return ps;
 }
 
@@ -737,12 +747,19 @@ export function updateGostekJoints(
     skeleton.oldPos[i].y = skeleton.pos[i].y;
   }
 
+  const prevOrigin = LAST_GOSTEK_ORIGIN.get(skeleton);
+  const deltaX = prevOrigin ? posX - prevOrigin.x : 0;
+  const deltaY = prevOrigin ? posY - prevOrigin.y : 0;
+
   for (let i = 1; i <= 20; i++) {
     if (LEG_JOINTS.has(i)) {
       const p = legPoa?.[i - 1];
       if (p) {
         skeleton.pos[i].x = posX + facing * p.x;
         skeleton.pos[i].y = posY + p.y;
+      } else if (deltaX !== 0 || deltaY !== 0) {
+        skeleton.pos[i].x += deltaX;
+        skeleton.pos[i].y += deltaY;
       }
     }
   }
@@ -753,9 +770,13 @@ export function updateGostekJoints(
       if (p) {
         skeleton.pos[i].x = posX + facing * p.x;
         skeleton.pos[i].y = (skeleton.pos[6].y - (posY - bodyY)) + posY + p.y;
+      } else if (deltaX !== 0 || deltaY !== 0) {
+        skeleton.pos[i].x += deltaX;
+        skeleton.pos[i].y += deltaY;
       }
     }
   }
+  LAST_GOSTEK_ORIGIN.set(skeleton, { x: posX, y: posY });
 
   // Trailing Verlet anchor shift (Sprites.pas:549-560)
   skeleton.oldPos[21] = { ...skeleton.pos[21] };
